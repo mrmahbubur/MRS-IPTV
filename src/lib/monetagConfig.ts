@@ -45,10 +45,11 @@ export function isSafeMonetagZoneUrl(rawUrl: unknown): boolean {
   if (typeof rawUrl !== 'string') return false;
   const trimmed = rawUrl.trim();
   if (!trimmed || trimmed.length > 512) return false;
+  if (/[\s\\\u0000-\u001F\u007F]/.test(trimmed)) return false;
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:') return false;
-    if (parsed.username || parsed.password) return false;
+    if (parsed.username || parsed.password || parsed.port) return false;
     const host = parsed.hostname.toLowerCase();
     if (!host) return false;
     return APPROVED_MONETAG_HOSTS.some((allowed) => host === allowed || host.endsWith(`.${allowed}`));
@@ -346,20 +347,102 @@ export function toRuntimeCaps(caps: MonetagAdCapsPolicy): MonetagRuntimeCaps {
   };
 }
 
-export function sanitizeMonetagZoneIdStrict(raw: unknown): string | null {
-  if (raw === null || raw === undefined) return null;
-  if (typeof raw !== 'string') return null;
+export class MonetagConfigValidationError extends Error {
+  code: 'invalid_zone_id' | 'invalid_verification_id';
+  field: string;
+  constructor(code: 'invalid_zone_id' | 'invalid_verification_id', field: string, message: string) {
+    super(message);
+    this.name = 'MonetagConfigValidationError';
+    this.code = code;
+    this.field = field;
+  }
+}
+
+export interface ValidateIdOptions {
+  field?: string;
+  allowEmpty?: boolean;
+}
+
+export function validateMonetagZoneId(raw: unknown, opts: ValidateIdOptions & { allowEmpty: true }): string | null;
+export function validateMonetagZoneId(raw: unknown, opts?: ValidateIdOptions): string;
+export function validateMonetagZoneId(raw: unknown, opts: ValidateIdOptions = {}): string | null {
+  const field = opts.field || 'zoneId';
+  const allowEmpty = Boolean(opts.allowEmpty);
+  if (raw === null) {
+    if (allowEmpty) return null;
+    throw new MonetagConfigValidationError('invalid_zone_id', field, `${field} cannot be null.`);
+  }
+  if (raw === undefined) {
+    if (allowEmpty) return null;
+    throw new MonetagConfigValidationError('invalid_zone_id', field, `${field} is required.`);
+  }
+  if (typeof raw !== 'string') {
+    throw new MonetagConfigValidationError('invalid_zone_id', field, `${field} must be a string.`);
+  }
   const trimmed = raw.trim();
-  if (!trimmed) return null;
-  return /^[A-Za-z0-9_-]{1,32}$/.test(trimmed) ? trimmed : null;
+  if (!trimmed) {
+    if (allowEmpty) return null;
+    throw new MonetagConfigValidationError('invalid_zone_id', field, `${field} cannot be empty.`);
+  }
+  if (trimmed.length > 32) {
+    throw new MonetagConfigValidationError('invalid_zone_id', field, `${field} must be 32 characters or fewer.`);
+  }
+  if (!/^[A-Za-z0-9_-]{1,32}$/.test(trimmed)) {
+    throw new MonetagConfigValidationError(
+      'invalid_zone_id',
+      field,
+      `${field} must be 1-32 alphanumeric, dash, or underscore characters.`
+    );
+  }
+  return trimmed;
+}
+
+export function validateMonetagVerificationId(raw: unknown, opts: { field?: string } = {}): string {
+  const field = opts.field || 'verificationId';
+  if (raw === null) {
+    throw new MonetagConfigValidationError('invalid_verification_id', field, `${field} cannot be null.`);
+  }
+  if (raw === undefined) {
+    throw new MonetagConfigValidationError('invalid_verification_id', field, `${field} is required.`);
+  }
+  if (typeof raw !== 'string') {
+    throw new MonetagConfigValidationError('invalid_verification_id', field, `${field} must be a string.`);
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new MonetagConfigValidationError('invalid_verification_id', field, `${field} cannot be empty.`);
+  }
+  if (trimmed.length < 8 || trimmed.length > 64) {
+    throw new MonetagConfigValidationError(
+      'invalid_verification_id',
+      field,
+      `${field} must be 8-64 alphanumeric, dash, or underscore characters.`
+    );
+  }
+  if (!/^[A-Za-z0-9_-]{8,64}$/.test(trimmed)) {
+    throw new MonetagConfigValidationError(
+      'invalid_verification_id',
+      field,
+      `${field} must be 8-64 alphanumeric, dash, or underscore characters.`
+    );
+  }
+  return trimmed;
+}
+
+export function sanitizeMonetagZoneIdStrict(raw: unknown): string | null {
+  try {
+    return validateMonetagZoneId(raw);
+  } catch {
+    return null;
+  }
 }
 
 export function sanitizeMonetagVerificationIdStrict(raw: unknown): string | null {
-  if (raw === null || raw === undefined) return null;
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  return /^[A-Za-z0-9_-]{8,64}$/.test(trimmed) ? trimmed : null;
+  try {
+    return validateMonetagVerificationId(raw);
+  } catch {
+    return null;
+  }
 }
 
 export const SHOW_FN_SEGMENT_REGEX = /^[A-Za-z_$][A-Za-z0-9_$]{0,31}$/;
@@ -684,7 +767,13 @@ export function isAllowedExternalScriptAttribute(attrNameRaw: string, attrValRaw
   if (!attrName || attrName.startsWith('on') || !ALLOWED_EXTERNAL_SCRIPT_ATTRS.has(attrName)) {
     return false;
   }
-  if (attrValRaw === null || attrValRaw === undefined) return false;
+  if (
+    typeof attrValRaw !== 'string' &&
+    typeof attrValRaw !== 'boolean' &&
+    (typeof attrValRaw !== 'number' || !Number.isFinite(attrValRaw))
+  ) {
+    return false;
+  }
   const attrVal = String(attrValRaw).trim();
   if (/[<>`"'\r\n\u0000-\u001F\u007F]/.test(attrVal)) {
     return false;
@@ -721,12 +810,18 @@ export function isAllowedExternalScriptAttribute(attrNameRaw: string, attrValRaw
 
 export function sanitizeExternalScriptAttributes(attrs: Record<string, unknown> | null | undefined): Record<string, string> {
   const clean: Record<string, string> = {};
-  if (!attrs || typeof attrs !== 'object') return clean;
+  if (!attrs || typeof attrs !== 'object' || Array.isArray(attrs)) return clean;
   for (const key of Object.keys(attrs)) {
     const lowerKey = String(key || '').trim().toLowerCase();
     if (lowerKey === 'src') continue;
     const rawVal = attrs[key];
-    if (rawVal === null || rawVal === undefined) continue;
+    if (
+      typeof rawVal !== 'string' &&
+      typeof rawVal !== 'boolean' &&
+      (typeof rawVal !== 'number' || !Number.isFinite(rawVal))
+    ) {
+      continue;
+    }
     const trimmed = String(rawVal).trim();
     if (!isAllowedExternalScriptAttribute(lowerKey, trimmed)) continue;
     clean[lowerKey] =

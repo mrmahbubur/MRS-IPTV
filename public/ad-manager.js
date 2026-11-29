@@ -162,20 +162,24 @@
     if (typeof rawUrl !== 'string') return false;
     var trimmed = rawUrl.trim();
     if (!trimmed || trimmed.length > 512) return false;
-    try {
-      var parsed = new win.URL(trimmed);
-      if (parsed.protocol !== 'https:') return false;
-      if (parsed.username || parsed.password) return false;
-      var host = String(parsed.hostname || '').toLowerCase();
-      return (
-        host === 'uplcm.com' ||
-        host.slice(-10) === '.uplcm.com' ||
-        host === 'monetag.com' ||
-        host.slice(-12) === '.monetag.com'
-      );
-    } catch (e) {
-      return /^https:\/\/([a-z0-9-]+\.)?(uplcm\.com|monetag\.com)(\/|$)/i.test(trimmed);
+    if (/[\s\\\u0000-\u001F\u007F]/.test(trimmed)) return false;
+    if (typeof win.URL === 'function') {
+      try {
+        var parsed = new win.URL(trimmed);
+        if (parsed.protocol !== 'https:') return false;
+        if (parsed.username || parsed.password || parsed.port) return false;
+        var host = String(parsed.hostname || '').toLowerCase();
+        return (
+          host === 'uplcm.com' ||
+          host.slice(-10) === '.uplcm.com' ||
+          host === 'monetag.com' ||
+          host.slice(-12) === '.monetag.com'
+        );
+      } catch (e) {
+        return false;
+      }
     }
+    return /^https:\/\/([a-z0-9-]+\.)?(uplcm\.com|monetag\.com)(\/|$)/i.test(trimmed);
   }
 
   function getEffectiveCaps() {
@@ -295,14 +299,20 @@
 
   function sanitizeExternalScriptAttributes(attrs) {
     var clean = {};
-    if (!attrs || typeof attrs !== 'object') return clean;
+    if (!attrs || typeof attrs !== 'object' || Array.isArray(attrs)) return clean;
     var keys = Object.keys(attrs);
     for (var i = 0; i < keys.length; i++) {
       var k = keys[i];
       var lowerKey = String(k || '').trim().toLowerCase();
       if (!Object.prototype.hasOwnProperty.call(ALLOWED_EXTERNAL_SCRIPT_ATTRS, lowerKey)) continue;
       var rawVal = attrs[k];
-      if (rawVal === undefined || rawVal === null) continue;
+      if (
+        typeof rawVal !== 'string' &&
+        typeof rawVal !== 'boolean' &&
+        (typeof rawVal !== 'number' || !isFinite(rawVal))
+      ) {
+        continue;
+      }
       var strVal = String(rawVal).trim();
       if (/[<>`"'\r\n\u0000-\u001F\u007F]/.test(strVal)) continue;
 
@@ -470,6 +480,14 @@
         'script[src*="nap5k.com"]',
         'script[src*="gloaphoo.net"]',
         'script[src*="dolohen.com"]',
+        'script[src*="rtmark.net"]',
+        'script[src*="ekelza.com"]',
+        'script[src*="pemsrv.com"]',
+        'script[src*="realsrv.com"]',
+        'script[src*="highperformanceformat.com"]',
+        'script[src*="onclickalgo.com"]',
+        'script[src*="propu.sh"]',
+        'script[src*="pushub.net"]',
         'script[src*="propellerads"]',
         'script[src*="onclkds"]',
         'iframe[data-mrs-ad-frame="1"]',
@@ -487,6 +505,14 @@
         'iframe[src*="nap5k.com"]',
         'iframe[src*="gloaphoo.net"]',
         'iframe[src*="dolohen.com"]',
+        'iframe[src*="rtmark.net"]',
+        'iframe[src*="ekelza.com"]',
+        'iframe[src*="pemsrv.com"]',
+        'iframe[src*="realsrv.com"]',
+        'iframe[src*="highperformanceformat.com"]',
+        'iframe[src*="onclickalgo.com"]',
+        'iframe[src*="propu.sh"]',
+        'iframe[src*="pushub.net"]',
         'iframe[src*="propellerads"]',
         'iframe[src*="onclkds"]',
         'iframe[id*="monetag"]',

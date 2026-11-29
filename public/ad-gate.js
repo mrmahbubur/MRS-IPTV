@@ -37,6 +37,14 @@
     'thubanoa.com',
     'izcle.com',
     'kulroak.com',
+    'rtmark.net',
+    'ekelza.com',
+    'pemsrv.com',
+    'realsrv.com',
+    'highperformanceformat.com',
+    'onclickalgo.com',
+    'propu.sh',
+    'pushub.net',
     'propellerads',
     'onclkds'
   ];
@@ -97,6 +105,7 @@
         parsed.revoked !== true &&
         parsed.status !== 'revoked' &&
         parsed.status !== 'expired' &&
+        String(parsed.code || '').trim().toUpperCase() !== 'SPONSOR_REWARD_VIP' &&
         typeof parsed.token === 'string' &&
         parsed.token.trim().length > 0
       ) {
@@ -155,10 +164,20 @@
     win.__MRS_IS_VIP = false;
   }
 
+  function hasDangerousUrlScheme(url) {
+    if (!url || typeof url !== 'string') return false;
+    var candidate = url.replace(/[\u0000-\u0020\u007F]+/g, '');
+    try {
+      candidate = decodeURIComponent(candidate).replace(/[\u0000-\u0020\u007F]+/g, '');
+    } catch (e) {}
+    return /^(?:javascript|vbscript|data|blob|file):/i.test(candidate);
+  }
+
   function isAdUrl(url) {
     if (!url || typeof url !== 'string') return false;
     var trimmed = url.trim();
     if (!trimmed) return false;
+    if (hasDangerousUrlScheme(trimmed)) return true;
     var lower = trimmed.toLowerCase();
     var host = '';
     try {
@@ -247,6 +266,14 @@
       'html:not([data-mrs-ad-state="free"]) iframe[src*="nap5k.com"],',
       'html:not([data-mrs-ad-state="free"]) iframe[src*="gloaphoo.net"],',
       'html:not([data-mrs-ad-state="free"]) iframe[src*="dolohen.com"],',
+      'html:not([data-mrs-ad-state="free"]) iframe[src*="rtmark.net"],',
+      'html:not([data-mrs-ad-state="free"]) iframe[src*="ekelza.com"],',
+      'html:not([data-mrs-ad-state="free"]) iframe[src*="pemsrv.com"],',
+      'html:not([data-mrs-ad-state="free"]) iframe[src*="realsrv.com"],',
+      'html:not([data-mrs-ad-state="free"]) iframe[src*="highperformanceformat.com"],',
+      'html:not([data-mrs-ad-state="free"]) iframe[src*="onclickalgo.com"],',
+      'html:not([data-mrs-ad-state="free"]) iframe[src*="propu.sh"],',
+      'html:not([data-mrs-ad-state="free"]) iframe[src*="pushub.net"],',
       'html:not([data-mrs-ad-state="free"]) iframe[src*="propellerads"],',
       'html:not([data-mrs-ad-state="free"]) iframe[src*="onclkds"],',
       'html:not([data-mrs-ad-state="free"]) .mrs-free-upsell {',
@@ -368,6 +395,14 @@
         'script[src*="nap5k.com"]',
         'script[src*="gloaphoo.net"]',
         'script[src*="dolohen.com"]',
+        'script[src*="rtmark.net"]',
+        'script[src*="ekelza.com"]',
+        'script[src*="pemsrv.com"]',
+        'script[src*="realsrv.com"]',
+        'script[src*="highperformanceformat.com"]',
+        'script[src*="onclickalgo.com"]',
+        'script[src*="propu.sh"]',
+        'script[src*="pushub.net"]',
         'script[src*="propellerads"]',
         'script[src*="onclkds"]',
         'iframe[src*="uplcm.com"]',
@@ -384,6 +419,14 @@
         'iframe[src*="nap5k.com"]',
         'iframe[src*="gloaphoo.net"]',
         'iframe[src*="dolohen.com"]',
+        'iframe[src*="rtmark.net"]',
+        'iframe[src*="ekelza.com"]',
+        'iframe[src*="pemsrv.com"]',
+        'iframe[src*="realsrv.com"]',
+        'iframe[src*="highperformanceformat.com"]',
+        'iframe[src*="onclickalgo.com"]',
+        'iframe[src*="propu.sh"]',
+        'iframe[src*="pushub.net"]',
         'iframe[src*="propellerads"]',
         'iframe[src*="onclkds"]',
         'iframe[id*="monetag"]',
@@ -506,6 +549,9 @@
               lowerUrl.indexOf('tzegilo') !== -1 ||
               lowerUrl.indexOf('madurird') !== -1 ||
               lowerUrl.indexOf('uplcm') !== -1 ||
+              lowerUrl.indexOf('rtmark') !== -1 ||
+              lowerUrl.indexOf('propu.sh') !== -1 ||
+              lowerUrl.indexOf('pushub') !== -1 ||
               lowerUrl.indexOf('propeller') !== -1 ||
               lowerUrl.indexOf('onclkds') !== -1 ||
               lowerUrl.indexOf('sw__2__') !== -1;
@@ -664,10 +710,13 @@
     win.addEventListener('pointerdown', handleCoreUiInteraction, { capture: true, passive: true });
     win.addEventListener('click', handleCoreUiInteraction, { capture: true, passive: true });
 
-    // 2. Guard window.open against any ad popup when state !== 'free' or UI touch locked
+    // 2. Guard window.open against dangerous schemes, ad popups when state !== 'free', or UI touch locked
     var origOpen = win.open;
     if (typeof origOpen === 'function') {
       win.open = function (url, target, features) {
+        if (url && hasDangerousUrlScheme(String(url))) {
+          return null;
+        }
         var currentState = win.MRS_AD_STATE || 'pending';
         if (currentState !== 'free' && (!url || isAdUrl(String(url)))) {
           return null;
@@ -712,7 +761,13 @@
           child.getAttribute('data-ad-link'))
       );
 
-      // Even in free mode, block unsafe external script schemes or inline event handlers on injected ad scripts
+      // Even in free mode, block unsafe schemes or inline event handlers on injected scripts/iframes/links
+      if ((tag === 'script' || tag === 'iframe') && src && hasDangerousUrlScheme(String(src))) {
+        return true;
+      }
+      if (tag === 'a' && href && hasDangerousUrlScheme(String(href)) && !(child.getAttribute && child.getAttribute('download') !== null && /^blob:/i.test(String(href).trim()))) {
+        return true;
+      }
       if (tag === 'script' && (isGateApproved || (child.getAttribute && child.getAttribute('data-mrs-ad-injected') === '1'))) {
         if (src && !/^https:\/\//i.test(String(src).trim())) {
           return true;

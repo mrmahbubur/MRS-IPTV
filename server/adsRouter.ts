@@ -17,6 +17,9 @@ import {
   toRuntimeCaps,
   sanitizeMonetagZoneIdStrict,
   sanitizeMonetagVerificationIdStrict,
+  validateMonetagZoneId,
+  validateMonetagVerificationId,
+  MonetagConfigValidationError,
   isValidShowFnIdentifier,
   validateRewardedSnippetStrict,
 } from '../src/lib/monetagConfig.js';
@@ -135,64 +138,47 @@ function sanitizeZoneId(raw: unknown): string | null {
   return sanitizeMonetagZoneIdStrict(raw);
 }
 
-function validateVerificationIdInput(raw: unknown, fallback: string): string {
+function validateVerificationIdInput(
+  raw: unknown,
+  fallback: string,
+  field = 'monetag.verificationId'
+): string {
   if (raw === undefined) return fallback;
-  if (raw === null) {
+  try {
+    return validateMonetagVerificationId(raw, { field });
+  } catch (err: any) {
+    if (err instanceof MonetagConfigValidationError) {
+      throw new AdPolicyValidationError(400, err.code, err.message, err.field);
+    }
     throw new AdPolicyValidationError(
       400,
       'invalid_verification_id',
-      'Monetag verification ID cannot be null.'
+      err?.message || 'Invalid Monetag verification ID.',
+      field
     );
   }
-  if (typeof raw !== 'string') {
-    throw new AdPolicyValidationError(
-      400,
-      'invalid_verification_id',
-      'Monetag verification ID must be a string.'
-    );
-  }
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    throw new AdPolicyValidationError(
-      400,
-      'invalid_verification_id',
-      'Monetag verification ID cannot be empty.'
-    );
-  }
-  const clean = sanitizeMonetagVerificationIdStrict(trimmed);
-  if (!clean) {
-    throw new AdPolicyValidationError(
-      400,
-      'invalid_verification_id',
-      'Monetag verification ID must be 8-64 alphanumeric, dash, or underscore characters.'
-    );
-  }
-  return clean;
 }
 
-function validateZoneIdInput(raw: unknown, fallback: string | null, allowEmpty: boolean): string | null {
+function validateZoneIdInput(
+  raw: unknown,
+  fallback: string | null,
+  allowEmpty: boolean,
+  field = 'zoneId'
+): string | null {
   if (raw === undefined) return fallback;
-  if (raw === null) {
-    if (allowEmpty) return null;
-    throw new AdPolicyValidationError(400, 'invalid_zone_id', 'Monetag zone ID cannot be null.');
-  }
-  if (typeof raw !== 'string') {
-    throw new AdPolicyValidationError(400, 'invalid_zone_id', 'Monetag zone ID must be a string.');
-  }
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    if (allowEmpty) return null;
-    throw new AdPolicyValidationError(400, 'invalid_zone_id', 'Monetag zone ID cannot be empty.');
-  }
-  const clean = sanitizeMonetagZoneIdStrict(trimmed);
-  if (!clean) {
+  try {
+    return validateMonetagZoneId(raw, { field, allowEmpty });
+  } catch (err: any) {
+    if (err instanceof MonetagConfigValidationError) {
+      throw new AdPolicyValidationError(400, err.code, err.message, err.field);
+    }
     throw new AdPolicyValidationError(
       400,
       'invalid_zone_id',
-      'Monetag zone ID must be 1-32 alphanumeric, dash, or underscore characters.'
+      err?.message || 'Invalid Monetag zone ID.',
+      field
     );
   }
-  return clean;
 }
 
 type CapKey = keyof typeof MONETAG_CAP_BOUNDS;
@@ -275,6 +261,18 @@ export function getAdSettings(): AdSettings {
     if (row?.value_json) {
       const parsed = JSON.parse(row.value_json);
       const parsedCaps = parsed.monetag?.caps || {};
+      const parsedVerId = sanitizeMonetagVerificationIdStrict(parsed.monetag?.verificationId);
+      const parsedVigZone = sanitizeZoneId(parsed.monetag?.vignetteZoneId);
+      const parsedIntZone = sanitizeZoneId(parsed.monetag?.interstitialZoneId);
+      const parsedPopZone = sanitizeZoneId(parsed.monetag?.popunderZoneId);
+      if (
+        (parsed.monetag?.verificationId !== undefined && !parsedVerId) ||
+        (parsed.monetag?.vignetteZoneId !== undefined && !parsedVigZone) ||
+        (parsed.monetag?.interstitialZoneId !== undefined && !parsedIntZone) ||
+        (parsed.monetag?.popunderZoneId !== undefined && !parsedPopZone)
+      ) {
+        console.warn('[adsRouter] Stored ad_settings contained invalid Monetag ID(s); using defaults where invalid.');
+      }
       return {
         formats: {
           banner: typeof parsed.formats?.banner === 'boolean' ? parsed.formats.banner : DEFAULT_AD_SETTINGS.formats.banner,
@@ -285,18 +283,10 @@ export function getAdSettings(): AdSettings {
         },
         testMode: typeof parsed.testMode === 'boolean' ? parsed.testMode : DEFAULT_AD_SETTINGS.testMode,
         monetag: {
-          verificationId:
-            sanitizeMonetagVerificationIdStrict(parsed.monetag?.verificationId) ||
-            DEFAULT_AD_SETTINGS.monetag.verificationId,
-          vignetteZoneId:
-            sanitizeZoneId(parsed.monetag?.vignetteZoneId) ||
-            DEFAULT_AD_SETTINGS.monetag.vignetteZoneId,
-          interstitialZoneId:
-            sanitizeZoneId(parsed.monetag?.interstitialZoneId) ||
-            DEFAULT_AD_SETTINGS.monetag.interstitialZoneId,
-          popunderZoneId:
-            sanitizeZoneId(parsed.monetag?.popunderZoneId) ||
-            DEFAULT_AD_SETTINGS.monetag.popunderZoneId,
+          verificationId: parsedVerId || DEFAULT_AD_SETTINGS.monetag.verificationId,
+          vignetteZoneId: parsedVigZone || DEFAULT_AD_SETTINGS.monetag.vignetteZoneId,
+          interstitialZoneId: parsedIntZone || DEFAULT_AD_SETTINGS.monetag.interstitialZoneId,
+          popunderZoneId: parsedPopZone || DEFAULT_AD_SETTINGS.monetag.popunderZoneId,
           showRegularAds: Boolean(parsed.monetag?.showRegularAds),
           caps: {
             popunderCooldownMinutes:
@@ -344,17 +334,21 @@ export function getAdSettings(): AdSettings {
         },
       };
     }
-  } catch {}
+  } catch (err: any) {
+    console.warn('[adsRouter] Failed to read stored ad_settings; falling back to defaults:', err?.message || err);
+  }
   return JSON.parse(JSON.stringify(DEFAULT_AD_SETTINGS));
 }
 
 export class AdPolicyValidationError extends Error {
   status: number;
   code: string;
-  constructor(status: number, code: string, message: string) {
+  field?: string;
+  constructor(status: number, code: string, message: string, field?: string) {
     super(message);
     this.status = status;
     this.code = code;
+    this.field = field;
   }
 }
 
@@ -475,10 +469,20 @@ export function saveAdSettings(partial: {
     inInterstitial && 'zoneId' in inInterstitial && inInterstitial.zoneId !== undefined
   );
   const validatedFlatInterstitial = hasFlatInterstitial
-    ? (validateZoneIdInput(inMonetag!.interstitialZoneId, current.monetag.interstitialZoneId, false) as string)
+    ? (validateZoneIdInput(
+        inMonetag!.interstitialZoneId,
+        current.monetag.interstitialZoneId,
+        false,
+        'monetag.interstitialZoneId'
+      ) as string)
     : undefined;
   const validatedNestedInterstitial = hasNestedInterstitial
-    ? (validateZoneIdInput(inInterstitial!.zoneId, current.monetag.interstitialZoneId, false) as string)
+    ? (validateZoneIdInput(
+        inInterstitial!.zoneId,
+        current.monetag.interstitialZoneId,
+        false,
+        'monetag.interstitial.zoneId'
+      ) as string)
     : undefined;
 
   if (
@@ -489,7 +493,8 @@ export function saveAdSettings(partial: {
     throw new AdPolicyValidationError(
       400,
       'invalid_zone_id',
-      'monetag.interstitialZoneId and monetag.interstitial.zoneId must match when both are specified.'
+      'monetag.interstitialZoneId and monetag.interstitial.zoneId must match when both are specified.',
+      'monetag.interstitialZoneId'
     );
   }
 
@@ -508,16 +513,30 @@ export function saveAdSettings(partial: {
     monetag: {
       verificationId:
         inMonetag && 'verificationId' in inMonetag && inMonetag.verificationId !== undefined
-          ? validateVerificationIdInput(inMonetag.verificationId, current.monetag.verificationId)
+          ? validateVerificationIdInput(
+              inMonetag.verificationId,
+              current.monetag.verificationId,
+              'monetag.verificationId'
+            )
           : current.monetag.verificationId,
       vignetteZoneId:
         inMonetag && 'vignetteZoneId' in inMonetag && inMonetag.vignetteZoneId !== undefined
-          ? (validateZoneIdInput(inMonetag.vignetteZoneId, current.monetag.vignetteZoneId, false) as string)
+          ? (validateZoneIdInput(
+              inMonetag.vignetteZoneId,
+              current.monetag.vignetteZoneId,
+              false,
+              'monetag.vignetteZoneId'
+            ) as string)
           : current.monetag.vignetteZoneId,
       interstitialZoneId: nextInterstitialZoneId,
       popunderZoneId:
         inMonetag && 'popunderZoneId' in inMonetag && inMonetag.popunderZoneId !== undefined
-          ? (validateZoneIdInput(inMonetag.popunderZoneId, current.monetag.popunderZoneId, false) as string)
+          ? (validateZoneIdInput(
+              inMonetag.popunderZoneId,
+              current.monetag.popunderZoneId,
+              false,
+              'monetag.popunderZoneId'
+            ) as string)
           : current.monetag.popunderZoneId,
       showRegularAds: validateBooleanField(inMonetag?.showRegularAds, current.monetag.showRegularAds, 'monetag.showRegularAds'),
       caps: {
@@ -566,7 +585,7 @@ export function saveAdSettings(partial: {
             : current.monetag.rewarded.showFn,
         zoneId:
           inRewarded && 'zoneId' in inRewarded
-            ? validateZoneIdInput(inRewarded.zoneId, null, true)
+            ? validateZoneIdInput(inRewarded.zoneId, null, true, 'monetag.rewarded.zoneId')
             : current.monetag.rewarded.zoneId,
       },
     },
@@ -891,7 +910,11 @@ export function createAdsRouter() {
         return res.status(err.status).json({
           ok: false,
           data: null,
-          error: { code: err.code, message: err.message },
+          error: {
+            code: err.code,
+            message: err.message,
+            ...(err.field ? { details: { field: err.field } } : {}),
+          },
         });
       }
       return res.status(500).json({
@@ -1405,7 +1428,28 @@ export function createAdsRouter() {
 
   // Optional Server-to-Server Postback (never invents undocumented ad network schemas)
   const postbackHandler = (req: Request, res: Response) => {
-    const network = String(req.body?.network || req.query.network || 'monetag').trim().toLowerCase();
+    let bodyObj: Record<string, any> | undefined;
+    if (req.method === 'POST' && req.body !== undefined) {
+      try {
+        bodyObj = assertPlainObjectIfDefined(req.body, 'payload');
+      } catch (err: any) {
+        return res.status(400).json({
+          ok: false,
+          data: null,
+          error: { code: 'invalid_payload', message: err?.message || 'Postback body must be a JSON object.' },
+        });
+      }
+    }
+
+    const rawNetwork = bodyObj && 'network' in bodyObj ? bodyObj.network : req.query.network;
+    if (rawNetwork !== undefined && typeof rawNetwork !== 'string') {
+      return res.status(400).json({
+        ok: false,
+        data: null,
+        error: { code: 'unsupported_network', message: 'Postback network must be a string (monetag).' },
+      });
+    }
+    const network = (typeof rawNetwork === 'string' ? rawNetwork : 'monetag').trim().toLowerCase();
     if (network !== 'monetag') {
       return res.status(400).json({
         ok: false,
@@ -1423,9 +1467,26 @@ export function createAdsRouter() {
       });
     }
 
-    const suppliedToken = String(req.get('x-postback-secret') || req.body?.secret || req.query.secret || '').trim();
-    const suppliedSig = String(req.get('x-postback-signature') || req.query.sig || '').trim();
-    const nonce = String(req.body?.nonce || req.query.nonce || '').trim();
+    const rawBodySecret = bodyObj && 'secret' in bodyObj ? bodyObj.secret : req.query.secret;
+    if (rawBodySecret !== undefined && typeof rawBodySecret !== 'string') {
+      return res.status(400).json({
+        ok: false,
+        data: null,
+        error: { code: 'invalid_payload', message: 'Postback secret must be a string.' },
+      });
+    }
+    const rawNonce = bodyObj && 'nonce' in bodyObj ? bodyObj.nonce : req.query.nonce;
+    if (rawNonce !== undefined && typeof rawNonce !== 'string') {
+      return res.status(400).json({
+        ok: false,
+        data: null,
+        error: { code: 'invalid_nonce', message: 'Valid session nonce string is required.' },
+      });
+    }
+
+    const suppliedToken = String(req.get('x-postback-secret') || (typeof rawBodySecret === 'string' ? rawBodySecret : '') || '').trim();
+    const suppliedSig = String(req.get('x-postback-signature') || (typeof req.query.sig === 'string' ? req.query.sig : '') || '').trim();
+    const nonce = (typeof rawNonce === 'string' ? rawNonce : '').trim();
 
     let authorized = safeTimingEqual(suppliedToken, secret);
     if (!authorized && suppliedSig && nonce) {
@@ -1640,7 +1701,11 @@ export function createAdsRouter() {
         return res.status(err.status).json({
           ok: false,
           data: null,
-          error: { code: err.code, message: err.message },
+          error: {
+            code: err.code,
+            message: err.message,
+            ...(err.field ? { details: { field: err.field } } : {}),
+          },
         });
       }
       return res.status(500).json({

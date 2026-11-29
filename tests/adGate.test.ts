@@ -2746,6 +2746,175 @@ test('33. adsRouter rejects conflicting interstitial zones, nulls, empty sub-obj
   assert.equal(badClaimType.status, 400);
 });
 
+test('34. Structured zone/verification validation errors, dangerous scheme URL blocking, and script/postback hardening', async () => {
+  const {
+    MonetagConfigValidationError,
+    validateMonetagZoneId,
+    validateMonetagVerificationId,
+    isSafeMonetagZoneUrl,
+    sanitizeExternalScriptAttributes,
+  } = await import('../src/lib/monetagConfig.js');
+
+  // 1. Structured validation errors on zone IDs & verification IDs
+  assert.equal(validateMonetagZoneId(' 11242067 ', { field: 'monetag.vignetteZoneId' }), '11242067');
+  assert.equal(validateMonetagZoneId(null, { field: 'monetag.rewarded.zoneId', allowEmpty: true }), null);
+  assert.equal(validateMonetagZoneId('   ', { field: 'monetag.rewarded.zoneId', allowEmpty: true }), null);
+
+  for (const [badZone, expectedMsg] of [
+    [null, /cannot be null/i],
+    [undefined, /is required/i],
+    [11242067, /must be a string/i],
+    ['   ', /cannot be empty/i],
+    ['a'.repeat(33), /32 characters or fewer/i],
+    ['11242067!', /alphanumeric, dash, or underscore/i],
+  ] as const) {
+    assert.throws(
+      () => validateMonetagZoneId(badZone, { field: 'monetag.vignetteZoneId' }),
+      (err: any) =>
+        err instanceof MonetagConfigValidationError &&
+        err.code === 'invalid_zone_id' &&
+        err.field === 'monetag.vignetteZoneId' &&
+        expectedMsg.test(err.message)
+    );
+  }
+
+  for (const [badVer, expectedMsg] of [
+    [null, /cannot be null/i],
+    [undefined, /is required/i],
+    [{ id: 'x' }, /must be a string/i],
+    ['', /cannot be empty/i],
+    ['short', /8-64/i],
+    ['a'.repeat(65), /8-64/i],
+    ['fa9656182dbc7301!bad', /8-64/i],
+  ] as const) {
+    assert.throws(
+      () => validateMonetagVerificationId(badVer, { field: 'monetag.verificationId' }),
+      (err: any) =>
+        err instanceof MonetagConfigValidationError &&
+        err.code === 'invalid_verification_id' &&
+        err.field === 'monetag.verificationId' &&
+        expectedMsg.test(err.message)
+    );
+  }
+
+  // Admin API surfaces details.field on ID validation errors
+  const fieldErrRes = await fetch(`${baseUrl}/api/admin/ads/config`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', 'x-admin-token': 'test-admin-secret-123' },
+    body: JSON.stringify({ monetag: { popunderZoneId: 'bad zone!' } }),
+  });
+  assert.equal(fieldErrRes.status, 400);
+  const fieldErrJson = (await fieldErrRes.json()) as any;
+  assert.equal(fieldErrJson.error.code, 'invalid_zone_id');
+  assert.equal(fieldErrJson.error.details.field, 'monetag.popunderZoneId');
+
+  // 2. Hardened zone URL & external script attribute sanitization
+  assert.equal(isSafeMonetagZoneUrl('https://uplcm.com:8443/4/11226634'), false);
+  assert.equal(isSafeMonetagZoneUrl('https://uplcm.com\\4/11226634'), false);
+  assert.equal(isSafeMonetagZoneUrl('https://uplcm.com/4/1122 6634'), false);
+  assert.deepEqual(sanitizeExternalScriptAttributes(['data-zone', 'async'] as any), {});
+  assert.deepEqual(
+    sanitizeExternalScriptAttributes({
+      'data-zone': { nested: '11226634' },
+      'data-cfasync': ['false'],
+      async: true,
+    }),
+    { async: 'true' }
+  );
+
+  // 3. ad-gate.js blocks dangerous URL schemes (even in free mode) and expanded ad domains, and rejects SPONSOR_REWARD_VIP
+  const storageMap = new Map<string, string>([
+    ['mrs_vip_entitlement', JSON.stringify({ token: 'spoofed-sponsor-tok', code: 'SPONSOR_REWARD_VIP' })],
+  ]);
+  const inserted: any[] = [];
+  const opened: string[] = [];
+  function MockElement() {}
+  MockElement.prototype.appendChild = (c: any) => c;
+  MockElement.prototype.insertBefore = (c: any) => {
+    inserted.push(c);
+    return c;
+  };
+  const doc: any = {
+    cookie: '',
+    head: { appendChild: (c: any) => c },
+    documentElement: { setAttribute: () => {}, getAttribute: () => null },
+    getElementById: () => null,
+    createElement: () => ({ style: {}, appendChild: () => {} }),
+    createTextNode: (t: string) => ({ textContent: t }),
+    querySelectorAll: () => [],
+  };
+  const sb: any = {
+    console, Date, Math, JSON, Promise, AbortController, encodeURIComponent, decodeURIComponent, URL,
+    setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 2, clearInterval: () => {},
+    CustomEvent: class CustomEvent { type: string; detail: any; constructor(t: string, o?: any) { this.type = t; this.detail = o?.detail; } },
+    Element: MockElement,
+    document: doc,
+    navigator: { serviceWorker: { getRegistrations: async () => [] } },
+    localStorage: {
+      get length() { return storageMap.size; },
+      key: (i: number) => Array.from(storageMap.keys())[i] ?? null,
+      getItem: (k: string) => (storageMap.has(k) ? storageMap.get(k)! : null),
+      setItem: (k: string, v: string) => { storageMap.set(String(k), String(v)); },
+      removeItem: (k: string) => { storageMap.delete(String(k)); },
+    },
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, data: { active: true } }) }),
+    open: (url: string) => {
+      opened.push(url);
+      return { opened: true };
+    },
+    addEventListener: () => {},
+    dispatchEvent: () => true,
+  };
+  sb.window = sb;
+  vm.runInNewContext(adGateSource, sb, { filename: 'ad-gate.js' });
+
+  // SPONSOR_REWARD_VIP in entitlement is rejected synchronously -> falls back to 'free'
+  assert.equal(sb.MRS_ADS.state(), 'free');
+
+  // Even in free mode, dangerous schemes are blocked in window.open & DOM injection
+  assert.equal(sb.open('javascript:alert(1)'), null);
+  assert.equal(sb.open('  %6aavascript:alert(1)'), null);
+  assert.equal(sb.open('data:text/html,<script>alert(1)</script>'), null);
+  assert.equal(sb.open('vbscript:msgbox(1)'), null);
+  assert.equal(opened.length, 0);
+
+  const jsIframe = { tagName: 'IFRAME', src: 'JaVaScRiPt:alert(1)', getAttribute: () => null };
+  const jsLink = { tagName: 'A', href: '%6aavascript:void(0)', getAttribute: () => null };
+  const blobDownloadLink = {
+    tagName: 'A',
+    href: 'blob:https://mrsiptv.test/playlist',
+    getAttribute: (k: string) => (k === 'download' ? 'playlist.m3u' : null),
+  };
+  sb.Element.prototype.insertBefore.call(doc.head, jsIframe, null);
+  sb.Element.prototype.insertBefore.call(doc.head, jsLink, null);
+  sb.Element.prototype.insertBefore.call(doc.head, blobDownloadLink, null);
+  assert.equal(inserted.includes(jsIframe), false);
+  assert.equal(inserted.includes(jsLink), false);
+  assert.equal(inserted.includes(blobDownloadLink), true);
+
+  // Expanded ad domains blocked in VIP/locked state
+  sb.MRS_ADS.enterVipMode(new Date(Date.now() + 60_000).toISOString(), { noReload: true });
+  assert.equal(sb.open('https://rtmark.net/pop'), null);
+  assert.equal(sb.open('https://propu.sh/apu.php'), null);
+  assert.equal(sb.open('https://pushub.net/tag.js'), null);
+
+  // 4. /api/rewards/postback rejects non-object POST body & non-string network/nonce
+  const badPostbackArr = await fetch(`${baseUrl}/api/rewards/postback`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(['bad']),
+  });
+  assert.equal(badPostbackArr.status, 400);
+
+  const badPostbackNetwork = await fetch(`${baseUrl}/api/rewards/postback`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ network: { evil: true } }),
+  });
+  assert.equal(badPostbackNetwork.status, 400);
+});
+
+
 
 
 
