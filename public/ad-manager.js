@@ -14,6 +14,7 @@
   var INTERSTITIAL_HIST_KEY = NS + 'interstitial_hist';
   var PUSH_NO_UNTIL_KEY = NS + 'push_no_until';
   var STICKY_CLOSED_KEY = NS + 'sticky_closed_session';
+  var STICKY_IDX_KEY = NS + 'sticky_idx';
   var BLOCKER_NOTICE_COUNT_KEY = NS + 'blocker_notice_visits';
 
   var eventQueue = [];
@@ -29,16 +30,16 @@
       banner: true,
       sticky: true,
       popunder: false,
-      interstitial: false,
+      interstitial: true,
       push: false
     },
-    testMode: true,
+    testMode: false,
     monetag: {
       verificationId: 'fa9656182dbc7301dcd9a2326441dcf3',
       vignetteZoneId: '11242067',
       interstitialZoneId: '11242067',
       popunderZoneId: '11226634',
-      showRegularAds: false,
+      showRegularAds: true,
       rewardedEnabled: false,
       rewardedShowFn: null,
       rewardedZoneId: null,
@@ -679,7 +680,18 @@
       return item && typeof item.zoneId === 'string' && isSafeHttpsAdUrl(item.url);
     });
     if (isMonetagRegularAllowed() && zoneList.length > 0) {
-      var z = zoneList[0];
+      var idx = 0;
+      try {
+        var rawIdx = lsGet(STICKY_IDX_KEY);
+        var parsedIdx = rawIdx !== null ? parseInt(rawIdx, 10) : 0;
+        if (!isNaN(parsedIdx) && parsedIdx >= 0) {
+          idx = parsedIdx % zoneList.length;
+        }
+        lsSet(STICKY_IDX_KEY, String((idx + 1) % zoneList.length));
+      } catch (e) {
+        idx = 0;
+      }
+      var z = zoneList[idx];
       return {
         offerId: z.zoneId,
         label: z.label,

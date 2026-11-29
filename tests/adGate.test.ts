@@ -345,6 +345,12 @@ test('6. /go/:offerId is completely unmounted (404), MONETAG_ZONES preserves all
   assert.equal(cfgJson.data.offers, undefined);
   assert.equal(cfgJson.data.formats.affiliate, undefined);
   assert.equal(cfgJson.data.monetag.verificationId, 'fa9656182dbc7301dcd9a2326441dcf3');
+  assert.equal(cfgJson.data.testMode, false);
+  assert.equal(cfgJson.data.monetag.showRegularAds, true);
+  assert.equal(cfgJson.data.formats.banner, true);
+  assert.equal(cfgJson.data.formats.sticky, true);
+  assert.equal(cfgJson.data.formats.interstitial, true);
+  assert.equal(cfgJson.data.monetag.zones.length, 10);
   assert.equal(cfgJson.data.monetag.caps.popunderCooldownMs, 30 * 60_000);
   assert.equal(cfgJson.data.monetag.caps.popunderMaxPerDay, 3);
   assert.equal(cfgJson.data.monetag.caps.pushDelayMs, 60_000);
@@ -2912,6 +2918,114 @@ test('34. Structured zone/verification validation errors, dangerous scheme URL b
     body: JSON.stringify({ network: { evil: true } }),
   });
   assert.equal(badPostbackNetwork.status, 400);
+});
+
+test('35. Stored Monetag smartlinks are active by default in Free Mode, rotate across zones, and stay blocked in VIP Mode', async () => {
+  // Restore live defaults on server & verify GET /api/ads/config
+  const restoreRes = await fetch(`${baseUrl}/api/admin/ads/config`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', 'x-admin-token': 'test-admin-secret-123' },
+    body: JSON.stringify({
+      testMode: false,
+      formats: { banner: true, sticky: true, popunder: false, interstitial: true, push: false },
+      monetag: { showRegularAds: true },
+    }),
+  });
+  assert.equal(restoreRes.status, 200);
+
+  const liveCfgRes = await fetch(`${baseUrl}/api/ads/config`);
+  assert.equal(liveCfgRes.status, 200);
+  const liveCfg = (await liveCfgRes.json()) as any;
+  assert.equal(liveCfg.data.testMode, false);
+  assert.equal(liveCfg.data.monetag.showRegularAds, true);
+  assert.equal(liveCfg.data.formats.banner, true);
+  assert.equal(liveCfg.data.formats.sticky, true);
+  assert.equal(liveCfg.data.formats.interstitial, true);
+  assert.equal(liveCfg.data.monetag.zones.length, 10);
+  for (const z of liveCfg.data.monetag.zones) {
+    assert.ok(z.url.startsWith('https://uplcm.com/4/'), `Expected stored Monetag URL, got ${z.url}`);
+  }
+
+  // Load public/ads.config.js directly and verify stored links are enabled out of the box
+  const adsConfigSource = fs.readFileSync(path.join(process.cwd(), 'public', 'ads.config.js'), 'utf8');
+  const cfgSandbox: any = { window: null as any };
+  cfgSandbox.window = cfgSandbox;
+  vm.runInNewContext(adsConfigSource, cfgSandbox, { filename: 'ads.config.js' });
+  assert.equal(cfgSandbox.MRS_ADS_CONFIG.testMode, false);
+  assert.equal(cfgSandbox.MRS_ADS_CONFIG.monetag.showRegularAds, true);
+  assert.equal(cfgSandbox.MRS_ADS_CONFIG.monetag.directZones.length, 10);
+
+  // Run ad-manager.js twice in Free Mode and verify sticky mobile banner renders real stored Monetag links and rotates zones
+  const sharedLs = new Map<string, string>();
+  const runStickyRender = async (adState: 'free' | 'vip') => {
+    const appended: any[] = [];
+    const makeNode = (tag: string): any => ({
+      tagName: tag.toUpperCase(),
+      id: '',
+      className: '',
+      style: {},
+      textContent: '',
+      children: [] as any[],
+      attributes: {} as Record<string, string>,
+      parentNode: { removeChild: () => {} },
+      setAttribute(k: string, v: string) { this.attributes[k] = String(v); },
+      getAttribute(k: string) { return this.attributes[k] || null; },
+      appendChild(child: any) { this.children.push(child); return child; },
+      addEventListener: () => {},
+      querySelector: () => null,
+    });
+    const sb: any = {
+      console, Date, Math, JSON, Promise, Error, parseInt, URL, Blob,
+      setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 2, clearInterval: () => {},
+      CustomEvent: class CustomEvent { type: string; detail: any; constructor(t: string, o?: any) { this.type = t; this.detail = o?.detail; } },
+      addEventListener: () => {},
+      dispatchEvent: () => true,
+      MRS_AD_STATE: adState,
+      MRS_ADS: { state: () => adState, _trackLoadedScript: () => {} },
+      MRS_ADS_CONFIG: JSON.parse(JSON.stringify(cfgSandbox.MRS_ADS_CONFIG)),
+      navigator: { language: 'en-US', userAgent: 'Mozilla/5.0' },
+      location: { pathname: '/', hash: '' },
+      innerWidth: 390,
+      localStorage: {
+        getItem: (k: string) => (sharedLs.has(k) ? sharedLs.get(k)! : null),
+        setItem: (k: string, v: string) => { sharedLs.set(String(k), String(v)); },
+        removeItem: (k: string) => { sharedLs.delete(String(k)); },
+      },
+      sessionStorage: { getItem: () => null, setItem: () => {} },
+      document: {
+        readyState: 'complete',
+        documentElement: { getAttribute: () => null },
+        body: { appendChild: (el: any) => appended.push(el) },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        getElementById: () => null,
+        createElement: (tag: string) => makeNode(tag),
+        addEventListener: () => {},
+      },
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => liveCfg,
+      }),
+    };
+    sb.window = sb;
+    vm.runInNewContext(adManagerSource, sb, { filename: 'ad-manager.js' });
+    await new Promise((r) => setTimeout(r, 20));
+    return appended.find((el) => el.id === 'mrs-sticky-mobile-ad') || null;
+  };
+
+  const firstSticky = await runStickyRender('free');
+  assert.ok(firstSticky, 'First Free Mode sticky banner should render');
+  assert.equal(firstSticky.children[0].tagName, 'A');
+  assert.equal(firstSticky.children[0].getAttribute('href'), 'https://uplcm.com/4/11226634');
+
+  const secondSticky = await runStickyRender('free');
+  assert.ok(secondSticky, 'Second Free Mode sticky banner should render');
+  assert.equal(secondSticky.children[0].tagName, 'A');
+  assert.equal(secondSticky.children[0].getAttribute('href'), 'https://uplcm.com/4/11683565');
+
+  const vipSticky = await runStickyRender('vip');
+  assert.equal(vipSticky, null, 'VIP Mode must render zero Monetag sticky banners');
 });
 
 

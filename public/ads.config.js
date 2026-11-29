@@ -10,7 +10,7 @@
 
   win.MRS_ADS_CONFIG = {
     apiBaseUrl: '',
-    testMode: true,
+    testMode: false,
 
     excludedViews: ['checkout', 'activate', 'account', 'support', 'legal', 'admin'],
     excludedPages: ['/checkout', '/activate', '/account', '/support', '/legal', '/admin'],
@@ -21,7 +21,7 @@
 
     monetag: {
       verificationId: 'fa9656182dbc7301dcd9a2326441dcf3',
-      showRegularAds: false,
+      showRegularAds: true,
       rewarded: {
         enabled: false,
         // Owner pastes official rewarded snippet / completion function from Monetag dashboard here.

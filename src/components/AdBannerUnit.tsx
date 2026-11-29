@@ -28,6 +28,33 @@ interface ResolvedBannerItem {
   zoneObj: AdZoneConfig;
 }
 
+const BANNER_CYCLE_STORAGE_KEY = 'mrs_ads_banner_cycle_idx';
+
+const PLACEMENT_INDEX_OFFSETS: Record<string, number> = {
+  'home-top': 0,
+  'catalog-inline': 1,
+  'sidebar-card': 2,
+  'player-below': 3,
+  'player-overlay': 4,
+};
+
+function getInitialBannerIndex(placement: string, count: number): number {
+  if (count <= 0) return 0;
+  const offset = PLACEMENT_INDEX_OFFSETS[placement] ?? 0;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(BANNER_CYCLE_STORAGE_KEY);
+      const parsed = raw !== null ? parseInt(raw, 10) : 0;
+      const base = Number.isInteger(parsed) && parsed >= 0 ? parsed % count : 0;
+      if (placement === 'home-top') {
+        window.localStorage.setItem(BANNER_CYCLE_STORAGE_KEY, String((base + 1) % count));
+      }
+      return (base + offset) % count;
+    }
+  } catch {}
+  return offset % count;
+}
+
 export const AdBannerUnit: React.FC<AdBannerUnitProps> = ({
   placement,
   adFreeState,
@@ -62,7 +89,7 @@ export const AdBannerUnit: React.FC<AdBannerUnitProps> = ({
     }));
   }, [adConfig.monetag?.showRegularAds, adConfig.monetag?.zones]);
 
-  const [itemIndex, setItemIndex] = useState(0);
+  const [itemIndex, setItemIndex] = useState(() => getInitialBannerIndex(placement, items.length));
   const [isDismissed, setIsDismissed] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);

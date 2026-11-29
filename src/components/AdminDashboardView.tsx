@@ -61,14 +61,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
       rewarded?: { enabled: boolean; showFn?: string | null; zoneId?: string | null };
     };
   }>({
-    formats: { banner: true, sticky: true, popunder: false, interstitial: false, push: false },
-    testMode: true,
+    formats: { banner: true, sticky: true, popunder: false, interstitial: true, push: false },
+    testMode: false,
     monetag: {
       verificationId: MONETAG_DEFAULT_VERIFICATION_ID,
       vignetteZoneId: MONETAG_DEFAULT_VIGNETTE_ZONE_ID,
       interstitialZoneId: MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID,
       popunderZoneId: MONETAG_DEFAULT_POPUNDER_ZONE_ID,
-      showRegularAds: false,
+      showRegularAds: true,
       caps: {
         popunderCooldownMinutes: MONETAG_CAP_BOUNDS.popunderCooldownMinutes.defaultVal,
         popunderMaxPerDay: MONETAG_CAP_BOUNDS.popunderMaxPerDay.defaultVal,
@@ -1758,7 +1758,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                   Rewarded 1-Hour VIP Controls &amp; Network Policy
                 </h3>
                 <p className="text-xs text-[#94A3B8] mt-0.5">
-                  Monetag defaults to rewarded-only (showRegularAds OFF) and remains completely hidden for VIP and active 1-hour reward users.
+                  Stored Monetag smartlinks are active in Free Mode (showRegularAds ON, testMode OFF) and completely hidden for VIP and active 1-hour reward users.
                 </p>
               </div>
             </div>

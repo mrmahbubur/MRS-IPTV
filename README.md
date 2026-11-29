@@ -318,8 +318,8 @@ Manual E2E checklist:
 M R S IPTV uses **Monetag as the sole advertising network** and enforces strict separation between free-tier advertisements and zero-ad VIP experiences:
 
 ### Network Policy (Monetag Only)
-- **Monetag (`monetag.showRegularAds: false` by default)**:
-  - Existing owner publisher verification (`<meta name="monetag" content="fa9656182dbc7301dcd9a2326441dcf3" />`) and all 10 Smartlink zone URLs (`https://uplcm.com/4/...`) remain intact inside `public/ads.config.js` and `server/adsRouter.ts`.
+- **Monetag (`monetag.showRegularAds: true`, `ADS_TEST_MODE: false` by default)**:
+  - Existing owner publisher verification (`<meta name="monetag" content="fa9656182dbc7301dcd9a2326441dcf3" />`) and all 10 Smartlink zone URLs (`https://uplcm.com/4/...`) remain intact inside `public/ads.config.js` and `server/adsRouter.ts`, and render actively in Free Mode banners, mobile sticky banners, closable interstitials, and `/api/ads/redirect`.
   - **Rewarded 1-Hour VIP (`MONETAG_REWARDED_ENABLED=false` by default)**: **Monetag has no official rewarded-ad format snippet/callback configured for this site yet (`snippet: null`, `MONETAG_REWARDED_SHOW_FN=""`), so the "Watch an ad, get 1 hour VIP" button is automatically hidden on the UI.** To enable it later, either set `MONETAG_REWARDED_ENABLED=true` and `MONETAG_REWARDED_SHOW_FN="<globalFunctionName>"` in `.env` (or configure `showFn` + `Rewarded: ON` in `#admin` → Monetag Ads, or paste Monetag's official rewarded-format snippet under `public/ads.config.js`). No SDK function names or callbacks are fabricated.
 - **Placement & Cap Rules**:
   - Monetag ads load ONLY in Free mode (`MRS_ADS.state() === 'free'`) after EU/UK consent.
@@ -341,15 +341,15 @@ M R S IPTV uses **Monetag as the sole advertising network** and enforces strict 
   - `POST /api/rewards/postback` — Optional S2S callback protected by `MONETAG_POSTBACK_SECRET` (timing-safe comparison).
   - `GET /api/admin/rewards/report`, `POST /api/admin/rewards/revoke`, `POST /api/admin/rewards/toggle` (and `/admin/rewards/*` aliases; protected by `x-admin-token` / `Authorization: Bearer <ADMIN_TOKEN>`).
 - **Default Environment Configuration (`.env.example`)**:
-  - `ADS_TEST_MODE=true`, `MONETAG_SHOW_REGULAR_ADS=false`, `MONETAG_REWARDED_ENABLED=false`, `MONETAG_REWARDED_SHOW_FN=""`
-  - `MONETAG_BANNER_ENABLED=true`, `MONETAG_STICKY_ENABLED=true`, `MONETAG_POPUNDER_ENABLED=false`, `MONETAG_INTERSTITIAL_ENABLED=false`, `MONETAG_PUSH_ENABLED=false`
+  - `ADS_TEST_MODE=false`, `MONETAG_SHOW_REGULAR_ADS=true`, `MONETAG_REWARDED_ENABLED=false`, `MONETAG_REWARDED_SHOW_FN=""`
+  - `MONETAG_BANNER_ENABLED=true`, `MONETAG_STICKY_ENABLED=true`, `MONETAG_POPUNDER_ENABLED=false`, `MONETAG_INTERSTITIAL_ENABLED=true`, `MONETAG_PUSH_ENABLED=false`
   - `REWARD_DURATION_MINUTES=60`, `REWARD_MIN_WATCH_MS=15000`, `REWARD_UNLOCKS_VIP_CHANNELS=true`
   - `REWARD_COOLDOWN_MINUTES=180` (3-hour cooldown after expiry)
   - `REWARD_MAX_PER_DEVICE_PER_DAY=3`, `REWARD_MAX_PER_IP_PER_DAY=6`, `REWARD_MAX_STARTS_PER_IP_PER_HOUR=20`
   - Rejects stacking while paid VIP or an active reward pass is already active. Only HMAC-hashed device IDs and client IPs are stored.
 
-### Test Mode (`testMode: true` Default)
-- While `ADS_TEST_MODE=true` (default in `.env.example` and `server/adsRouter.ts`), all banner slots render `[TEST 728x90]` / `[TEST 320x50]` placeholders and the reward button opens a simulated countdown modal with **zero external ad-network calls**. Canceling/closing the modal rejects cleanly and grants zero VIP time.
+### Test Mode (`ADS_TEST_MODE=true` Optional)
+- When an admin toggles `ADS_TEST_MODE=true` (in `.env` or `#admin` → Monetag Ads), banner slots render `[TEST 728x90]` / `[TEST 320x50]` placeholders and the reward button opens a simulated countdown modal with **zero external ad-network calls**. Canceling/closing the modal rejects cleanly and grants zero VIP time.
 
 ### Honest Security Limitation
 > **Important Note on Reward Verification Without S2S Postbacks:**  

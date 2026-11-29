@@ -227,10 +227,10 @@ const DEFAULT_AD_SETTINGS: AdSettings = {
     banner: typeof backendConfig.rewards?.monetagBannerEnabled === 'boolean' ? backendConfig.rewards.monetagBannerEnabled : true,
     sticky: typeof backendConfig.rewards?.monetagStickyEnabled === 'boolean' ? backendConfig.rewards.monetagStickyEnabled : true,
     popunder: Boolean(backendConfig.rewards?.monetagPopunderEnabled),
-    interstitial: Boolean(backendConfig.rewards?.monetagInterstitialEnabled),
+    interstitial: typeof backendConfig.rewards?.monetagInterstitialEnabled === 'boolean' ? backendConfig.rewards.monetagInterstitialEnabled : true,
     push: Boolean(backendConfig.rewards?.monetagPushEnabled),
   },
-  testMode: typeof backendConfig.rewards?.adsTestMode === 'boolean' ? backendConfig.rewards.adsTestMode : true,
+  testMode: typeof backendConfig.rewards?.adsTestMode === 'boolean' ? backendConfig.rewards.adsTestMode : false,
   monetag: {
     verificationId:
       sanitizeMonetagVerificationIdStrict(backendConfig.rewards?.monetagVerificationId) ||
@@ -244,7 +244,7 @@ const DEFAULT_AD_SETTINGS: AdSettings = {
     popunderZoneId:
       sanitizeZoneId(backendConfig.rewards?.monetagPopunderZoneId) ||
       MONETAG_DEFAULT_POPUNDER_ZONE_ID,
-    showRegularAds: Boolean(backendConfig.rewards?.monetagShowRegularAds),
+    showRegularAds: typeof backendConfig.rewards?.monetagShowRegularAds === 'boolean' ? backendConfig.rewards.monetagShowRegularAds : true,
     caps: getDefaultCapsFromEnv(),
     rewarded: {
       enabled: Boolean(backendConfig.rewards?.monetagRewardedEnabled),
@@ -287,7 +287,7 @@ export function getAdSettings(): AdSettings {
           vignetteZoneId: parsedVigZone || DEFAULT_AD_SETTINGS.monetag.vignetteZoneId,
           interstitialZoneId: parsedIntZone || DEFAULT_AD_SETTINGS.monetag.interstitialZoneId,
           popunderZoneId: parsedPopZone || DEFAULT_AD_SETTINGS.monetag.popunderZoneId,
-          showRegularAds: Boolean(parsed.monetag?.showRegularAds),
+          showRegularAds: typeof parsed.monetag?.showRegularAds === 'boolean' ? parsed.monetag.showRegularAds : DEFAULT_AD_SETTINGS.monetag.showRegularAds,
           caps: {
             popunderCooldownMinutes:
               parsedCaps.popunderCooldownMinutes !== undefined
