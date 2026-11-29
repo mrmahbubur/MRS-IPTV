@@ -17,6 +17,8 @@ import {
   isSchedulerActive,
 } from './livecheck/pipeline.js';
 import { db } from './mrs-iptv-backend/src/db.js';
+import { config as backendConfig } from './mrs-iptv-backend/src/config.js';
+import { validateSsrfTargetAsync, safeFetchWithSsrfGuard } from './security.js';
 
 export interface DoctorSource {
   id: string;
@@ -92,7 +94,7 @@ export class M3uDoctorService {
     this.dataDir = path.resolve(options.dataDir || 'data/m3u-doctor');
     fs.mkdirSync(this.dataDir, { recursive: true });
     this.sourcesFile = path.join(this.dataDir, 'sources.json');
-    this.adminToken = options.adminToken || process.env.ADMIN_TOKEN || 'mrs-doctor-admin-token-2026';
+    this.adminToken = options.adminToken || process.env.ADMIN_TOKEN || backendConfig.adminToken;
     this.initStorage();
   }
 
@@ -397,11 +399,9 @@ export class M3uDoctorService {
 
   public checkAdminAuth(req: Request): boolean {
     const token =
-      (req.get('authorization') || '').replace(/^Bearer\s+/i, '') ||
-      (req.get('x-admin-token') as string) ||
-      (req.query.token as string) ||
-      '';
-    return safeEqual(token, this.adminToken);
+      (req.get('authorization') || '').replace(/^Bearer\s+/i, '').trim() ||
+      String(req.get('x-admin-token') || '').trim();
+    return Boolean(token) && safeEqual(token, this.adminToken);
   }
 }
 
@@ -458,6 +458,12 @@ export function createM3uDoctorRouter(doctor: M3uDoctorService): express.Router 
         error: { code: 'blocked_source_host', message: 'Host is in BLOCKED_SOURCE_HOSTS' },
       });
     }
+    const ssrfCheck = await validateSsrfTargetAsync(url);
+    if (ssrfCheck.blocked) {
+      return res.status(403).json({
+        error: { code: 'blocked_ssrf_target', message: 'Forbidden target URL' },
+      });
+    }
     const result = await doctor.probeStreamDeep(url, 5000, {
       shallow: req.query.shallow === '1',
       checkLiveAdvance: req.query.live === '1',
@@ -512,16 +518,23 @@ export function createM3uDoctorRouter(doctor: M3uDoctorService): express.Router 
 
       try {
         if (isLocalPath) {
-          const localRel = u.replace(/^\//, '');
-          if (!fs.existsSync(localRel)) {
+          const baseDataDir = path.resolve(process.cwd(), 'data');
+          const localRel = u.replace(/^\/+/, '');
+          const resolvedLocal = path.resolve(process.cwd(), localRel);
+          if (!resolvedLocal.startsWith(baseDataDir + path.sep) || !fs.existsSync(resolvedLocal)) {
             results.push({ url: u, added: false, valid: false, reason: 'Local playlist file not found' });
             continue;
           }
-          bodyContent = fs.readFileSync(localRel, 'utf8');
+          bodyContent = fs.readFileSync(resolvedLocal, 'utf8');
         } else {
+          const ssrfCheck = await validateSsrfTargetAsync(u);
+          if (ssrfCheck.blocked) {
+            results.push({ url: u, added: false, valid: false, reason: 'Blocked private or internal source URL' });
+            continue;
+          }
           const ctrl = new AbortController();
           const timer = setTimeout(() => ctrl.abort(), 9000);
-          const upstream = await fetch(u, {
+          const upstream = await safeFetchWithSsrfGuard(u, {
             signal: ctrl.signal,
             headers: {
               'User-Agent': 'VLC/3.0.18 LibVLC/3.0.18',

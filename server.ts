@@ -5,9 +5,11 @@ dns.setDefaultResultOrder("ipv4first");
 net.setDefaultAutoSelectFamilyAttemptTimeout?.(400);
 
 import express from "express";
+import helmet from "helmet";
+import cors from "cors";
 import path from "path";
 import fs from "fs";
-import { createHmac, timingSafeEqual } from "node:crypto";
+import crypto, { createHmac, timingSafeEqual, randomBytes } from "node:crypto";
 import { Readable } from "stream";
 import compression from "compression";
 import nodemailer from "nodemailer";
@@ -76,6 +78,7 @@ import {
   wafInspectionMiddleware,
   globalApiRateLimiter,
   aiEndpointRateLimiter,
+  createSlidingWindowLimiter,
   isBlockedSsrfTarget,
   validateSsrfTargetAsync,
   safeFetchWithSsrfGuard,
@@ -297,8 +300,51 @@ async function startServer() {
     });
   });
 
-  // 1. Enterprise HTTP Security Headers (CSP, HSTS, NoSniff, SameOrigin, Conceal Fingerprinting)
+  // 1. Enterprise HTTP Security Headers (Helmet + custom CSP, HSTS, NoSniff, SameOrigin, Conceal Fingerprinting)
+  app.disable('x-powered-by');
+  app.use(helmet({
+    contentSecurityPolicy: false,
+    crossOriginEmbedderPolicy: false,
+    crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+    frameguard: { action: 'sameorigin' },
+    hsts: false,
+  }));
   app.use(securityHeadersMiddleware);
+
+  // Strict CORS allowlist for /api routes (stream/logo proxies handle public media CORS explicitly)
+  const apiCorsMiddleware = cors((req, callback) => {
+    const origin = req.get('origin');
+    if (!origin) {
+      return callback(null, { origin: false });
+    }
+    const reqPath = String(req.path || '');
+    if (reqPath === '/proxy' || reqPath === '/logo-proxy') {
+      return callback(null, { origin: true });
+    }
+    const reqHost = String(req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim().toLowerCase();
+    let originHost = '';
+    try {
+      originHost = new URL(origin).host.toLowerCase();
+    } catch {
+      return callback(null, { origin: false });
+    }
+    const isSameHost = Boolean(reqHost && originHost === reqHost);
+    const isConfiguredOrigin = backendConfig.siteOrigins.some((allowed) => allowed.toLowerCase() === origin.toLowerCase());
+    const isDevLocal = !backendConfig.production && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+    if (isSameHost || isConfiguredOrigin || isDevLocal) {
+      return callback(null, { origin: true, credentials: true });
+    }
+    return callback(new Error('Forbidden cross-origin API request'));
+  });
+  app.use('/api', (req, res, next) => {
+    apiCorsMiddleware(req, res, (err: any) => {
+      if (err) {
+        return res.status(403).json({ error: 'Forbidden origin' });
+      }
+      next();
+    });
+  });
 
   // 2. Global JSON and URL-encoded body parser with size limits (15MB) for payment screenshots & payloads
   app.use(express.json({
@@ -313,6 +359,12 @@ async function startServer() {
   app.use(wafInspectionMiddleware);
 
   // 4. Multi-Tier Sliding Window Rate Limiting (Global API: 350/min, AI Endpoints: 25/min)
+  const sensitiveAuthLimiter = createSlidingWindowLimiter({
+    windowMs: 15 * 60 * 1000,
+    maxRequests: backendConfig.production ? 30 : 300,
+    limiterName: 'Code & Payment Protection',
+    errorMessage: 'Too many requests. Please wait a few minutes and try again.'
+  });
   app.use('/api', globalApiRateLimiter);
   app.use('/api/ai', aiEndpointRateLimiter);
 
@@ -805,10 +857,16 @@ async function startServer() {
   // Predictive Stream Pre-Probing & Cache Warmer for Zero-Lag Instant Channel Zapping
   app.get("/api/stream/pre-probe", async (req, res) => {
     try {
-      const targetUrl = req.query.url as string;
+      const targetUrl = String(req.query.url || '').trim();
       const requestedMode = (req.query.mode as string) || "auto";
 
       if (!targetUrl) return res.status(400).json({ ok: false, message: "Missing url parameter" });
+
+      const ssrfCheck = await validateSsrfTargetAsync(targetUrl);
+      if (ssrfCheck.blocked) {
+        logSecurityEvent(getTrustedClientIp(req), 'SSRF_ATTEMPT', 'HIGH', ssrfCheck.reason || 'Blocked internal pre-probe target', '/api/stream/pre-probe');
+        return res.status(403).json({ ok: false, error: "Forbidden target URL" });
+      }
 
       const cacheKey = `${requestedMode}__${targetUrl}`;
       const cached = proxyCache.get(cacheKey) || proxyCache.get(targetUrl);
@@ -821,7 +879,7 @@ async function startServer() {
       const startTime = Date.now();
 
       const testUa = requestedMode in PROXY_USER_AGENTS ? PROXY_USER_AGENTS[requestedMode] : PROXY_USER_AGENTS.vlc;
-      const probeRes = await fetch(targetUrl, {
+      const probeRes = await safeFetchWithSsrfGuard(targetUrl, {
         method: "HEAD",
         headers: {
           "User-Agent": testUa,
@@ -839,8 +897,8 @@ async function startServer() {
         latencyMs,
         cached: false
       });
-    } catch (e: any) {
-      return res.json({ ok: false, error: e?.message || "Probe timeout", optimalMode: "vlc" });
+    } catch {
+      return res.json({ ok: false, error: "Probe unavailable", optimalMode: "vlc" });
     }
   });
 
@@ -1488,12 +1546,17 @@ async function startServer() {
 
   app.get('/api/logo-proxy', async (req, res) => {
     try {
-      let targetUrl = req.query.url as string;
+      let targetUrl = String(req.query.url || '').trim();
       if (!targetUrl) return res.redirect('/logo.png');
 
       // Auto-upgrade insecure http to https
       if (targetUrl.startsWith('http://')) {
         targetUrl = 'https://' + targetUrl.slice(7);
+      }
+
+      const ssrfCheck = await validateSsrfTargetAsync(targetUrl);
+      if (ssrfCheck.blocked) {
+        return res.redirect('/logo.png');
       }
 
       // Check cache first (24 hr TTL)
@@ -1509,11 +1572,11 @@ async function startServer() {
       const timer = setTimeout(() => controller.abort(), 6000);
 
       // Clean browser headers to bypass hotlink protection (e.g. 1000logos.net, amazonaws, imgur)
-      const upstream = await fetch(targetUrl, {
+      const upstream = await safeFetchWithSsrfGuard(targetUrl, {
         signal: controller.signal,
         headers: {
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-          'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+          'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
           'Referer': targetUrl.includes('1000logos') ? 'https://1000logos.net/' : 'https://www.google.com/'
         }
       });
@@ -1523,9 +1586,26 @@ async function startServer() {
         return res.redirect('/logo.png');
       }
 
+      const rawType = (upstream.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      const allowedImageTypes = new Set([
+        'image/png', 'image/jpeg', 'image/jpg', 'image/webp',
+        'image/gif', 'image/avif', 'image/x-icon', 'image/vnd.microsoft.icon'
+      ]);
+      if (!allowedImageTypes.has(rawType)) {
+        return res.redirect('/logo.png');
+      }
+
+      const contentLength = Number(upstream.headers.get('content-length') || '0');
+      if (contentLength > 2 * 1024 * 1024) {
+        return res.redirect('/logo.png');
+      }
+
       const arrayBuffer = await upstream.arrayBuffer();
+      if (arrayBuffer.byteLength > 2 * 1024 * 1024) {
+        return res.redirect('/logo.png');
+      }
       const buffer = Buffer.from(arrayBuffer);
-      const contentType = upstream.headers.get('content-type') || 'image/png';
+      const contentType = rawType;
 
       // Keep cache size bounded
       if (logoMemoryCache.size > 2500) {
@@ -1538,7 +1618,7 @@ async function startServer() {
       res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
       res.setHeader('Access-Control-Allow-Origin', '*');
       return res.send(buffer);
-    } catch (e) {
+    } catch {
       return res.redirect('/logo.png');
     }
   });
@@ -4770,7 +4850,8 @@ async function startServer() {
         lastFetchedAt: new Date(lastChannelsFetchedAt).toISOString()
       });
     } catch (e: any) {
-      res.status(500).json({ error: e?.message || "Failed to force refresh M3U channels" });
+      console.error('[M3U Refresh Error]:', e?.message || e);
+      res.status(500).json({ error: "Failed to force refresh M3U channels" });
     }
   });
 
@@ -4846,9 +4927,10 @@ async function startServer() {
         linesTotal: text.split('\n').length
       });
     } catch (e: any) {
+      console.error('[M3U Test Error]:', e?.message || e);
       res.json({
         valid: false,
-        message: e?.message || "Failed to connect to M3U URL"
+        message: "Failed to connect to M3U URL"
       });
     }
   });
@@ -4859,6 +4941,9 @@ async function startServer() {
       const { url, rawM3u, sourceName, maxChannelsToCheck } = req.body;
       if (!url && !rawM3u) {
         return res.status(400).json({ error: "Either M3U URL or raw M3U playlist text is required" });
+      }
+      if (typeof rawM3u === 'string' && rawM3u.length > 512 * 1024) {
+        return res.status(400).json({ error: "Playlist payload exceeds maximum allowed size" });
       }
       if (url) {
         const ssrfCheck = await validateSsrfTargetAsync(String(url));
@@ -4871,11 +4956,12 @@ async function startServer() {
         url,
         rawM3u,
         sourceName: sourceName || 'Imported M3U Playlist',
-        maxChannelsToCheck: typeof maxChannelsToCheck === 'number' ? maxChannelsToCheck : 300
+        maxChannelsToCheck: typeof maxChannelsToCheck === 'number' ? Math.min(Math.max(1, maxChannelsToCheck), 300) : 300
       });
       res.json(inspection);
     } catch (e: any) {
-      res.status(500).json({ error: e?.message || "Failed to inspect and check M3U streams" });
+      console.error('[M3U Inspect Error]:', e?.message || e);
+      res.status(500).json({ error: "Failed to inspect and check M3U streams" });
     }
   });
 
@@ -4941,6 +5027,9 @@ async function startServer() {
       if (!message || typeof message !== 'string') {
         return res.status(400).json({ error: "Message is required" });
       }
+      if (message.length > 200_000) {
+        return res.status(400).json({ error: "Message exceeds maximum allowed length" });
+      }
 
       const visitorAnalytics = getVisitorAnalyticsSnapshot();
       const lower = message.toLowerCase();
@@ -4953,6 +5042,12 @@ async function startServer() {
       if (isM3uInspectionRequest) {
         try {
           const targetUrl = m3uUrlMatch ? m3uUrlMatch[0] : (message.match(/https?:\/\/[^\s"'<>]+/)?.[0] || '');
+          if (targetUrl) {
+            const ssrfCheck = await validateSsrfTargetAsync(targetUrl);
+            if (ssrfCheck.blocked) {
+              return res.status(403).json({ error: "Forbidden target URL" });
+            }
+          }
           const inspection = await inspectAndCheckM3u({
             url: targetUrl || undefined,
             rawM3u: isRawM3u ? message : undefined,
@@ -5661,29 +5756,48 @@ Do you grant permission to include these channels in the official M R S IPTV cat
   });
 
   // Post-payment request submission endpoint (sends email to mrxshahin@proton.me & customer)
-  app.post("/api/payment-request", async (req, res) => {
+  const escapeHtmlEmail = (s: unknown): string =>
+    String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
+  app.post("/api/payment-request", sensitiveAuthLimiter, async (req, res) => {
     try {
-      const { userType, mobile, email, packageMonths, price, currency, paymentMethod, transactionId, screenshotImage, notes } = req.body;
-      if (!mobile || !email || !packageMonths) {
-        return res.status(400).json({ error: "Mobile number, email address, and package selection are required." });
+      const { userType, mobile, email, packageMonths, price, currency, paymentMethod, transactionId, screenshotImage, notes } = req.body || {};
+      const cleanMobile = String(mobile || '').trim().slice(0, 32);
+      const cleanEmail = String(email || '').trim().toLowerCase().slice(0, 160);
+      const monthsNum = Number(packageMonths);
+      if (!cleanMobile || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) || ![1, 2, 6, 12].includes(monthsNum)) {
+        return res.status(400).json({ error: "Valid mobile number, email address, and package selection are required." });
+      }
+      if (screenshotImage && typeof screenshotImage === 'string' && Buffer.byteLength(screenshotImage, 'utf8') > 4.5 * 1024 * 1024) {
+        return res.status(400).json({ error: "Screenshot exceeds maximum allowed size (3 MB)." });
       }
 
-      const id = "REQ_" + Date.now().toString(36) + "_" + Math.random().toString(36).substring(2, 6);
-      const hasScreenshot = !!(screenshotImage && typeof screenshotImage === 'string' && screenshotImage.startsWith('data:image/'));
+      const id = "REQ_" + Date.now().toString(36) + "_" + crypto.randomBytes(3).toString('hex');
+      const hasScreenshot = !!(screenshotImage && typeof screenshotImage === 'string' && /^data:image\/(png|jpeg|jpg|webp);base64,/i.test(screenshotImage));
+
+      const cleanPrice = escapeHtmlEmail(String(price || (userType === 'bd' ? `${monthsNum === 1 ? 110 : monthsNum === 2 ? 210 : monthsNum === 6 ? 610 : 1220} TK` : `$${monthsNum}`)).slice(0, 32));
+      const cleanPaymentMethod = escapeHtmlEmail(String(paymentMethod || (userType === 'bd' ? 'bKash Personal (+8801810853282)' : 'Binance (UID: 38927942)')).slice(0, 80));
+      const cleanTrxId = escapeHtmlEmail(String(transactionId || '').trim().slice(0, 80));
+      const cleanNotes = escapeHtmlEmail(String(notes || '').trim().slice(0, 500));
 
       const newRequest = {
         id,
-        userType: userType || (currency === 'BDT' ? 'bd' : 'international'),
-        mobile,
-        email,
-        packageMonths: Number(packageMonths),
-        price: price || (userType === 'bd' ? `${packageMonths === 1 ? 110 : packageMonths === 2 ? 210 : packageMonths === 6 ? 610 : 1220} TK` : `$${packageMonths}`),
-        currency: currency || (userType === 'bd' ? 'BDT' : 'USD'),
-        paymentMethod: paymentMethod || (userType === 'bd' ? 'bKash Personal (+8801810853282)' : 'Binance (UID: 38927942)'),
-        transactionId: transactionId || '',
+        userType: userType === 'bd' || currency === 'BDT' ? 'bd' : 'international',
+        mobile: escapeHtmlEmail(cleanMobile),
+        email: cleanEmail,
+        packageMonths: monthsNum,
+        price: cleanPrice,
+        currency: currency === 'BDT' || userType === 'bd' ? 'BDT' : 'USD',
+        paymentMethod: cleanPaymentMethod,
+        transactionId: cleanTrxId,
         screenshotImage: hasScreenshot ? screenshotImage : undefined,
         hasScreenshot,
-        notes: notes || '',
+        notes: cleanNotes,
         createdAt: new Date().toISOString(),
         status: 'pending'
       };
@@ -6106,7 +6220,8 @@ M R S IPTV Team
           : `Order registered! Please complete payment to receive your activation code.`
       });
     } catch (err: any) {
-      res.status(500).json({ error: err.message || "Failed to process payment request" });
+      console.error('[Payment Request Error]:', err?.message || err);
+      res.status(500).json({ error: "Failed to process payment request. Please try again." });
     }
   });
 
@@ -6132,7 +6247,7 @@ M R S IPTV Team
   };
 
   // Code activation endpoint with enterprise brute-force defense and cryptographic HMAC signing
-  app.post("/api/activate-code", (req, res) => {
+  app.post("/api/activate-code", sensitiveAuthLimiter, (req, res) => {
     try {
       // 1. Anti-Brute-Force & Credential Stuffing Defense
       const lockStatus = checkBruteForceLock(req);
@@ -6160,7 +6275,8 @@ M R S IPTV Team
           handleReferralVipPurchase(String(deviceId), sqlResult.months || 1);
         } catch {}
         const remainSec = Math.max(3600, Math.round((new Date(sqlResult.expiresAt).getTime() - Date.now()) / 1000));
-        res.setHeader('Set-Cookie', `mrs_vip_active=1; Max-Age=${remainSec}; Path=/; SameSite=Lax`);
+        const secureAttr = (req.secure || req.headers['x-forwarded-proto'] === 'https') ? '; Secure' : '';
+        res.setHeader('Set-Cookie', `mrs_vip_active=1; Max-Age=${remainSec}; Path=/; SameSite=Lax${secureAttr}`);
         return res.json({
           success: true,
           message: `VIP activation code verified & active for ${sqlResult.planLabel || '1 Month'}!`,
@@ -6244,7 +6360,8 @@ M R S IPTV Team
         // Same device re-activating non-expired code
         clearFailedCodeAttempts(req);
         const remainSec = Math.max(3600, Math.round((new Date(existing.expiryDate).getTime() - Date.now()) / 1000));
-        res.setHeader('Set-Cookie', `mrs_vip_active=1; Max-Age=${remainSec}; Path=/; SameSite=Lax`);
+        const secureAttr = (req.secure || req.headers['x-forwarded-proto'] === 'https') ? '; Secure' : '';
+        res.setHeader('Set-Cookie', `mrs_vip_active=1; Max-Age=${remainSec}; Path=/; SameSite=Lax${secureAttr}`);
         
         const signature = signVipDeviceToken(cleanCode, existing.deviceId, existing.expiryDate);
 
@@ -6292,7 +6409,8 @@ M R S IPTV Team
       }
 
       const totalSec = Math.max(3600, Math.round((expiryDate.getTime() - Date.now()) / 1000));
-      res.setHeader('Set-Cookie', `mrs_vip_active=1; Max-Age=${totalSec}; Path=/; SameSite=Lax`);
+      const secureAttr = (req.secure || req.headers['x-forwarded-proto'] === 'https') ? '; Secure' : '';
+      res.setHeader('Set-Cookie', `mrs_vip_active=1; Max-Age=${totalSec}; Path=/; SameSite=Lax${secureAttr}`);
       return res.json({
         success: true,
         message: `Congratulations! VIP activation code applied & verified on server for ${durationMonths} Month(s)!`,
@@ -6309,7 +6427,8 @@ M R S IPTV Team
         }
       });
     } catch (e: any) {
-      res.status(500).json({ success: false, message: e.message || "Failed to activate code." });
+      console.error('[Activate Code Error]:', e?.message || e);
+      res.status(500).json({ success: false, message: "Failed to activate code. Please try again." });
     }
   });
 
@@ -6890,7 +7009,7 @@ M R S IPTV Team
 
   // Code verification endpoint
   // Code verification endpoint with brute-force defense & cryptographic token validation
-  app.post("/api/verify-code", (req, res) => {
+  app.post("/api/verify-code", sensitiveAuthLimiter, (req, res) => {
     const lockStatus = checkBruteForceLock(req);
     if (lockStatus.locked) {
       return res.status(429).json({
@@ -6968,14 +7087,16 @@ M R S IPTV Team
   });
 
   // --- Enterprise Security Dashboard & Threat Inspection Endpoints ---
-  app.get("/api/security/status", (req, res) => {
+  app.get("/api/security/status", async (req, res) => {
     const snapshot = getSecurityHealthSnapshot();
     const requestProxy = getProxyTelemetrySummary(req);
+    const adminCheck = await verifyAdminCredentials(req);
     res.json({
       success: true,
       status: "SECURE",
       security: {
         ...snapshot,
+        recentEvents: adminCheck.ok ? snapshot.recentEvents : [],
         proxyTelemetry: {
           ...snapshot.proxyTelemetry,
           trustProxyEnabled: requestProxy.trustProxyEnabled,
