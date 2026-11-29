@@ -46,8 +46,8 @@ jobs:
       - name: Run live-channel checker tests
         run: npm run test:livecheck
 
-      - name: Run centralized IP, proxy, SSRF & metrics tests
-        run: ./node_modules/.bin/tsx --test server/channelGeo.test.ts tests/clientIp.test.ts
+      - name: Run ad gate, IP, proxy, SSRF & metrics tests
+        run: ./node_modules/.bin/tsx --test tests/adGate.test.ts server/channelGeo.test.ts tests/clientIp.test.ts
 
       - name: Run production bundle smoke check
         env:

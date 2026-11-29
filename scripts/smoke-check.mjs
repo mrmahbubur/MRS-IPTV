@@ -102,25 +102,32 @@ async function run() {
     console.log(`  [PASS] /api/metrics auth boundary verified (HTTP ${unauthMetrics.res.status})`);
   }
 
-  // 7. Home page HTML verification meta tags & Content-Security-Policy header
+  // 7. Home page HTML verification meta tags & Content-Security-Policy header (Monetag-only)
   const homeRes = await fetch(`${baseUrl}/`, { headers: { Accept: 'text/html' } });
   assert.equal(homeRes.status, 200, `GET / expected 200, got ${homeRes.status}`);
   const cspHeader = homeRes.headers.get('content-security-policy') || '';
   assert.ok(cspHeader.includes('script-src'), 'GET / missing Content-Security-Policy script-src');
-  assert.ok(cspHeader.includes('https://*.mitgo.com'), 'CSP missing Mitgo partner host allowlist');
+  assert.ok(cspHeader.includes('https://uplcm.com') && cspHeader.includes('https://*.monetag.com'), 'CSP missing Monetag host allowlist');
   const homeHtml = await homeRes.text();
   const headMatch = homeHtml.match(/<head[^>]*>([\s\S]*?)<\/head>/i);
   assert.ok(headMatch, 'GET / missing <head>...</head> block');
   const headHtml = headMatch[1];
-  assert.ok(
-    headHtml.includes('<meta name="mitgo-verification" content="9cc5bab4-f968-4c91-9b46-b150cae3355f"'),
-    'Home page <head> missing mitgo-verification meta tag'
-  );
+  assert.equal(/mitgo-verification|adsterra|admitad/i.test(headHtml), false, 'Home page <head> contains removed non-Monetag tags');
   assert.ok(
     headHtml.includes('<meta name="monetag" content="fa9656182dbc7301dcd9a2326441dcf3"'),
     'Home page <head> missing monetag verification meta tag'
   );
-  console.log(`  [PASS] Home page <head> verification tags (Mitgo + Monetag) & CSP header verified`);
+  console.log(`  [PASS] Home page <head> Monetag verification tag & CSP header verified`);
+
+  // 8. Live Monetag ad configuration check
+  const adsCfg = await fetchJson('/api/ads/config');
+  assert.equal(adsCfg.res.status, 200, `/api/ads/config expected 200, got ${adsCfg.res.status}`);
+  assert.equal(adsCfg.json?.ok, true, '/api/ads/config missing ok: true');
+  assert.equal(adsCfg.json?.data?.testMode, false, '/api/ads/config testMode should be false');
+  assert.equal(adsCfg.json?.data?.monetag?.showRegularAds, true, '/api/ads/config monetag.showRegularAds should be true');
+  assert.equal(adsCfg.json?.data?.formats?.interstitial, true, '/api/ads/config formats.interstitial should be true');
+  assert.ok(Array.isArray(adsCfg.json?.data?.monetag?.zones) && adsCfg.json.data.monetag.zones.length === 10, '/api/ads/config expected 10 stored Monetag zones');
+  console.log(`  [PASS] /api/ads/config live Monetag mode verified (10 stored zones)`);
 
   console.log('[Smoke Check] All deployment checks passed.');
 }
