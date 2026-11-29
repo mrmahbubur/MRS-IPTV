@@ -718,9 +718,12 @@ test('12. Admin reward report, revoke, Monetag toggle, and removal verification'
     'src/lib/useAdGate.ts',
     'src/lib/adSystem.ts',
     'src/components/AdBannerUnit.tsx',
+    'src/components/MonetagAdManager.tsx',
     'src/components/LegalPolicyModal.tsx',
+    'src/index.css',
+    'server/security.ts',
   ];
-  const forbiddenPattern = /adsterra|admitad|mitgo|rzekl|subid|\/go\/|offers_clicks|offers\.json|affiliate/i;
+  const forbiddenPattern = /adsterra|admitad|mitgo|rzekl|highperformanceformat\.com|subid|\/go\/|offers_clicks|offers\.json|affiliate/i;
   for (const rel of auditedFiles) {
     const content = fs.readFileSync(path.join(process.cwd(), rel), 'utf8');
     assert.equal(forbiddenPattern.test(content), false, `Forbidden reference found in ${rel}`);
@@ -2981,7 +2984,12 @@ test('35. Stored Monetag smartlinks are active by default in Free Mode, rotate a
   assert.match(adminDashSource, /showRegularAds:\s*true,/);
   const securitySource = fs.readFileSync(path.join(process.cwd(), 'server', 'security.ts'), 'utf8');
   assert.ok(securitySource.includes('https://*.uplcm.com') && securitySource.includes('https://*.monetag.com'));
-  assert.equal(/mitgo|admitad|adsterra|rzekl/i.test(securitySource), false);
+  assert.equal(/mitgo|admitad|adsterra|rzekl|highperformanceformat/i.test(securitySource), false);
+  const { buildContentSecurityPolicy } = await import('../server/security.js');
+  const cspHeader = buildContentSecurityPolicy();
+  assert.match(cspHeader, /script-src[^;]*https:\/\/\*\.uplcm\.com/);
+  assert.match(cspHeader, /connect-src[^;]*https:\/\/\*\.uplcm\.com/);
+  assert.match(cspHeader, /frame-src[^;]*https:\/\/\*\.uplcm\.com/);
 
   // Run ad-manager.js twice in Free Mode and verify sticky mobile banner renders real stored Monetag links and rotates zones
   const sharedLs = new Map<string, string>();

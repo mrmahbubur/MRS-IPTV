@@ -395,9 +395,17 @@ test('buildContentSecurityPolicy includes partner/CAPTCHA hosts and rejects unsa
     () => {
       const csp = buildContentSecurityPolicy();
       assert.ok(csp.includes('https://uplcm.com'));
+      assert.ok(csp.includes('https://*.uplcm.com'));
+      assert.ok(csp.includes('https://monetag.com'));
+      assert.ok(csp.includes('https://*.monetag.com'));
+      assert.match(csp, /script-src[^;]*https:\/\/\*\.uplcm\.com/);
+      assert.match(csp, /connect-src[^;]*https:\/\/\*\.uplcm\.com/);
+      assert.match(csp, /frame-src[^;]*https:\/\/\*\.uplcm\.com/);
       assert.equal(csp.includes('mitgo.com'), false);
       assert.equal(csp.includes('admitad.com'), false);
       assert.equal(csp.includes('rzekl.com'), false);
+      assert.equal(csp.includes('adsterra'), false);
+      assert.equal(csp.includes('highperformanceformat.com'), false);
       assert.ok(csp.includes('https://challenges.cloudflare.com'));
       assert.ok(csp.includes('https://tag.example.net'));
       assert.ok(csp.includes('https://widget.example.org'));

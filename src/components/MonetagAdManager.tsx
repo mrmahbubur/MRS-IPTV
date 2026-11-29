@@ -36,7 +36,6 @@ const AD_DOMAIN_MARKERS = [
   'ekelza.com',
   'pemsrv.com',
   'realsrv.com',
-  'highperformanceformat.com',
   'onclickalgo.com',
   'propu.sh',
   'pushub.net',
