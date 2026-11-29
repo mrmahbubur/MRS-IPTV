@@ -2955,6 +2955,16 @@ test('35. Stored Monetag smartlinks are active by default in Free Mode, rotate a
   assert.equal(cfgSandbox.MRS_ADS_CONFIG.monetag.showRegularAds, true);
   assert.equal(cfgSandbox.MRS_ADS_CONFIG.monetag.directZones.length, 10);
 
+  // Verify production deployment blueprint & env defaults match live ad mode
+  const renderYaml = fs.readFileSync(path.join(process.cwd(), 'render.yaml'), 'utf8');
+  assert.match(renderYaml, /key:\s*ADS_TEST_MODE\s+value:\s*"false"/);
+  assert.match(renderYaml, /key:\s*MONETAG_SHOW_REGULAR_ADS\s+value:\s*"true"/);
+  assert.match(renderYaml, /key:\s*MONETAG_INTERSTITIAL_ENABLED\s+value:\s*"true"/);
+  const envExample = fs.readFileSync(path.join(process.cwd(), '.env.example'), 'utf8');
+  assert.match(envExample, /^ADS_TEST_MODE=false$/m);
+  assert.match(envExample, /^MONETAG_SHOW_REGULAR_ADS=true$/m);
+  assert.match(envExample, /^MONETAG_INTERSTITIAL_ENABLED=true$/m);
+
   // Run ad-manager.js twice in Free Mode and verify sticky mobile banner renders real stored Monetag links and rotates zones
   const sharedLs = new Map<string, string>();
   const runStickyRender = async (adState: 'free' | 'vip') => {
