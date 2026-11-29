@@ -2975,6 +2975,13 @@ test('35. Stored Monetag smartlinks are active by default in Free Mode, rotate a
   assert.equal(cleanCfgMod.config.rewards.adsTestMode, false);
   assert.equal(cleanCfgMod.config.rewards.monetagShowRegularAds, true);
   assert.equal(cleanCfgMod.config.rewards.monetagInterstitialEnabled, true);
+  const adminDashSource = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'AdminDashboardView.tsx'), 'utf8');
+  assert.match(adminDashSource, /formats:\s*\{\s*banner:\s*true,\s*sticky:\s*true,\s*popunder:\s*false,\s*interstitial:\s*true,\s*push:\s*false\s*\}/);
+  assert.match(adminDashSource, /testMode:\s*false,/);
+  assert.match(adminDashSource, /showRegularAds:\s*true,/);
+  const securitySource = fs.readFileSync(path.join(process.cwd(), 'server', 'security.ts'), 'utf8');
+  assert.ok(securitySource.includes('https://*.uplcm.com') && securitySource.includes('https://*.monetag.com'));
+  assert.equal(/mitgo|admitad|adsterra|rzekl/i.test(securitySource), false);
 
   // Run ad-manager.js twice in Free Mode and verify sticky mobile banner renders real stored Monetag links and rotates zones
   const sharedLs = new Map<string, string>();

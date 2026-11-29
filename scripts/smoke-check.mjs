@@ -107,7 +107,17 @@ async function run() {
   assert.equal(homeRes.status, 200, `GET / expected 200, got ${homeRes.status}`);
   const cspHeader = homeRes.headers.get('content-security-policy') || '';
   assert.ok(cspHeader.includes('script-src'), 'GET / missing Content-Security-Policy script-src');
-  assert.ok(cspHeader.includes('https://uplcm.com') && cspHeader.includes('https://*.monetag.com'), 'CSP missing Monetag host allowlist');
+  assert.ok(
+    cspHeader.includes('https://uplcm.com') &&
+      cspHeader.includes('https://*.uplcm.com') &&
+      cspHeader.includes('https://*.monetag.com'),
+    'CSP missing Monetag host allowlist'
+  );
+  assert.equal(
+    /mitgo\.com|admitad\.com|rzekl\.com|adsterra/i.test(cspHeader),
+    false,
+    'CSP contains legacy non-Monetag ad hosts'
+  );
   const homeHtml = await homeRes.text();
   const headMatch = homeHtml.match(/<head[^>]*>([\s\S]*?)<\/head>/i);
   assert.ok(headMatch, 'GET / missing <head>...</head> block');
@@ -117,17 +127,34 @@ async function run() {
     headHtml.includes('<meta name="monetag" content="fa9656182dbc7301dcd9a2326441dcf3"'),
     'Home page <head> missing monetag verification meta tag'
   );
-  console.log(`  [PASS] Home page <head> Monetag verification tag & CSP header verified`);
+  console.log(`  [PASS] Home page <head> Monetag verification tag & Monetag-only CSP header verified`);
 
-  // 8. Live Monetag ad configuration check
+  // 8. Live Monetag ad-gate configuration & static bundle consistency check
   const adsCfg = await fetchJson('/api/ads/config');
   assert.equal(adsCfg.res.status, 200, `/api/ads/config expected 200, got ${adsCfg.res.status}`);
   assert.equal(adsCfg.json?.ok, true, '/api/ads/config missing ok: true');
   assert.equal(adsCfg.json?.data?.testMode, false, '/api/ads/config testMode should be false');
+  assert.equal(adsCfg.json?.data?.monetag?.verificationId, 'fa9656182dbc7301dcd9a2326441dcf3', '/api/ads/config verificationId mismatch');
   assert.equal(adsCfg.json?.data?.monetag?.showRegularAds, true, '/api/ads/config monetag.showRegularAds should be true');
+  assert.equal(adsCfg.json?.data?.formats?.banner, true, '/api/ads/config formats.banner should be true');
+  assert.equal(adsCfg.json?.data?.formats?.sticky, true, '/api/ads/config formats.sticky should be true');
   assert.equal(adsCfg.json?.data?.formats?.interstitial, true, '/api/ads/config formats.interstitial should be true');
   assert.ok(Array.isArray(adsCfg.json?.data?.monetag?.zones) && adsCfg.json.data.monetag.zones.length === 10, '/api/ads/config expected 10 stored Monetag zones');
-  console.log(`  [PASS] /api/ads/config live Monetag mode verified (10 stored zones)`);
+  for (const z of adsCfg.json.data.monetag.zones) {
+    assert.ok(String(z?.url || '').startsWith('https://uplcm.com/4/'), `Unexpected Monetag zone URL: ${z?.url}`);
+  }
+
+  const adsStaticRes = await fetch(`${baseUrl}/ads.config.js`);
+  assert.equal(adsStaticRes.status, 200, `GET /ads.config.js expected 200, got ${adsStaticRes.status}`);
+  const adsStaticText = await adsStaticRes.text();
+  assert.match(adsStaticText, /testMode:\s*false/, '/ads.config.js testMode should be false');
+  assert.match(adsStaticText, /showRegularAds:\s*true/, '/ads.config.js showRegularAds should be true');
+  assert.equal(/adsterra|admitad|mitgo/i.test(adsStaticText), false, '/ads.config.js contains legacy ad network references');
+
+  const adGateStatus = await fetchJson('/api/status');
+  assert.equal(adGateStatus.res.status, 401, `Unauthenticated /api/status expected 401, got ${adGateStatus.res.status}`);
+  assert.equal(adGateStatus.json?.data?.active, false, 'Unauthenticated /api/status must return active: false');
+  console.log(`  [PASS] Ad-gate config, static ads.config.js sync, and /api/status boundary verified (10 Monetag zones)`);
 
   console.log('[Smoke Check] All deployment checks passed.');
 }
