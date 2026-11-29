@@ -114,7 +114,7 @@ async function run() {
     'CSP missing Monetag host allowlist'
   );
   assert.equal(
-    /mitgo\.com|admitad\.com|rzekl\.com|adsterra/i.test(cspHeader),
+    /mitgo\.com|admitad\.com|rzekl\.com|adsterra|highperformanceformat\.com|pemsrv\.com|realsrv\.com/i.test(cspHeader),
     false,
     'CSP contains legacy non-Monetag ad hosts'
   );

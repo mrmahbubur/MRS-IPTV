@@ -34,8 +34,6 @@ const AD_DOMAIN_MARKERS = [
   'kulroak.com',
   'rtmark.net',
   'ekelza.com',
-  'pemsrv.com',
-  'realsrv.com',
   'onclickalgo.com',
   'propu.sh',
   'pushub.net',
