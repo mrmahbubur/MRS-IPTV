@@ -180,11 +180,21 @@ test('connection refused is dead', async () => {
   assert.equal(r.live, false);
 });
 
-test('SSRF guard blocks private addresses when not allowed', async () => {
+test('SSRF guard blocks private and IPv6-mapped IPv4 addresses when not allowed', async () => {
   for (const target of [
     'http://127.0.0.1:80/x.m3u8',
     'http://[::ffff:127.0.0.1]:80/x.m3u8',
     'http://[::ffff:7f00:1]:80/x.m3u8',
+    'http://[0:0:0:0:0:ffff:127.0.0.1]:80/x.m3u8',
+    'http://[0000:0000:0000:0000:0000:ffff:7f00:0001]:80/x.m3u8',
+    'http://[::ffff:169.254.169.254]/x.m3u8',
+    'http://[0:0:0:0:0:ffff:a9fe:a9fe]/x.m3u8',
+    'http://[::ffff:10.0.0.1]/x.m3u8',
+    'http://[::ffff:172.16.0.1]/x.m3u8',
+    'http://[::ffff:192.168.1.1]/x.m3u8',
+    'http://[::ffff:100.64.0.1]/x.m3u8',
+    'http://[::127.0.0.1]/x.m3u8',
+    'http://[2002:7f00:0001::]/x.m3u8',
   ]) {
     const r = await checkStream(
       { url: target },
@@ -193,10 +203,27 @@ test('SSRF guard blocks private addresses when not allowed', async () => {
     assert.equal(r.live, false, target);
     assert.equal(r.reason, 'blocked_private_address', target);
   }
-  for (const ip of ['10.0.0.1', '192.168.1.5', '172.16.0.1', '169.254.169.254', '::1', 'fd00::1']) {
+  for (const ip of [
+    '10.0.0.1',
+    '192.168.1.5',
+    '172.16.0.1',
+    '169.254.169.254',
+    '::1',
+    'fd00::1',
+    '::ffff:127.0.0.1',
+    '0:0:0:0:0:ffff:127.0.0.1',
+    '0000:0000:0000:0000:0000:FFFF:7f00:0001',
+    '::ffff:a9fe:a9fe',
+    '::ffff:10.0.0.1',
+    '::ffff:192.168.1.1',
+    '::ffff:100.64.0.1',
+    '::127.0.0.1',
+    '2002:a9fe:a9fe::',
+  ]) {
     assert.ok(isPrivateIp(ip), ip);
   }
   assert.ok(!isPrivateIp('8.8.8.8'));
+  assert.ok(!isPrivateIp('::ffff:8.8.8.8'));
 });
 
 test('M3U parser: attrs, VLC options, ignores junk', () => {

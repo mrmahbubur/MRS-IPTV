@@ -71,10 +71,14 @@ function withEnv(vars: Record<string, string | undefined>, fn: () => void | Prom
   }
 }
 
-test('normalizeIp handles IPv4-mapped IPv6 (dotted & hex), zone IDs, ports, bracketed IPv6, arrays, and rejects garbage', () => {
+test('normalizeIp handles IPv4-mapped IPv6 (compressed, uncompressed, dotted & hex), zone IDs, ports, bracketed IPv6, arrays, and rejects garbage', () => {
   assert.equal(normalizeIp('::ffff:8.8.8.8'), '8.8.8.8');
   assert.equal(normalizeIp('::ffff:7f00:1'), '127.0.0.1');
   assert.equal(normalizeIp('::ffff:a9fe:a9fe'), '169.254.169.254');
+  assert.equal(normalizeIp('0:0:0:0:0:ffff:127.0.0.1'), '127.0.0.1');
+  assert.equal(normalizeIp('0000:0000:0000:0000:0000:FFFF:7f00:0001'), '127.0.0.1');
+  assert.equal(normalizeIp('[0:0:0:0:0:ffff:a9fe:a9fe]:80'), '169.254.169.254');
+  assert.equal(normalizeIp('::0:ffff:192.168.1.50'), '192.168.1.50');
   assert.equal(normalizeIp('[fe80::1%eth0]:8080'), 'fe80::1');
   assert.equal(normalizeIp('203.0.113.5:54321'), '203.0.113.5');
   assert.equal(normalizeIp('[2606:4700:4700::1111]:443'), '2606:4700:4700::1111');
@@ -84,7 +88,7 @@ test('normalizeIp handles IPv4-mapped IPv6 (dotted & hex), zone IDs, ports, brac
   assert.equal(normalizeIp('not-an-ip; drop table'), '');
 });
 
-test('isPrivateIpAddress classifies loopback, RFC1918, link-local, CGNAT, multicast, and ULA IPv6 accurately', () => {
+test('isPrivateIpAddress classifies loopback, RFC1918, link-local, CGNAT, multicast, ULA IPv6, and IPv6-mapped/transition IPv4 accurately', () => {
   assert.equal(isPrivateIpAddress('127.0.0.1'), true);
   assert.equal(isPrivateIpAddress('::1'), true);
   assert.equal(isPrivateIpAddress('10.20.30.40'), true);
@@ -96,8 +100,33 @@ test('isPrivateIpAddress classifies loopback, RFC1918, link-local, CGNAT, multic
   assert.equal(isPrivateIpAddress('100.64.10.1'), true);
   assert.equal(isPrivateIpAddress('224.0.0.1'), true);
   assert.equal(isPrivateIpAddress('fd00::1'), true);
+
+  // Compressed, uncompressed, zero-padded, hex, and uppercase IPv6-mapped IPv4
+  assert.equal(isPrivateIpAddress('::ffff:127.0.0.1'), true);
+  assert.equal(isPrivateIpAddress('::ffff:7f00:1'), true);
+  assert.equal(isPrivateIpAddress('0:0:0:0:0:ffff:127.0.0.1'), true);
+  assert.equal(isPrivateIpAddress('0000:0000:0000:0000:0000:FFFF:7f00:0001'), true);
   assert.equal(isPrivateIpAddress('::ffff:a9fe:a9fe'), true);
+  assert.equal(isPrivateIpAddress('0:0:0:0:0:ffff:a9fe:a9fe'), true);
+  assert.equal(isPrivateIpAddress('::ffff:10.0.0.1'), true);
+  assert.equal(isPrivateIpAddress('::ffff:172.16.0.1'), true);
+  assert.equal(isPrivateIpAddress('::ffff:192.168.1.1'), true);
+  assert.equal(isPrivateIpAddress('::ffff:100.64.0.1'), true);
+  assert.equal(isPrivateIpAddress('::ffff:0.0.0.0'), true);
+  assert.equal(isPrivateIpAddress('::ffff:224.0.0.1'), true);
+
+  // Embedded IPv4 transition mechanisms (IPv4-compatible, SIIT, 6to4, NAT64)
+  assert.equal(isPrivateIpAddress('::127.0.0.1'), true);
+  assert.equal(isPrivateIpAddress('0:0:0:0:0:0:7f00:1'), true);
+  assert.equal(isPrivateIpAddress('::ffff:0:127.0.0.1'), true);
+  assert.equal(isPrivateIpAddress('2002:7f00:0001::'), true);
+  assert.equal(isPrivateIpAddress('64:ff9b::169.254.169.254'), true);
+  assert.equal(isPrivateIpAddress('64:ff9b:1::1'), true);
+
+  // Public IPv4 and public IPv6-mapped IPv4 must remain allowed
   assert.equal(isPrivateIpAddress('8.8.8.8'), false);
+  assert.equal(isPrivateIpAddress('::ffff:8.8.8.8'), false);
+  assert.equal(isPrivateIpAddress('0:0:0:0:0:ffff:0101:0101'), false);
 });
 
 test('maskClientIp anonymizes IPv4 to /24 and IPv6 to /48 subnets', () => {
@@ -287,11 +316,24 @@ test('getTrustedClientIp integrates cleanly with real Express app trust proxy se
   }
 });
 
-test('SSRF detection blocks bracketed IPv6, hex-mapped IPv4, CGNAT, metadata hosts, credentials, and dangerous ports', async () => {
+test('SSRF detection blocks bracketed IPv6, compressed/uncompressed IPv6-mapped IPv4, transition addresses, CGNAT, metadata hosts, credentials, and dangerous ports', async () => {
   const blockedUrls = [
     'http://[::1]:3000/admin',
     'http://[::ffff:127.0.0.1]/latest',
+    'http://[::ffff:7f00:1]:8080/admin',
+    'http://[0:0:0:0:0:ffff:127.0.0.1]/admin',
+    'http://[0000:0000:0000:0000:0000:ffff:7f00:0001]/admin',
     'http://[::ffff:169.254.169.254]/latest/meta-data/',
+    'http://[0:0:0:0:0:ffff:a9fe:a9fe]/latest/meta-data/',
+    'http://[::ffff:10.0.0.1]/status',
+    'http://[::ffff:172.16.0.1]/status',
+    'http://[::ffff:192.168.1.1]/status',
+    'http://[::ffff:100.64.0.5]/status',
+    'http://[::ffff:0.0.0.0]/status',
+    'http://[::127.0.0.1]/admin',
+    'http://[2002:7f00:0001::]/admin',
+    'http://[::ffff:0:127.0.0.1]/admin',
+    'http://[64:ff9b::169.254.169.254]/latest/meta-data/',
     'http://[fd00:ec2::254]/latest/meta-data/',
     'http://100.64.0.10/status',
     'http://user:pass@1.1.1.1/stream.m3u8',
@@ -307,24 +349,39 @@ test('SSRF detection blocks bracketed IPv6, hex-mapped IPv4, CGNAT, metadata hos
   }
 
   assert.equal(isBlockedSsrfTarget('https://1.1.1.1/live/stream.m3u8').blocked, false);
+  assert.equal(isBlockedSsrfTarget('https://[::ffff:1.1.1.1]/live/stream.m3u8').blocked, false);
+  assert.equal(isBlockedSsrfTarget('https://[0:0:0:0:0:ffff:0808:0808]/live/stream.m3u8').blocked, false);
 });
 
-test('safeFetchWithSsrfGuard blocks HTTP redirect hops targeting loopback or private addresses', async () => {
+test('safeFetchWithSsrfGuard blocks HTTP redirect hops targeting private or IPv6-mapped IPv4 addresses', async () => {
   const app = express();
   app.get('/redirect-to-internal', (_req, res) => {
     res.redirect(302, 'http://169.254.169.254/latest/meta-data/');
+  });
+  app.get('/redirect-to-ipv6-mapped-imds', (_req, res) => {
+    res.redirect(302, 'http://[::ffff:169.254.169.254]/latest/meta-data/');
+  });
+  app.get('/redirect-to-ipv6-mapped-loopback', (_req, res) => {
+    res.redirect(302, 'http://[0:0:0:0:0:ffff:7f00:1]:8080/secret');
   });
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   try {
     const addr = server.address() as { port: number };
-    await assert.rejects(
-      () =>
-        safeFetchWithSsrfGuard(
-          `http://127.0.0.1:${addr.port}/redirect-to-internal`,
-        ),
-      /Forbidden|loopback|blocked/i
-    );
+    for (const redirectPath of [
+      '/redirect-to-internal',
+      '/redirect-to-ipv6-mapped-imds',
+      '/redirect-to-ipv6-mapped-loopback',
+    ]) {
+      await assert.rejects(
+        () =>
+          safeFetchWithSsrfGuard(
+            `http://127.0.0.1:${addr.port}${redirectPath}`,
+          ),
+        /Forbidden|loopback|blocked/i,
+        `Expected redirect path ${redirectPath} to be rejected`
+      );
+    }
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

@@ -53,6 +53,8 @@ async function run() {
   const ssrfTargets = [
     'http://169.254.169.254/latest/meta-data/',
     'http://[::ffff:127.0.0.1]/admin',
+    'http://[0:0:0:0:0:ffff:7f00:1]/admin',
+    'http://[::ffff:169.254.169.254]/latest/meta-data/',
     'http://[::1]:3000/api/health',
   ];
   for (const target of ssrfTargets) {

@@ -118,11 +118,31 @@ export function isCloudflareProxyIp(rawIp) {
   return false;
 }
 
+function hextetsToIpv4(hi, lo) {
+  return `${(hi >>> 8) & 0xff}.${hi & 0xff}.${(lo >>> 8) & 0xff}.${lo & 0xff}`;
+}
+
+function isPrivateIpv4(ip) {
+  const parts = String(ip || '').split('.').map(Number);
+  if (parts.length !== 4 || parts.some((p) => !Number.isInteger(p) || p < 0 || p > 255)) return true;
+  const [a, b] = parts;
+  return (
+    a === 0 ||                                // 0.0.0.0/8 ("this host")
+    a === 10 ||                               // 10.0.0.0/8 (RFC-1918)
+    (a === 100 && b >= 64 && b <= 127) ||     // 100.64.0.0/10 (CGNAT / Cloud LB)
+    a === 127 ||                              // 127.0.0.0/8 (Loopback)
+    (a === 169 && b === 254) ||               // 169.254.0.0/16 (Link-local / Cloud IMDS)
+    (a === 172 && b >= 16 && b <= 31) ||      // 172.16.0.0/12 (RFC-1918)
+    (a === 192 && b === 168) ||               // 192.168.0.0/16 (RFC-1918)
+    a >= 224                                  // 224.0.0.0/4 Multicast & 240.0.0.0/4 Reserved
+  );
+}
+
 /**
  * Normalizes a raw IP address or header value:
  * - Handles array header values
  * - Strips quotes, bracketed IPv6 ports ([::1]:443), IPv6 zone IDs, IPv4:port
- * - Converts both ::ffff:a.b.c.d and hex ::ffff:xxxx:yyyy IPv4-mapped IPv6 forms to dotted IPv4
+ * - Converts compressed, uncompressed, dotted, or hex IPv4-mapped IPv6 forms to dotted IPv4
  * - Validates via node:net so malformed / non-IP header values are safely discarded
  */
 export function normalizeIp(raw) {
@@ -160,18 +180,20 @@ export function normalizeIp(raw) {
     }
   }
 
-  // IPv4-mapped IPv6, e.g. "::ffff:203.0.113.10" or "::ffff:7f00:1"
-  if (s.toLowerCase().startsWith('::ffff:')) {
-    const mapped = s.slice(7);
-    if (net.isIPv4(mapped)) {
-      s = mapped;
-    } else if (net.isIPv6(s)) {
-      const hextets = expandIpv6Hextets(s);
-      if (hextets && hextets[5] === 0xffff) {
-        const hi = hextets[6];
-        const lo = hextets[7];
-        s = `${(hi >>> 8) & 0xff}.${hi & 0xff}.${(lo >>> 8) & 0xff}.${lo & 0xff}`;
-      }
+  // IPv4-mapped IPv6 in any representation: "::ffff:a.b.c.d", "::ffff:7f00:1",
+  // "0:0:0:0:0:ffff:127.0.0.1", "0000:0000:0000:0000:0000:FFFF:7f00:0001", etc.
+  if (net.isIPv6(s)) {
+    const hextets = expandIpv6Hextets(s);
+    if (
+      hextets &&
+      hextets[0] === 0 &&
+      hextets[1] === 0 &&
+      hextets[2] === 0 &&
+      hextets[3] === 0 &&
+      hextets[4] === 0 &&
+      hextets[5] === 0xffff
+    ) {
+      s = hextetsToIpv4(hextets[6], hextets[7]);
     }
   }
 
@@ -180,29 +202,48 @@ export function normalizeIp(raw) {
 }
 
 /**
- * Returns true for loopback, link-local, RFC-1918 private, CGNAT, multicast, or unspecified addresses.
+ * Returns true for loopback, link-local, RFC-1918 private, CGNAT, multicast, unspecified,
+ * or IPv6 transition addresses (IPv4-mapped, IPv4-compatible, SIIT, 6to4, NAT64) targeting private IPv4 space.
  */
 export function isPrivateIpAddress(rawIp) {
   const ip = normalizeIp(rawIp);
   if (!ip || ip === 'localhost') return true;
   if (net.isIPv4(ip)) {
-    const parts = ip.split('.').map(Number);
-    const [a, b] = parts;
-    return (
-      a === 0 ||                                // 0.0.0.0/8 ("this host")
-      a === 10 ||                               // 10.0.0.0/8 (RFC-1918)
-      (a === 100 && b >= 64 && b <= 127) ||     // 100.64.0.0/10 (CGNAT / Cloud LB)
-      a === 127 ||                              // 127.0.0.0/8 (Loopback)
-      (a === 169 && b === 254) ||               // 169.254.0.0/16 (Link-local / Cloud IMDS)
-      (a === 172 && b >= 16 && b <= 31) ||      // 172.16.0.0/12 (RFC-1918)
-      (a === 192 && b === 168) ||               // 192.168.0.0/16 (RFC-1918)
-      a >= 224                                  // 224.0.0.0/4 Multicast & 240.0.0.0/4 Reserved
-    );
+    return isPrivateIpv4(ip);
   }
   const hextets = expandIpv6Hextets(ip);
   if (!hextets) return true;
   const isAllZeroExceptLast = hextets.slice(0, 7).every((h) => h === 0);
   if (isAllZeroExceptLast && (hextets[7] === 0 || hextets[7] === 1)) return true; // :: or ::1
+
+  // IPv4-compatible IPv6 (::/96, e.g. ::127.0.0.1, 0:0:0:0:0:0:7f00:1)
+  if (hextets.slice(0, 6).every((h) => h === 0)) {
+    return isPrivateIpv4(hextetsToIpv4(hextets[6], hextets[7]));
+  }
+
+  // IPv4-mapped IPv6 (::ffff:0:0/96) defense-in-depth
+  if (hextets.slice(0, 5).every((h) => h === 0) && hextets[5] === 0xffff) {
+    return isPrivateIpv4(hextetsToIpv4(hextets[6], hextets[7]));
+  }
+
+  // IPv4-translated / SIIT (::ffff:0:0:0/96, e.g. ::ffff:0:127.0.0.1)
+  if (hextets.slice(0, 4).every((h) => h === 0) && hextets[4] === 0xffff && hextets[5] === 0) {
+    return isPrivateIpv4(hextetsToIpv4(hextets[6], hextets[7]));
+  }
+
+  // 6to4 embedded IPv4 (2002::/16, e.g. 2002:7f00:0001::)
+  if (hextets[0] === 0x2002) {
+    return isPrivateIpv4(hextetsToIpv4(hextets[1], hextets[2]));
+  }
+
+  // NAT64 local-use (64:ff9b:1::/48) & well-known NAT64 (64:ff9b::/96)
+  if (hextets[0] === 0x0064 && hextets[1] === 0xff9b) {
+    if (hextets[2] === 0x0001) return true;
+    if (hextets.slice(2, 6).every((h) => h === 0)) {
+      return isPrivateIpv4(hextetsToIpv4(hextets[6], hextets[7]));
+    }
+  }
+
   const h0 = hextets[0];
   if ((h0 & 0xfe00) === 0xfc00) return true; // fc00::/7 Unique Local
   if ((h0 & 0xffc0) === 0xfe80) return true; // fe80::/10 Link-Local
