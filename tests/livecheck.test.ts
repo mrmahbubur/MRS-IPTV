@@ -181,12 +181,18 @@ test('connection refused is dead', async () => {
 });
 
 test('SSRF guard blocks private addresses when not allowed', async () => {
-  const r = await checkStream(
-    { url: 'http://127.0.0.1:80/x.m3u8' },
-    { allowPrivateNetworks: false, timeoutMs: 800 }
-  );
-  assert.equal(r.live, false);
-  assert.equal(r.reason, 'blocked_private_address');
+  for (const target of [
+    'http://127.0.0.1:80/x.m3u8',
+    'http://[::ffff:127.0.0.1]:80/x.m3u8',
+    'http://[::ffff:7f00:1]:80/x.m3u8',
+  ]) {
+    const r = await checkStream(
+      { url: target },
+      { allowPrivateNetworks: false, timeoutMs: 800 }
+    );
+    assert.equal(r.live, false, target);
+    assert.equal(r.reason, 'blocked_private_address', target);
+  }
   for (const ip of ['10.0.0.1', '192.168.1.5', '172.16.0.1', '169.254.169.254', '::1', 'fd00::1']) {
     assert.ok(isPrivateIp(ip), ip);
   }
