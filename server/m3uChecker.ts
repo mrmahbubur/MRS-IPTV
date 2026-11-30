@@ -413,18 +413,21 @@ export async function commitPendingBatch(params: {
     m3uOutput += `${ch.streamUrl}\n`;
   });
 
-  // Save to /data directory
-  const dataDir = path.join(process.cwd(), 'data');
+  // Save to /data directory with strict path confinement
+  const dataDir = path.resolve(process.cwd(), 'data');
   if (!fs.existsSync(dataDir)) {
     fs.mkdirSync(dataDir, { recursive: true });
   }
 
   const fileName = `${cleanPrefix}.m3u`;
-  const m3uFilePath = path.join(dataDir, fileName);
+  const m3uFilePath = path.resolve(dataDir, fileName);
+  if (!m3uFilePath.startsWith(dataDir + path.sep)) {
+    throw new Error("Invalid output playlist path");
+  }
   fs.writeFileSync(m3uFilePath, m3uOutput, 'utf-8');
 
   // Also maintain persistent sources ledger in data/custom_imported_sources.json
-  const ledgerPath = path.join(dataDir, 'custom_imported_sources.json');
+  const ledgerPath = path.resolve(dataDir, 'custom_imported_sources.json');
   let currentLedger: any[] = [];
   if (fs.existsSync(ledgerPath)) {
     try {

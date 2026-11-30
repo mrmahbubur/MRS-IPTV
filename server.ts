@@ -312,7 +312,21 @@ async function startServer() {
   }));
   app.use(securityHeadersMiddleware);
 
-  // Strict CORS allowlist for /api routes (stream/logo proxies handle public media CORS explicitly)
+  // Strict CORS allowlist & custom header validation for /api routes
+  const DATA_DIR_ROOT = path.resolve(process.cwd(), 'data');
+  function resolveSafeDataFile(fileOrRelPath: string): string {
+    const cleanRel = String(fileOrRelPath || '').trim().replace(/^\/+/, '');
+    const resolved = path.resolve(DATA_DIR_ROOT, cleanRel.startsWith('data/') ? cleanRel.slice(5) : cleanRel);
+    if (resolved !== DATA_DIR_ROOT && !resolved.startsWith(DATA_DIR_ROOT + path.sep)) {
+      throw new Error('Forbidden local data path');
+    }
+    return resolved;
+  }
+  function sanitizeSafeFileId(raw: unknown, fallback = 'default'): string {
+    const cleaned = String(raw ?? '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+    return cleaned || fallback;
+  }
+
   const corsAllowedHeaders = [
     'Content-Type',
     'Authorization',
@@ -322,8 +336,40 @@ async function startServer() {
     'x-google-access-token',
     'x-metrics-token',
     'Idempotency-Key',
+    'X-Requested-With',
   ];
   const corsAllowedMethods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
+  const CUSTOM_ID_HEADER_RE = /^[a-zA-Z0-9._:-]{1,128}$/;
+  const CONTROL_CHAR_RE = /[\r\n\0\x00-\x1f\x7f]/;
+
+  const validateApiCustomHeadersMiddleware: express.RequestHandler = (req, res, next) => {
+    const deviceId = req.get('x-device-id');
+    if (deviceId !== undefined && !CUSTOM_ID_HEADER_RE.test(deviceId.trim())) {
+      return res.status(400).json({ error: 'Invalid x-device-id header format' });
+    }
+    const idempotencyKey = req.get('idempotency-key');
+    if (idempotencyKey !== undefined && !CUSTOM_ID_HEADER_RE.test(idempotencyKey.trim())) {
+      return res.status(400).json({ error: 'Invalid Idempotency-Key header format' });
+    }
+    for (const hName of ['x-admin-token', 'x-metrics-token', 'x-ingest-key', 'x-google-access-token', 'x-requested-with']) {
+      const val = req.get(hName);
+      if (val !== undefined && (CONTROL_CHAR_RE.test(val) || val.length > 4096)) {
+        return res.status(400).json({ error: `Invalid ${hName} header` });
+      }
+    }
+    // Reject cross-site state changes that rely solely on ambient VIP cookies without a Bearer/admin token
+    if (
+      ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) &&
+      String(req.get('sec-fetch-site') || '').toLowerCase() === 'cross-site' &&
+      !req.get('authorization') &&
+      !req.get('x-admin-token') &&
+      String(req.headers.cookie || '').includes('mrs_vip_active=')
+    ) {
+      return res.status(403).json({ error: 'Forbidden cross-site cookie mutation' });
+    }
+    return next();
+  };
+
   const apiCorsMiddleware = cors((req, callback) => {
     const origin = req.get('origin');
     if (!origin) {
@@ -333,13 +379,17 @@ async function startServer() {
     if (reqPath === '/proxy' || reqPath === '/logo-proxy') {
       return callback(null, { origin: true, methods: ['GET', 'HEAD', 'OPTIONS'], allowedHeaders: corsAllowedHeaders });
     }
-    const reqHost = String(req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim().toLowerCase();
-    let originHost = '';
+    let parsedOrigin: URL;
     try {
-      originHost = new URL(origin).host.toLowerCase();
+      parsedOrigin = new URL(origin);
     } catch {
-      return callback(null, { origin: false });
+      return callback(new Error('Malformed cross-origin Origin header'));
     }
+    if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') {
+      return callback(new Error('Invalid cross-origin protocol'));
+    }
+    const reqHost = String(req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim().toLowerCase();
+    const originHost = parsedOrigin.host.toLowerCase();
     const isSameHost = Boolean(reqHost && originHost === reqHost);
     const isConfiguredOrigin = backendConfig.siteOrigins.some((allowed) => allowed.toLowerCase() === origin.toLowerCase());
     const isDevLocal = !backendConfig.production && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
@@ -353,7 +403,7 @@ async function startServer() {
     }
     return callback(new Error('Forbidden cross-origin API request'));
   });
-  app.use('/api', (req, res, next) => {
+  app.use('/api', validateApiCustomHeadersMiddleware, (req, res, next) => {
     apiCorsMiddleware(req, res, (err: any) => {
       if (err) {
         return res.status(403).json({ error: 'Forbidden origin' });
@@ -1684,16 +1734,18 @@ async function startServer() {
 
   // Load persistent custom imported sources if present
   try {
-    const customSourcesFile = path.join(process.cwd(), 'data', 'custom_imported_sources.json');
+    const customSourcesFile = resolveSafeDataFile('custom_imported_sources.json');
     if (fs.existsSync(customSourcesFile)) {
       const savedSources = JSON.parse(fs.readFileSync(customSourcesFile, 'utf-8'));
       if (Array.isArray(savedSources)) {
         savedSources.forEach(cs => {
-          if (!m3uPlaylistSources.some(s => s.prefix === cs.prefix)) {
+          const safePrefix = sanitizeSafeFileId(cs?.prefix, '');
+          if (!safePrefix) return;
+          if (!m3uPlaylistSources.some(s => s.prefix === safePrefix)) {
             m3uPlaylistSources.push({
-              name: cs.name,
-              url: cs.url || `local:${cs.prefix}.m3u`,
-              prefix: cs.prefix
+              name: String(cs.name || safePrefix),
+              url: cs.url || `local:${safePrefix}.m3u`,
+              prefix: safePrefix
             });
           }
         });
@@ -1715,25 +1767,25 @@ async function startServer() {
       const fetchSource = async (src: { url: string; prefix: string; name?: string }) => {
         try {
           let text = '';
+          const safeSrcPrefix = sanitizeSafeFileId(src.prefix, 'playlist');
 
-          // Automated loader for custom imported verified playlists
-          if (src.prefix.startsWith('imp_') || src.url.startsWith('local:')) {
-            const fileName = `${src.prefix}.m3u`;
-            const localImportPath = path.join(process.cwd(), 'data', fileName);
+          // Automated loader for custom imported verified playlists (strictly confined inside data/)
+          if (safeSrcPrefix.startsWith('imp_') || src.url.startsWith('local:')) {
+            const localImportPath = resolveSafeDataFile(`${safeSrcPrefix}.m3u`);
             if (fs.existsSync(localImportPath)) {
               try {
                 const cached = fs.readFileSync(localImportPath, 'utf-8');
                 if (cached && cached.includes('#EXTINF:')) {
                   text = cached;
                 }
-              } catch (e) {}
+              } catch {}
             }
           }
 
           // Automated resilient loader for iptv-org playlists (6h TTL upstream refresh)
-          if (!text && (src.prefix === 'iptv_org' || src.prefix === 'iptv_sports' || src.prefix === 'iptv_bd' || src.url.includes('iptv-org'))) {
-            const fileName = src.prefix === 'iptv_sports' ? 'iptv_sports.m3u' : src.prefix === 'iptv_bd' ? 'iptv_bd.m3u' : 'iptv_org.m3u';
-            const localIptvPath = path.join(process.cwd(), 'data', fileName);
+          if (!text && (safeSrcPrefix === 'iptv_org' || safeSrcPrefix === 'iptv_sports' || safeSrcPrefix === 'iptv_bd' || src.url.includes('iptv-org'))) {
+            const fileName = safeSrcPrefix === 'iptv_sports' ? 'iptv_sports.m3u' : safeSrcPrefix === 'iptv_bd' ? 'iptv_bd.m3u' : 'iptv_org.m3u';
+            const localIptvPath = resolveSafeDataFile(fileName);
             let cachedIptv = '';
             let isFreshIptv = false;
             if (fs.existsSync(localIptvPath)) {
@@ -1744,7 +1796,7 @@ async function startServer() {
                   cachedIptv = rawCached;
                   isFreshIptv = Date.now() - stat.mtimeMs < 6 * 60 * 60 * 1000;
                 }
-              } catch (e) {}
+              } catch {}
             }
             if (isFreshIptv && cachedIptv) {
               text = cachedIptv;
@@ -1752,7 +1804,7 @@ async function startServer() {
               try {
                 const controller = new AbortController();
                 const timer = setTimeout(() => controller.abort(), 12000);
-                const upstreamRes = await fetch(src.url, {
+                const upstreamRes = await safeFetchWithSsrfGuard(src.url, {
                   signal: controller.signal,
                   headers: { 'User-Agent': PROXY_USER_AGENTS.vlc }
                 });
@@ -1764,10 +1816,10 @@ async function startServer() {
                     try {
                       fs.mkdirSync(path.dirname(localIptvPath), { recursive: true });
                       fs.writeFileSync(localIptvPath, text, 'utf-8');
-                    } catch (e) {}
+                    } catch {}
                   }
                 }
-              } catch (e) {}
+              } catch {}
               if (!text && cachedIptv) {
                 text = cachedIptv;
               }
@@ -1779,15 +1831,15 @@ async function startServer() {
             !text &&
             (src.url.includes('go.skym3u.top') ||
             src.url.includes('go.skym3u.dev') ||
-            src.prefix === '88tv' ||
-            src.prefix === 'kceh' ||
-            src.prefix === 'fcdb')
+            safeSrcPrefix === '88tv' ||
+            safeSrcPrefix === 'kceh' ||
+            safeSrcPrefix === 'fcdb')
           ) {
             const idMatch = src.url.match(/\/([a-zA-Z0-9_-]+)\.m3u/i);
-            const skyId = idMatch ? idMatch[1].toLowerCase() : src.prefix;
+            const skyId = sanitizeSafeFileId(idMatch ? idMatch[1].toLowerCase() : safeSrcPrefix, '88tv');
             const skyDomain = src.url.includes('go.skym3u.dev') ? 'go.skym3u.dev' : 'go.skym3u.top';
             const skyRefDomain = skyDomain.replace('go.', 'www.');
-            const localM3uPath = path.join(process.cwd(), 'data', `${skyId}.m3u`);
+            const localM3uPath = resolveSafeDataFile(`${skyId}.m3u`);
             let cachedSky = '';
             let isFreshSky = false;
 
@@ -1800,7 +1852,7 @@ async function startServer() {
                   cachedSky = cached;
                   isFreshSky = Date.now() - stat.mtimeMs < 45 * 60 * 1000;
                 }
-              } catch (e) {}
+              } catch {}
             }
 
             if (isFreshSky && cachedSky) {
@@ -1812,7 +1864,7 @@ async function startServer() {
               try {
                 const controller = new AbortController();
                 const timer = setTimeout(() => controller.abort(), 10000);
-                const directRes = await fetch(src.url, {
+                const directRes = await safeFetchWithSsrfGuard(src.url, {
                   signal: controller.signal,
                   headers: {
                     'User-Agent': PROXY_USER_AGENTS.vlc,
@@ -1827,24 +1879,24 @@ async function startServer() {
                     try {
                       fs.mkdirSync(path.dirname(localM3uPath), { recursive: true });
                       fs.writeFileSync(localM3uPath, text, 'utf-8');
-                    } catch (e) {}
+                    } catch {}
                   }
                 }
-              } catch (e) {}
+              } catch {}
             }
 
             // 3. Dynamically unlock a fresh signed playlist from SkyM3U worker if direct fetch didn't return #EXTINF:
             if (!text || !text.includes('#EXTINF:')) {
               try {
                 const token = Buffer.from(`${Date.now()}_skym3u_pass_${skyId}`).toString('base64');
-                const vRes = await fetch(`https://${skyDomain}/verify?id=${skyId}&token=${encodeURIComponent(token)}`, {
+                const vRes = await safeFetchWithSsrfGuard(`https://${skyDomain}/verify?id=${skyId}&token=${encodeURIComponent(token)}`, {
                   headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36', 'Referer': `https://${skyRefDomain}/p/dedicated.html` }
                 });
                 if (vRes.ok) {
                   const vJson: any = await vRes.json();
                   const freshUrl = vJson?.data || vJson;
                   if (freshUrl && typeof freshUrl === 'string' && freshUrl.startsWith('http')) {
-                    const mRes = await fetch(freshUrl, {
+                    const mRes = await safeFetchWithSsrfGuard(freshUrl, {
                       headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36', 'Referer': `https://${skyRefDomain}/p/dedicated.html` }
                     });
                     if (mRes.ok) {
@@ -1854,12 +1906,12 @@ async function startServer() {
                         try {
                           fs.mkdirSync(path.dirname(localM3uPath), { recursive: true });
                           fs.writeFileSync(localM3uPath, text, 'utf-8');
-                        } catch (e) {}
+                        } catch {}
                       }
                     }
                   }
                 }
-              } catch (e) {}
+              } catch {}
             }
 
             // 4. Fallback to local cache only if upstream refresh failed
@@ -1868,10 +1920,10 @@ async function startServer() {
             }
           }
 
-          if (!text) {
+          if (!text && src.url.startsWith('http')) {
             const controller = new AbortController();
             const timer = setTimeout(() => controller.abort(), 10000);
-            const res = await fetch(src.url, {
+            const res = await safeFetchWithSsrfGuard(src.url, {
               signal: controller.signal,
               headers: { 'User-Agent': PROXY_USER_AGENTS.vlc }
             });
@@ -4891,10 +4943,10 @@ async function startServer() {
       let text = '';
       if (url.includes('go.skym3u.dev') || url.includes('go.skym3u.top')) {
         const idMatch = url.match(/\/([a-zA-Z0-9_-]+)\.m3u/i);
-        const skyId = idMatch ? idMatch[1].toLowerCase() : '88tv';
+        const skyId = sanitizeSafeFileId(idMatch ? idMatch[1].toLowerCase() : '88tv', '88tv');
         const skyDomain = url.includes('go.skym3u.dev') ? 'go.skym3u.dev' : 'go.skym3u.top';
         const skyRefDomain = skyDomain.replace('go.', 'www.');
-        const localM3uPath = path.join(process.cwd(), 'data', `${skyId}.m3u`);
+        const localM3uPath = resolveSafeDataFile(`${skyId}.m3u`);
         try {
           const token = Buffer.from(`${Date.now()}_skym3u_pass_${skyId}`).toString('base64');
           const vRes = await safeFetchWithSsrfGuard(`https://${skyDomain}/verify?id=${skyId}&token=${encodeURIComponent(token)}`, {
@@ -6202,18 +6254,21 @@ M R S IPTV Team
 
       // Guarantee archival .eml copy in data/outbox when SMTP is not active or fails
       try {
-        const archiveDir = path.resolve('data/outbox');
+        const archiveDir = path.resolve(DATA_DIR_ROOT, 'outbox');
         fs.mkdirSync(archiveDir, { recursive: true });
-        if (!emailSentToAdmin) {
+        const safeReqId = sanitizeSafeFileId(newRequest.id, 'req');
+        const adminOutPath = path.resolve(archiveDir, `req_${safeReqId}_admin_copy.eml`);
+        const customerOutPath = path.resolve(archiveDir, `req_${safeReqId}_customer_copy.eml`);
+        if (!emailSentToAdmin && adminOutPath.startsWith(archiveDir + path.sep)) {
           fs.writeFileSync(
-            path.join(archiveDir, `req_${newRequest.id}_admin_copy.eml`),
+            adminOutPath,
             [`From: ${smtpUser || ADMIN_EMAIL}`, `To: ${ADMIN_EMAIL}`, `Subject: ${adminEmailSubject}`, `Date: ${new Date().toUTCString()}`, ``, adminEmailText].join('\r\n'),
             'utf8'
           );
         }
-        if (isValidCustomerEmail && !emailSentToCustomer) {
+        if (isValidCustomerEmail && !emailSentToCustomer && customerOutPath.startsWith(archiveDir + path.sep)) {
           fs.writeFileSync(
-            path.join(archiveDir, `req_${newRequest.id}_customer_copy.eml`),
+            customerOutPath,
             [`From: ${smtpUser || ADMIN_EMAIL}`, `To: ${newRequest.email}`, `Subject: ${customerEmailSubject}`, `Date: ${new Date().toUTCString()}`, ``, customerEmailText].join('\r\n'),
             'utf8'
           );
@@ -7263,7 +7318,7 @@ M R S IPTV Team
       }
       const controller = new AbortController();
       const t = setTimeout(() => controller.abort(), 4500);
-      const upstream = await fetch('https://raw.githubusercontent.com/mrmahbubur/APPS-STORE/main/data/apps.json', {
+      const upstream = await safeFetchWithSsrfGuard('https://raw.githubusercontent.com/mrmahbubur/APPS-STORE/main/data/apps.json', {
         signal: controller.signal,
         headers: { 'Accept': 'application/json' }
       });

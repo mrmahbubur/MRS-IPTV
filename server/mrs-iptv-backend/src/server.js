@@ -168,11 +168,31 @@ export function createApp() {
   app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
   app.use(cors({
     origin(origin, cb) {
-      if (!origin) return cb(null, true);
-      const ok = config.siteOrigins.includes(origin) || (!config.production && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin));
-      cb(null, ok);
+      if (!origin) return cb(null, false);
+      let ok = false;
+      try {
+        const parsed = new URL(origin);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          ok =
+            config.siteOrigins.includes(origin) ||
+            (!config.production && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin));
+        }
+      } catch {
+        return cb(Object.assign(new Error('Forbidden cross-origin API request'), { status: 403 }));
+      }
+      if (!ok) return cb(Object.assign(new Error('Forbidden cross-origin API request'), { status: 403 }));
+      cb(null, true);
     },
+    credentials: true,
     methods: ['GET', 'POST', 'OPTIONS'],
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'x-admin-token',
+      'x-device-id',
+      'Idempotency-Key',
+      'X-Requested-With',
+    ],
   }));
   app.use(express.urlencoded({ extended: false }));
   app.use(express.json({

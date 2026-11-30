@@ -156,16 +156,33 @@ async function run() {
   assert.equal(adGateStatus.json?.data?.active, false, 'Unauthenticated /api/status must return active: false');
   console.log(`  [PASS] Ad-gate config, static ads.config.js sync, and /api/status boundary verified (10 Monetag zones)`);
 
-  // 9. Helmet security headers & strict API CORS protection
+  // 9. Helmet security headers, strict API CORS policy & custom header validation
   assert.equal(homeRes.headers.get('x-powered-by'), null, 'X-Powered-By header must be suppressed');
   assert.equal(homeRes.headers.get('x-content-type-options'), 'nosniff', 'Expected X-Content-Type-Options: nosniff');
   assert.equal(String(homeRes.headers.get('x-frame-options') || '').toUpperCase(), 'SAMEORIGIN', 'Expected X-Frame-Options: SAMEORIGIN');
+  assert.equal(homeRes.headers.get('x-permitted-cross-domain-policies'), 'none', 'Expected X-Permitted-Cross-Domain-Policies: none');
   assert.ok(homeRes.headers.get('referrer-policy'), 'Expected Referrer-Policy header');
+  assert.ok(headHtml.includes('<link rel="sitemap"') && headHtml.includes('/sitemap.xml'), 'Home page <head> missing sitemap reference');
 
   const evilOriginRes = await fetch(`${baseUrl}/api/plans`, {
     headers: { Origin: 'https://evil.example.com', Accept: 'application/json' },
   });
   assert.equal(evilOriginRes.status, 403, `Expected HTTP 403 for disallowed API CORS origin, got ${evilOriginRes.status}`);
+
+  const badOriginRes = await fetch(`${baseUrl}/api/plans`, {
+    headers: { Origin: 'not-a-valid-origin', Accept: 'application/json' },
+  });
+  assert.equal(badOriginRes.status, 403, `Expected HTTP 403 for malformed Origin header, got ${badOriginRes.status}`);
+
+  const badHeaderRes = await fetch(`${baseUrl}/api/plans`, {
+    headers: { 'x-device-id': '../../etc/passwd', Accept: 'application/json' },
+  });
+  assert.equal(badHeaderRes.status, 400, `Expected HTTP 400 for invalid x-device-id header, got ${badHeaderRes.status}`);
+
+  const badIdemRes = await fetch(`${baseUrl}/api/plans`, {
+    headers: { 'Idempotency-Key': '<script>alert(1)</script>', Accept: 'application/json' },
+  });
+  assert.equal(badIdemRes.status, 400, `Expected HTTP 400 for invalid Idempotency-Key header, got ${badIdemRes.status}`);
 
   const ssrfProbeRes = await fetch(
     `${baseUrl}/api/stream/pre-probe?url=${encodeURIComponent('http://127.0.0.1:3000/api/health')}`
@@ -181,7 +198,7 @@ async function run() {
 
   const ssrfDoctorRes = await fetch(`${baseUrl}/api/m3u-doctor/check?url=${encodeURIComponent('http://127.0.0.1:3000/api/health')}`);
   assert.equal(ssrfDoctorRes.status, 403, `Expected HTTP 403 for /api/m3u-doctor/check SSRF target, got ${ssrfDoctorRes.status}`);
-  console.log(`  [PASS] Helmet headers, strict API CORS (403), and SSRF guards across proxy/pre-probe/diagnose/doctor verified`);
+  console.log(`  [PASS] Helmet headers, strict API CORS (403), custom header validation (400), and SSRF guards verified`);
 
   // 10. M3U Doctor configuration & enhanced admin auth boundaries
   const doctorStatus = await fetchJson('/api/m3u-doctor/status');

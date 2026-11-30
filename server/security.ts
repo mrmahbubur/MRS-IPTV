@@ -258,6 +258,8 @@ export function securityHeadersMiddleware(req: express.Request, res: express.Res
 
   // 7. Cross-Origin Policies (allows popup ad tabs and video streaming without leaking credentials)
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
 
   // 8. HSTS (Strict-Transport-Security) for HTTPS connections
   if (req.secure || req.headers['x-forwarded-proto'] === 'https') {

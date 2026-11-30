@@ -1,9 +1,41 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { config } from '../mrs-iptv-backend/src/config.js';
 import { db, audit, isDatabaseMalformedError, verifyAndRepairDatabase } from '../mrs-iptv-backend/src/db.js';
 import { parseM3u, normName } from './m3u.js';
 import { checkStream, prewarmDnsHosts, CheckStreamOverrides, CheckStreamResult, PROFILE_USER_AGENTS } from './checker.js';
+import { validateSsrfTargetAsync, safeFetchWithSsrfGuard } from '../security.js';
+
+const DATA_ROOT = path.resolve(process.cwd(), 'data');
+
+function sanitizePrefixSegment(raw: string, fallback = 'playlist'): string {
+  const cleaned = String(raw || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+  return cleaned || fallback;
+}
+
+function resolveSafeDataPath(targetPath: string): string {
+  const rel = String(targetPath || '').trim().replace(/^\/+/, '');
+  const resolved = path.resolve(process.cwd(), rel.startsWith('data/') ? rel : path.join('data', rel));
+  if (resolved !== DATA_ROOT && !resolved.startsWith(DATA_ROOT + path.sep)) {
+    throw new Error('path_traversal_blocked');
+  }
+  return resolved;
+}
+
+function resolveSafeLocalPlaylistPath(rawUrl: string): string {
+  const resolved = path.resolve(rawUrl);
+  const tmpRoot = path.resolve(os.tmpdir());
+  const inDataDir = resolved.startsWith(DATA_ROOT + path.sep);
+  const inTmpDir = resolved.startsWith(tmpRoot + path.sep);
+  if (!inDataDir && !inTmpDir) {
+    throw new Error('forbidden_local_path');
+  }
+  if (!/\.(m3u8?|txt)$/i.test(resolved)) {
+    throw new Error('forbidden_local_extension');
+  }
+  return resolved;
+}
 
 function withDbRepair<T>(fn: () => T): T {
   try {
@@ -239,8 +271,16 @@ export function loadSources(runtimeSources: PipelineSource[] = []): PipelineSour
           const rawUrl = String(ds?.url || '').trim();
           const prefix = ds?.id ? String(ds.id).trim() : undefined;
           if (!rawUrl) continue;
+          let resolvedUrl = rawUrl;
+          if (rawUrl.startsWith('/data/') || rawUrl.startsWith('data/')) {
+            try {
+              resolvedUrl = resolveSafeDataPath(rawUrl);
+            } catch {
+              continue;
+            }
+          }
           add({
-            url: rawUrl.startsWith('/data/') ? path.join(process.cwd(), rawUrl.slice(1)) : rawUrl,
+            url: resolvedUrl,
             name: ds?.name || prefix || rawUrl,
             prefix,
           });
@@ -268,14 +308,19 @@ export function loadSources(runtimeSources: PipelineSource[] = []): PipelineSour
       const arr = JSON.parse(fs.readFileSync(customFile, 'utf8'));
       if (Array.isArray(arr)) {
         for (const cs of arr) {
-          if (cs?.prefix) {
-            const localFile = path.join(dataDir, `${cs.prefix}.m3u`);
-            if (fs.existsSync(localFile)) {
-              add({ url: localFile, name: cs.name || cs.prefix, prefix: cs.prefix });
-              continue;
+          const safePrefix = cs?.prefix ? sanitizePrefixSegment(cs.prefix, '') : '';
+          if (safePrefix) {
+            try {
+              const localFile = resolveSafeDataPath(`${safePrefix}.m3u`);
+              if (fs.existsSync(localFile)) {
+                add({ url: localFile, name: cs.name || safePrefix, prefix: safePrefix });
+                continue;
+              }
+            } catch {
+              // skip unsafe prefix path
             }
           }
-          if (cs?.url) add({ url: cs.url, name: cs.name || cs.prefix, prefix: cs.prefix });
+          if (cs?.url) add({ url: cs.url, name: cs.name || safePrefix || cs.prefix, prefix: safePrefix || cs.prefix });
         }
       }
     } catch {
@@ -290,6 +335,11 @@ const SKYM3U_CACHE_TTL_MS = 45 * 60 * 1000;
 const IPTV_ORG_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
 async function fetchRemoteM3uWithSkyFallback(rawUrl: string, prefix?: string): Promise<string> {
+  const ssrfCheck = await validateSsrfTargetAsync(rawUrl);
+  if (ssrfCheck.blocked) {
+    throw new Error('blocked_ssrf_target');
+  }
+
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), 15000);
   const skyDomain = rawUrl.includes('go.skym3u.dev')
@@ -301,7 +351,7 @@ async function fetchRemoteM3uWithSkyFallback(rawUrl: string, prefix?: string): P
   try {
     const headers: Record<string, string> = { 'User-Agent': PROFILE_USER_AGENTS.vlc };
     if (skyRef) headers['Referer'] = skyRef;
-    const r = await fetch(rawUrl, { signal: ctl.signal, headers });
+    const r = await safeFetchWithSsrfGuard(rawUrl, { signal: ctl.signal, headers });
     if (r.ok) {
       const txt = await r.text();
       if (txt && txt.includes('#EXTINF')) return txt;
@@ -314,10 +364,10 @@ async function fetchRemoteM3uWithSkyFallback(rawUrl: string, prefix?: string): P
 
   if (skyDomain) {
     const idMatch = rawUrl.match(/\/([a-zA-Z0-9_-]+)\.m3u/i);
-    const skyId = idMatch ? idMatch[1].toLowerCase() : (prefix || '');
+    const skyId = idMatch && /^[a-zA-Z0-9_-]+$/.test(idMatch[1]) ? idMatch[1].toLowerCase() : sanitizePrefixSegment(prefix || '', '');
     if (skyId) {
       const token = Buffer.from(`${Date.now()}_skym3u_pass_${skyId}`).toString('base64');
-      const vRes = await fetch(`https://${skyDomain}/verify?id=${skyId}&token=${encodeURIComponent(token)}`, {
+      const vRes = await safeFetchWithSsrfGuard(`https://${skyDomain}/verify?id=${skyId}&token=${encodeURIComponent(token)}`, {
         headers: {
           'User-Agent': PROFILE_USER_AGENTS.chrome,
           'Referer': `https://${skyDomain.replace('go.', 'www.')}/p/dedicated.html`,
@@ -327,7 +377,7 @@ async function fetchRemoteM3uWithSkyFallback(rawUrl: string, prefix?: string): P
         const vJson: any = await vRes.json();
         const freshUrl = vJson?.data || vJson;
         if (typeof freshUrl === 'string' && freshUrl.startsWith('http')) {
-          const mRes = await fetch(freshUrl, {
+          const mRes = await safeFetchWithSsrfGuard(freshUrl, {
             headers: {
               'User-Agent': PROFILE_USER_AGENTS.chrome,
               'Referer': `https://${skyDomain.replace('go.', 'www.')}/p/dedicated.html`,
@@ -350,15 +400,16 @@ async function readSource(src: PipelineSource): Promise<string> {
 
   // Check local /data or local: prefix with TTL validation for remote feeds
   if (src.prefix && (rawUrl.startsWith('local:') || rawUrl.includes('skym3u') || rawUrl.includes('iptv-org'))) {
+    const safePrefix = sanitizePrefixSegment(src.prefix, 'playlist');
     const fileName =
-      src.prefix === 'iptv_sports'
+      safePrefix === 'iptv_sports'
         ? 'iptv_sports.m3u'
-        : src.prefix === 'iptv_bd'
+        : safePrefix === 'iptv_bd'
         ? 'iptv_bd.m3u'
-        : src.prefix === 'iptv_org'
+        : safePrefix === 'iptv_org'
         ? 'iptv_org.m3u'
-        : `${src.prefix}.m3u`;
-    const localCandidate = path.join(process.cwd(), 'data', fileName);
+        : `${safePrefix}.m3u`;
+    const localCandidate = resolveSafeDataPath(fileName);
     let cachedContent = '';
     let isFresh = !isHttp;
 
@@ -381,7 +432,7 @@ async function readSource(src: PipelineSource): Promise<string> {
 
     if (isHttp) {
       try {
-        const fresh = await fetchRemoteM3uWithSkyFallback(rawUrl, src.prefix);
+        const fresh = await fetchRemoteM3uWithSkyFallback(rawUrl, safePrefix);
         if (fresh && fresh.includes('#EXTINF')) {
           try {
             fs.mkdirSync(path.dirname(localCandidate), { recursive: true });
@@ -399,12 +450,13 @@ async function readSource(src: PipelineSource): Promise<string> {
   }
 
   if (rawUrl.startsWith('/data/') || rawUrl.startsWith('data/')) {
-    const resolved = path.join(process.cwd(), rawUrl.replace(/^\//, ''));
+    const resolved = resolveSafeDataPath(rawUrl);
     return fs.readFileSync(resolved, 'utf8');
   }
 
   if (!isHttp) {
-    return fs.readFileSync(rawUrl, 'utf8');
+    const resolved = resolveSafeLocalPlaylistPath(rawUrl);
+    return fs.readFileSync(resolved, 'utf8');
   }
 
   return fetchRemoteM3uWithSkyFallback(rawUrl, src.prefix);

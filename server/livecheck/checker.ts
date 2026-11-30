@@ -12,6 +12,7 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 import { config } from '../mrs-iptv-backend/src/config.js';
 import { isPrivateIpAddress } from '../clientIp';
+import { isBlockedSsrfTarget } from '../security.js';
 
 dnsDefault.setDefaultResultOrder('ipv4first');
 net.setDefaultAutoSelectFamilyAttemptTimeout?.(400);
@@ -139,8 +140,10 @@ export async function assertPublic(urlStr: string, allowPrivate: boolean): Promi
   const u = new URL(urlStr);
   if (!/^https?:$/.test(u.protocol)) throw new Error('bad_protocol');
   if (u.username || u.password) throw new Error('embedded_credentials');
-  const host = u.hostname.replace(/^\[|\]$/g, '').split('%')[0];
+  const host = u.hostname.replace(/^\[|\]$/g, '').split('%')[0].replace(/\.+$/, '');
   if (isBlockedHostByEnv(host)) throw new Error('blocked_source_host');
+  const ssrfSync = isBlockedSsrfTarget(urlStr, { allowPrivate });
+  if (ssrfSync.blocked) throw new Error('blocked_private_address');
   if (allowPrivate) return u;
   if (host.toLowerCase() === 'localhost') throw new Error('blocked_private_address');
   const ips = await resolvePublicHostIps(host);
@@ -165,14 +168,23 @@ async function fetchLimited(
   }
 ): Promise<{ status: number; headers: Headers; body: Buffer; finalUrl: string }> {
   let url = urlStr;
+  const currentHeaders: Record<string, string> = { ...headers };
   for (let i = 0; i <= maxRedirects; i++) {
     await assertPublic(url, allowPrivate);
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), timeoutMs);
     try {
-      const res = await fetch(url, { headers, redirect: 'manual', signal: ctl.signal });
+      const res = await fetch(url, { headers: currentHeaders, redirect: 'manual', signal: ctl.signal });
       if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
-        url = new URL(res.headers.get('location')!, url).toString();
+        const nextUrl = new URL(res.headers.get('location')!, url).toString();
+        if (new URL(nextUrl).origin !== new URL(url).origin) {
+          for (const key of Object.keys(currentHeaders)) {
+            if (key.toLowerCase() === 'authorization' || key.toLowerCase() === 'cookie') {
+              delete currentHeaders[key];
+            }
+          }
+        }
+        url = nextUrl;
         try {
           await res.body?.cancel();
         } catch {
