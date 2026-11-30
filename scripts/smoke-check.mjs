@@ -156,6 +156,61 @@ async function run() {
   assert.equal(adGateStatus.json?.data?.active, false, 'Unauthenticated /api/status must return active: false');
   console.log(`  [PASS] Ad-gate config, static ads.config.js sync, and /api/status boundary verified (10 Monetag zones)`);
 
+  // 9. Helmet security headers & strict API CORS protection
+  assert.equal(homeRes.headers.get('x-powered-by'), null, 'X-Powered-By header must be suppressed');
+  assert.equal(homeRes.headers.get('x-content-type-options'), 'nosniff', 'Expected X-Content-Type-Options: nosniff');
+  assert.equal(String(homeRes.headers.get('x-frame-options') || '').toUpperCase(), 'SAMEORIGIN', 'Expected X-Frame-Options: SAMEORIGIN');
+  assert.ok(homeRes.headers.get('referrer-policy'), 'Expected Referrer-Policy header');
+
+  const evilOriginRes = await fetch(`${baseUrl}/api/plans`, {
+    headers: { Origin: 'https://evil.example.com', Accept: 'application/json' },
+  });
+  assert.equal(evilOriginRes.status, 403, `Expected HTTP 403 for disallowed API CORS origin, got ${evilOriginRes.status}`);
+
+  const ssrfProbeRes = await fetch(
+    `${baseUrl}/api/stream/pre-probe?url=${encodeURIComponent('http://127.0.0.1:3000/api/health')}`
+  );
+  assert.equal(ssrfProbeRes.status, 403, `Expected HTTP 403 for /api/stream/pre-probe SSRF target, got ${ssrfProbeRes.status}`);
+
+  const ssrfDiagnoseRes = await fetch(`${baseUrl}/api/ai/diagnose`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ channelName: 'Probe', m3u8Url: 'http://169.254.169.254/latest/meta-data/' }),
+  });
+  assert.equal(ssrfDiagnoseRes.status, 403, `Expected HTTP 403 for /api/ai/diagnose SSRF target, got ${ssrfDiagnoseRes.status}`);
+
+  const ssrfDoctorRes = await fetch(`${baseUrl}/api/m3u-doctor/check?url=${encodeURIComponent('http://127.0.0.1:3000/api/health')}`);
+  assert.equal(ssrfDoctorRes.status, 403, `Expected HTTP 403 for /api/m3u-doctor/check SSRF target, got ${ssrfDoctorRes.status}`);
+  console.log(`  [PASS] Helmet headers, strict API CORS (403), and SSRF guards across proxy/pre-probe/diagnose/doctor verified`);
+
+  // 10. M3U Doctor configuration & enhanced admin auth boundaries
+  const doctorStatus = await fetchJson('/api/m3u-doctor/status');
+  assert.equal(doctorStatus.res.status, 200, `/api/m3u-doctor/status expected 200, got ${doctorStatus.res.status}`);
+  assert.ok(doctorStatus.json?.config && typeof doctorStatus.json.config.probeTimeoutMs === 'number', '/api/m3u-doctor/status missing config summary');
+
+  const unauthDoctorLogs = await fetchJson('/api/m3u-doctor/logs');
+  assert.equal(unauthDoctorLogs.res.status, 401, `Unauthenticated /api/m3u-doctor/logs expected 401, got ${unauthDoctorLogs.res.status}`);
+
+  const unauthDoctorConfig = await fetchJson('/api/m3u-doctor/config');
+  assert.equal(unauthDoctorConfig.res.status, 401, `Unauthenticated /api/m3u-doctor/config expected 401, got ${unauthDoctorConfig.res.status}`);
+
+  const unauthMaint = await fetchJson('/api/backend/maintenance');
+  assert.equal(unauthMaint.res.status, 401, `Unauthenticated /api/backend/maintenance expected 401, got ${unauthMaint.res.status}`);
+  console.log(`  [PASS] M3U Doctor config summary & enhanced admin auth boundaries verified`);
+
+  // 11. SEO endpoints (robots.txt & sitemap.xml)
+  const robotsRes = await fetch(`${baseUrl}/robots.txt`);
+  assert.equal(robotsRes.status, 200, `GET /robots.txt expected 200, got ${robotsRes.status}`);
+  const robotsTxt = await robotsRes.text();
+  assert.ok(robotsTxt.includes('User-agent: *') && robotsTxt.includes('Allow: /') && robotsTxt.includes('Sitemap:'), '/robots.txt missing expected directives');
+  assert.equal(/\/admin|\/api\//i.test(robotsTxt), false, '/robots.txt must not expose private/admin routes');
+
+  const sitemapRes = await fetch(`${baseUrl}/sitemap.xml`);
+  assert.equal(sitemapRes.status, 200, `GET /sitemap.xml expected 200, got ${sitemapRes.status}`);
+  const sitemapXml = await sitemapRes.text();
+  assert.ok(sitemapXml.includes('<urlset') && sitemapXml.includes('<loc>https://'), '/sitemap.xml missing valid urlset');
+  console.log(`  [PASS] SEO /robots.txt and /sitemap.xml verified`);
+
   console.log('[Smoke Check] All deployment checks passed.');
 }
 

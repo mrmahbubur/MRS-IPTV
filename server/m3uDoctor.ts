@@ -19,6 +19,17 @@ import {
 import { db } from './mrs-iptv-backend/src/db.js';
 import { config as backendConfig } from './mrs-iptv-backend/src/config.js';
 import { validateSsrfTargetAsync, safeFetchWithSsrfGuard } from './security.js';
+import { verifyAdminCredentials } from '../src/middleware/auth.js';
+
+export interface DoctorConfig {
+  dataDir: string;
+  sourcesFile: string;
+  allowVod: boolean;
+  liveCheck: boolean;
+  blockedSourceHosts: string[];
+  probeTimeoutMs: number;
+  maxLogs: number;
+}
 
 export interface DoctorSource {
   id: string;
@@ -57,15 +68,23 @@ const safeEqual = (a: any, b: any) => {
   return x.length === y.length && timingSafeEqual(x, y);
 };
 
-function getBlockedHostsList(): string[] {
-  return String(process.env.BLOCKED_SOURCE_HOSTS || '')
-    .split(',')
-    .map((h) => h.trim().toLowerCase())
-    .filter(Boolean);
+function parseBlockedHosts(raw: unknown): string[] {
+  const list = Array.isArray(raw) ? raw.map(String) : String(raw || '').split(',');
+  return Array.from(
+    new Set(
+      list
+        .map((h) => h.trim().toLowerCase())
+        .filter((h) => Boolean(h) && /^[a-z0-9.-]+$/.test(h) && !h.startsWith('.') && !h.endsWith('.'))
+    )
+  );
 }
 
-export function isBlockedSourceHost(targetUrl: string): boolean {
-  const blocked = getBlockedHostsList();
+function getBlockedHostsList(): string[] {
+  return parseBlockedHosts(process.env.BLOCKED_SOURCE_HOSTS || '');
+}
+
+export function isBlockedSourceHost(targetUrl: string, extraBlockedHosts: string[] = []): boolean {
+  const blocked = extraBlockedHosts.length ? extraBlockedHosts : getBlockedHostsList();
   if (blocked.length === 0) return false;
   try {
     const clean = targetUrl.startsWith('/api/proxy?url=')
@@ -81,21 +100,108 @@ export function isBlockedSourceHost(targetUrl: string): boolean {
 export class M3uDoctorService {
   private dataDir: string;
   private sourcesFile: string;
+  private configFile: string;
   private adminToken: string;
   private logsRing: string[] = [];
   private maxLogs = 500;
 
-  private allowVod = process.env.ACCEPT_VOD === 'true' || process.env.HEALTH_ALLOW_VOD === '1';
-  private liveCheck = process.env.FRESHNESS_CHECK !== 'false';
+  private allowVod: boolean;
+  private liveCheck: boolean;
+  private blockedSourceHosts: string[];
+  private probeTimeoutMs: number;
   private isScanning = false;
   private lastScanAt: string | undefined;
 
-  constructor(options: { dataDir?: string; adminToken?: string } = {}) {
-    this.dataDir = path.resolve(options.dataDir || 'data/m3u-doctor');
+  constructor(options: {
+    dataDir?: string;
+    adminToken?: string;
+    allowVod?: boolean;
+    liveCheck?: boolean;
+    blockedSourceHosts?: string[];
+    probeTimeoutMs?: number;
+    maxLogs?: number;
+  } = {}) {
+    this.dataDir = path.resolve(options.dataDir || process.env.M3U_DOCTOR_DATA_DIR || 'data/m3u-doctor');
     fs.mkdirSync(this.dataDir, { recursive: true });
     this.sourcesFile = path.join(this.dataDir, 'sources.json');
+    this.configFile = path.join(this.dataDir, 'config.json');
     this.adminToken = options.adminToken || process.env.ADMIN_TOKEN || backendConfig.adminToken;
+
+    this.allowVod = options.allowVod ?? (process.env.ACCEPT_VOD === 'true' || process.env.HEALTH_ALLOW_VOD === '1');
+    this.liveCheck = options.liveCheck ?? (process.env.FRESHNESS_CHECK !== 'false');
+    this.blockedSourceHosts = options.blockedSourceHosts
+      ? parseBlockedHosts(options.blockedSourceHosts)
+      : getBlockedHostsList();
+    const rawTimeout = options.probeTimeoutMs ?? Number(process.env.M3U_DOCTOR_PROBE_TIMEOUT_MS || 5000);
+    this.probeTimeoutMs = Number.isFinite(rawTimeout) ? Math.min(Math.max(Math.round(rawTimeout), 1000), 15000) : 5000;
+    if (options.maxLogs && Number.isFinite(options.maxLogs)) {
+      this.maxLogs = Math.min(Math.max(Math.round(options.maxLogs), 50), 2000);
+    }
+
+    this.loadPersistedConfig();
     this.initStorage();
+  }
+
+  private loadPersistedConfig() {
+    if (!fs.existsSync(this.configFile)) return;
+    try {
+      const saved = JSON.parse(fs.readFileSync(this.configFile, 'utf8'));
+      if (typeof saved.allowVod === 'boolean') this.allowVod = saved.allowVod;
+      if (typeof saved.liveCheck === 'boolean') this.liveCheck = saved.liveCheck;
+      if (Array.isArray(saved.blockedSourceHosts)) {
+        this.blockedSourceHosts = parseBlockedHosts(saved.blockedSourceHosts);
+      }
+      if (typeof saved.probeTimeoutMs === 'number' && Number.isFinite(saved.probeTimeoutMs)) {
+        this.probeTimeoutMs = Math.min(Math.max(Math.round(saved.probeTimeoutMs), 1000), 15000);
+      }
+    } catch {
+      // Ignore corrupt config overrides and retain env defaults
+    }
+  }
+
+  public getConfigSummary(): Omit<DoctorConfig, 'dataDir' | 'sourcesFile'> & { sourcesCount: number } {
+    return {
+      allowVod: this.allowVod,
+      liveCheck: this.liveCheck,
+      blockedSourceHosts: [...this.blockedSourceHosts],
+      probeTimeoutMs: this.probeTimeoutMs,
+      maxLogs: this.maxLogs,
+      sourcesCount: this.getSources().length,
+    };
+  }
+
+  public updateConfig(patch: {
+    allowVod?: boolean;
+    liveCheck?: boolean;
+    blockedSourceHosts?: string[] | string;
+    probeTimeoutMs?: number;
+  }) {
+    if (typeof patch.allowVod === 'boolean') {
+      this.allowVod = patch.allowVod;
+    }
+    if (typeof patch.liveCheck === 'boolean') {
+      this.liveCheck = patch.liveCheck;
+    }
+    if (patch.blockedSourceHosts !== undefined) {
+      this.blockedSourceHosts = parseBlockedHosts(patch.blockedSourceHosts);
+    }
+    if (typeof patch.probeTimeoutMs === 'number' && Number.isFinite(patch.probeTimeoutMs)) {
+      this.probeTimeoutMs = Math.min(Math.max(Math.round(patch.probeTimeoutMs), 1000), 15000);
+    }
+    const persisted = {
+      allowVod: this.allowVod,
+      liveCheck: this.liveCheck,
+      blockedSourceHosts: this.blockedSourceHosts,
+      probeTimeoutMs: this.probeTimeoutMs,
+      updatedAt: new Date().toISOString(),
+    };
+    fs.writeFileSync(this.configFile, JSON.stringify(persisted, null, 2));
+    this.log(`Doctor config updated: allowVod=${this.allowVod}, liveCheck=${this.liveCheck}, probeTimeoutMs=${this.probeTimeoutMs}`);
+    return this.getConfigSummary();
+  }
+
+  public isHostBlocked(targetUrl: string): boolean {
+    return isBlockedSourceHost(targetUrl, this.blockedSourceHosts);
   }
 
   public log(msg: string) {
@@ -106,7 +212,7 @@ export class M3uDoctorService {
   }
 
   public getLogs(lines = 200): string[] {
-    return this.logsRing.slice(0, Math.min(lines, this.maxLogs));
+    return this.logsRing.slice(0, Math.min(Math.max(1, lines), this.maxLogs));
   }
 
   private initStorage() {
@@ -283,7 +389,7 @@ export class M3uDoctorService {
   // Real 5-gate verification delegating directly to livecheck/checker.ts
   public async probeStreamDeep(
     targetUrl: string,
-    timeoutMs = 5000,
+    timeoutMs?: number,
     options: { shallow?: boolean; checkLiveAdvance?: boolean } = {}
   ): Promise<{
     live: boolean;
@@ -301,7 +407,7 @@ export class M3uDoctorService {
       fetchUrl = decodeURIComponent(fetchUrl.replace('/api/proxy?url=', '').split('&')[0]);
     }
 
-    if (isBlockedSourceHost(fetchUrl)) {
+    if (this.isHostBlocked(fetchUrl)) {
       return {
         live: false,
         httpStatus: 403,
@@ -315,7 +421,7 @@ export class M3uDoctorService {
     const r = await checkStream(
       { url: fetchUrl },
       {
-        timeoutMs,
+        timeoutMs: timeoutMs ?? this.probeTimeoutMs,
         freshnessCheck: options.shallow ? false : (options.checkLiveAdvance ?? this.liveCheck),
         acceptVod: this.allowVod,
       }
@@ -365,12 +471,17 @@ export class M3uDoctorService {
 
   public async reviveUrls(urls: string[]): Promise<any[]> {
     const results: any[] = [];
-    for (const url of urls) {
-      const cleanUrl = url.startsWith('/api/proxy?url=')
-        ? decodeURIComponent(url.replace('/api/proxy?url=', '').split('&')[0])
-        : url;
+    for (const url of urls.slice(0, 20)) {
+      const cleanUrl = String(url || '').startsWith('/api/proxy?url=')
+        ? decodeURIComponent(String(url).replace('/api/proxy?url=', '').split('&')[0])
+        : String(url || '').trim();
+      const ssrfCheck = await validateSsrfTargetAsync(cleanUrl);
+      if (ssrfCheck.blocked) {
+        results.push({ found: false, live: false, restored: false, reason: 'blocked_ssrf_target', httpStatus: 403 });
+        continue;
+      }
       const existing = db.prepare('SELECT name, logo, group_title, tvg_id, source FROM channels WHERE url=?').get(cleanUrl) as any;
-      const r = await checkStream({ url: cleanUrl }, { timeoutMs: 6000 });
+      const r = await checkStream({ url: cleanUrl }, { timeoutMs: Math.max(this.probeTimeoutMs, 6000) });
       upsertCheckedChannel({
         url: cleanUrl,
         name: existing?.name || 'Revived Channel',
@@ -408,9 +519,19 @@ export class M3uDoctorService {
 export function createM3uDoctorRouter(doctor: M3uDoctorService): express.Router {
   const router = express.Router();
 
-  const requireAdmin = (req: Request, res: Response, next: NextFunction) => {
+  const requireAdmin = async (req: Request, res: Response, next: NextFunction) => {
     if (doctor.checkAdminAuth(req)) return next();
-    return res.status(401).json({ error: { code: 'unauthorized', message: 'Admin token required' } });
+    const authResult = await verifyAdminCredentials(req);
+    if (authResult.ok) {
+      (req as any).user = authResult.user;
+      return next();
+    }
+    return res.status(authResult.status).json({
+      error: {
+        code: authResult.status === 403 ? 'forbidden' : 'unauthorized',
+        message: authResult.error,
+      },
+    });
   };
 
   router.get('/health', (_req, res) => {
@@ -447,13 +568,50 @@ export function createM3uDoctorRouter(doctor: M3uDoctorService): express.Router 
       lastRetryScanAt: state.lastRetryScanAt,
       sourcesCount: sources.length,
       sources: sources.map((s) => ({ id: s.id, name: s.name, enabled: s.enabled, url: s.url })),
+      config: doctor.getConfigSummary(),
     });
+  });
+
+  router.get('/config', requireAdmin, (_req: Request, res: Response) => {
+    res.json({ ok: true, config: doctor.getConfigSummary() });
+  });
+
+  router.patch('/config', requireAdmin, (req: Request, res: Response) => {
+    const body = req.body || {};
+    const patch: Parameters<M3uDoctorService['updateConfig']>[0] = {};
+    if (body.allowVod !== undefined) {
+      if (typeof body.allowVod !== 'boolean') {
+        return res.status(400).json({ error: 'allowVod must be a boolean' });
+      }
+      patch.allowVod = body.allowVod;
+    }
+    if (body.liveCheck !== undefined) {
+      if (typeof body.liveCheck !== 'boolean') {
+        return res.status(400).json({ error: 'liveCheck must be a boolean' });
+      }
+      patch.liveCheck = body.liveCheck;
+    }
+    if (body.probeTimeoutMs !== undefined) {
+      const num = Number(body.probeTimeoutMs);
+      if (!Number.isFinite(num) || num < 1000 || num > 15000) {
+        return res.status(400).json({ error: 'probeTimeoutMs must be between 1000 and 15000' });
+      }
+      patch.probeTimeoutMs = num;
+    }
+    if (body.blockedSourceHosts !== undefined) {
+      if (!Array.isArray(body.blockedSourceHosts) && typeof body.blockedSourceHosts !== 'string') {
+        return res.status(400).json({ error: 'blockedSourceHosts must be an array or comma-separated string' });
+      }
+      patch.blockedSourceHosts = body.blockedSourceHosts;
+    }
+    const updated = doctor.updateConfig(patch);
+    res.json({ ok: true, config: updated });
   });
 
   router.get('/check', async (req: Request, res: Response) => {
     const url = req.query.url as string;
     if (!url) return res.status(400).json({ error: 'url parameter is required' });
-    if (isBlockedSourceHost(url)) {
+    if (doctor.isHostBlocked(url)) {
       return res.status(403).json({
         error: { code: 'blocked_source_host', message: 'Host is in BLOCKED_SOURCE_HOSTS' },
       });
@@ -464,7 +622,7 @@ export function createM3uDoctorRouter(doctor: M3uDoctorService): express.Router 
         error: { code: 'blocked_ssrf_target', message: 'Forbidden target URL' },
       });
     }
-    const result = await doctor.probeStreamDeep(url, 5000, {
+    const result = await doctor.probeStreamDeep(url, undefined, {
       shallow: req.query.shallow === '1',
       checkLiveAdvance: req.query.live === '1',
     });
@@ -510,7 +668,7 @@ export function createM3uDoctorRouter(doctor: M3uDoctorService): express.Router 
           results.push({ url: u, added: false, valid: false, reason: 'Malformed URL syntax' });
           continue;
         }
-        if (isBlockedSourceHost(u)) {
+        if (doctor.isHostBlocked(u)) {
           results.push({ url: u, added: false, valid: false, reason: 'Blocked source host (BLOCKED_SOURCE_HOSTS)' });
           continue;
         }
@@ -561,7 +719,7 @@ export function createM3uDoctorRouter(doctor: M3uDoctorService): express.Router 
           url: u,
           added: false,
           valid: false,
-          reason: isTimeout ? 'Upstream request timed out' : `Network/DNS failure: ${err?.message || 'unreachable'}`,
+          reason: isTimeout ? 'Upstream request timed out' : 'Network or upstream fetch error',
         });
         continue;
       }
@@ -617,9 +775,10 @@ export function createM3uDoctorRouter(doctor: M3uDoctorService): express.Router 
         });
       } else {
         const id = randomBytes(5).toString('hex');
+        const safeName = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 120) : `Source ${id}`;
         const newSource: DoctorSource = {
           id,
-          name: body.name || `Source ${id}`,
+          name: safeName,
           url: u,
           enabled: true,
           entriesCount: entries,
@@ -652,8 +811,15 @@ export function createM3uDoctorRouter(doctor: M3uDoctorService): express.Router 
 
     const updates = req.body || {};
     if (typeof updates.enabled === 'boolean') sources[idx].enabled = updates.enabled;
-    if (updates.name) sources[idx].name = String(updates.name);
-    if (Array.isArray(updates.tags)) sources[idx].tags = updates.tags;
+    if (typeof updates.name === 'string' && updates.name.trim()) {
+      sources[idx].name = updates.name.trim().slice(0, 120);
+    }
+    if (Array.isArray(updates.tags)) {
+      sources[idx].tags = updates.tags
+        .map((t: unknown) => String(t ?? '').trim().slice(0, 40))
+        .filter(Boolean)
+        .slice(0, 20);
+    }
 
     doctor.saveSources(sources);
     res.json({ ok: true, source: sources[idx] });
@@ -671,6 +837,16 @@ export function createM3uDoctorRouter(doctor: M3uDoctorService): express.Router 
     const sources = doctor.getSources();
     const src = sources.find((s) => s.id === req.params.id);
     if (!src) return res.status(404).json({ error: 'Source not found' });
+
+    if (!src.url.startsWith('/data/') && !src.url.startsWith('data/')) {
+      if (doctor.isHostBlocked(src.url)) {
+        return res.status(403).json({ error: { code: 'blocked_source_host', message: 'Host is blocked' } });
+      }
+      const ssrfCheck = await validateSsrfTargetAsync(src.url);
+      if (ssrfCheck.blocked) {
+        return res.status(403).json({ error: { code: 'blocked_ssrf_target', message: 'Forbidden target URL' } });
+      }
+    }
 
     const probe = await doctor.probeStreamDeep(src.url, 4000);
     res.json({ sourceId: src.id, url: src.url, ...probe });

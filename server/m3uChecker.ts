@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { checkStream } from './livecheck/checker.js';
 import { upsertCheckedChannel } from './livecheck/pipeline.js';
+import { validateSsrfTargetAsync, safeFetchWithSsrfGuard } from './security.js';
 
 export interface InspectedChannel {
   id: string;
@@ -178,15 +179,21 @@ export function parseRawM3u(m3uText: string, _defaultPrefix = 'm3u_chk'): Array<
 export async function fetchM3uContent(url: string): Promise<string> {
   const cleanUrl = url.trim();
 
+  const ssrfCheck = await validateSsrfTargetAsync(cleanUrl);
+  if (ssrfCheck.blocked) {
+    throw new Error(ssrfCheck.reason || 'Forbidden M3U target URL');
+  }
+
   // SkyM3U tokenized URLs support
   if (cleanUrl.includes('go.skym3u.dev') || cleanUrl.includes('go.skym3u.top')) {
     const idMatch = cleanUrl.match(/\/([a-zA-Z0-9_-]+)\.m3u/i);
-    const skyId = idMatch ? idMatch[1].toLowerCase() : '88tv';
+    const skyId = idMatch && /^[a-zA-Z0-9_-]+$/.test(idMatch[1]) ? idMatch[1].toLowerCase() : '88tv';
     const skyDomain = cleanUrl.includes('go.skym3u.dev') ? 'go.skym3u.dev' : 'go.skym3u.top';
     const skyRefDomain = skyDomain.replace('go.', 'www.');
-    const localM3uPath = path.join(process.cwd(), 'data', `${skyId}.m3u`);
+    const baseDataDir = path.resolve(process.cwd(), 'data');
+    const localM3uPath = path.resolve(baseDataDir, `${skyId}.m3u`);
 
-    if (fs.existsSync(localM3uPath)) {
+    if (localM3uPath.startsWith(baseDataDir + path.sep) && fs.existsSync(localM3uPath)) {
       try {
         const text = fs.readFileSync(localM3uPath, 'utf-8');
         if (text && text.includes('#EXTINF:')) return text;
@@ -195,14 +202,14 @@ export async function fetchM3uContent(url: string): Promise<string> {
 
     try {
       const token = Buffer.from(`${Date.now()}_skym3u_pass_${skyId}`).toString('base64');
-      const vRes = await fetch(`https://${skyDomain}/verify?id=${skyId}&token=${encodeURIComponent(token)}`, {
+      const vRes = await safeFetchWithSsrfGuard(`https://${skyDomain}/verify?id=${skyId}&token=${encodeURIComponent(token)}`, {
         headers: { 'User-Agent': PROXY_USER_AGENTS.chrome, 'Referer': `https://${skyRefDomain}/p/dedicated.html` }
       });
       if (vRes.ok) {
         const vJson: any = await vRes.json();
         const freshUrl = vJson?.data || vJson;
         if (freshUrl && typeof freshUrl === 'string' && freshUrl.startsWith('http')) {
-          const mRes = await fetch(freshUrl, {
+          const mRes = await safeFetchWithSsrfGuard(freshUrl, {
             headers: { 'User-Agent': PROXY_USER_AGENTS.vlc, 'Referer': `https://${skyRefDomain}/p/dedicated.html` }
           });
           if (mRes.ok) {
@@ -214,11 +221,11 @@ export async function fetchM3uContent(url: string): Promise<string> {
     } catch {}
   }
 
-  // Standard fetch
+  // Standard fetch guarded against SSRF & internal redirects
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 9000);
   try {
-    const res = await fetch(cleanUrl, {
+    const res = await safeFetchWithSsrfGuard(cleanUrl, {
       signal: controller.signal,
       headers: {
         'User-Agent': PROXY_USER_AGENTS.vlc,

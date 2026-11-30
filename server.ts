@@ -313,6 +313,17 @@ async function startServer() {
   app.use(securityHeadersMiddleware);
 
   // Strict CORS allowlist for /api routes (stream/logo proxies handle public media CORS explicitly)
+  const corsAllowedHeaders = [
+    'Content-Type',
+    'Authorization',
+    'x-admin-token',
+    'x-ingest-key',
+    'x-device-id',
+    'x-google-access-token',
+    'x-metrics-token',
+    'Idempotency-Key',
+  ];
+  const corsAllowedMethods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
   const apiCorsMiddleware = cors((req, callback) => {
     const origin = req.get('origin');
     if (!origin) {
@@ -320,7 +331,7 @@ async function startServer() {
     }
     const reqPath = String(req.path || '');
     if (reqPath === '/proxy' || reqPath === '/logo-proxy') {
-      return callback(null, { origin: true });
+      return callback(null, { origin: true, methods: ['GET', 'HEAD', 'OPTIONS'], allowedHeaders: corsAllowedHeaders });
     }
     const reqHost = String(req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim().toLowerCase();
     let originHost = '';
@@ -333,7 +344,12 @@ async function startServer() {
     const isConfiguredOrigin = backendConfig.siteOrigins.some((allowed) => allowed.toLowerCase() === origin.toLowerCase());
     const isDevLocal = !backendConfig.production && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
     if (isSameHost || isConfiguredOrigin || isDevLocal) {
-      return callback(null, { origin: true, credentials: true });
+      return callback(null, {
+        origin: true,
+        credentials: true,
+        methods: corsAllowedMethods,
+        allowedHeaders: corsAllowedHeaders,
+      });
     }
     return callback(new Error('Forbidden cross-origin API request'));
   });
@@ -3093,10 +3109,14 @@ async function startServer() {
       // Step 1: Health check & validate M3U sources
       let activeSources = [];
       for (const source of m3uPlaylistSources) {
+        if (!source.url || !source.url.startsWith('http')) {
+          activeSources.push(source);
+          continue;
+        }
         try {
           const controller = new AbortController();
           const timer = setTimeout(() => controller.abort(), 6000);
-          const res = await fetch(source.url, {
+          const res = await safeFetchWithSsrfGuard(source.url, {
             method: 'HEAD',
             signal: controller.signal,
             headers: { 'User-Agent': PROXY_USER_AGENTS.vlc }
@@ -4159,8 +4179,8 @@ async function startServer() {
     res.send(m3uContent);
   });
 
-  // Automated Backend Maintenance & Stream Doctor endpoint
-  app.get('/api/backend/maintenance', async (req, res) => {
+  // Automated Backend Maintenance & Stream Doctor endpoint (Admin protected)
+  app.get('/api/backend/maintenance', requireAdmin, async (req, res) => {
     try {
       const startTime = Date.now();
       lastChannelsFetchedAt = 0;
@@ -4174,12 +4194,14 @@ async function startServer() {
       const sample = cachedAllChannelsStore.slice(0, 30);
       await Promise.allSettled(sample.map(async (ch) => {
         probedCount++;
-        const targetUrl = ch.m3u8Url?.includes('url=') ? decodeURIComponent(ch.m3u8Url.split('url=')[1]) : ch.m3u8Url;
+        const targetUrl = unwrapStreamUrl(ch.m3u8Url);
         if (!targetUrl || !targetUrl.startsWith('http')) return;
+        const ssrfCheck = await validateSsrfTargetAsync(targetUrl);
+        if (ssrfCheck.blocked) return;
         try {
           const ctrl = new AbortController();
           const to = setTimeout(() => ctrl.abort(), 2000);
-          const pRes = await fetch(targetUrl, {
+          const pRes = await safeFetchWithSsrfGuard(targetUrl, {
             method: 'HEAD',
             headers: { 'User-Agent': PROXY_USER_AGENTS.vlc },
             signal: ctrl.signal
@@ -4190,7 +4212,7 @@ async function startServer() {
           } else if (Array.isArray(ch.mirrors) && ch.mirrors.length > 1) {
             autoSwappedCount++;
           }
-        } catch (e) {}
+        } catch {}
       }));
 
       const durationMs = Date.now() - startTime;
@@ -4206,7 +4228,8 @@ async function startServer() {
         lastRefreshedAt: new Date(lastChannelsFetchedAt).toISOString()
       });
     } catch (e: any) {
-      res.status(500).json({ success: false, error: e?.message || 'Maintenance run failed' });
+      console.error('[Backend Maintenance Error]:', e);
+      res.status(500).json({ success: false, error: 'Maintenance run failed' });
     }
   });
 
@@ -5720,9 +5743,14 @@ Do you grant permission to include these channels in the official M R S IPTV cat
   app.post('/api/ai/diagnose', async (req, res) => {
     try {
       const { channelName, category, lastError } = req.body;
-      const m3u8Url = req.body.m3u8Url || req.body.streamUrl;
-      if (!m3u8Url) {
+      const rawUrl = req.body.m3u8Url || req.body.streamUrl;
+      if (!rawUrl || typeof rawUrl !== 'string') {
         return res.status(400).json({ error: "m3u8Url or streamUrl is required" });
+      }
+      const m3u8Url = unwrapStreamUrl(rawUrl);
+      const ssrfCheck = await validateSsrfTargetAsync(m3u8Url);
+      if (ssrfCheck.blocked) {
+        return res.status(403).json({ error: "Forbidden target URL" });
       }
 
       const diagnosticResult = await handleAiDiagnoseStream({

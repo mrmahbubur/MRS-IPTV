@@ -2,6 +2,7 @@ import dns from "node:dns";
 import net from "node:net";
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import { beginAiPriorityWindow, endAiPriorityWindow } from "./livecheck/pipeline.js";
+import { validateSsrfTargetAsync, safeFetchWithSsrfGuard } from "./security.js";
 
 dns.setDefaultResultOrder("ipv4first");
 net.setDefaultAutoSelectFamilyAttemptTimeout?.(400);
@@ -1220,6 +1221,11 @@ export async function handleAiDiagnoseStream(reqBody: {
 }) {
   const { channelName, m3u8Url, category, lastError, allChannels = [], PROXY_USER_AGENTS = {} } = reqBody;
 
+  const ssrfCheck = await validateSsrfTargetAsync(m3u8Url);
+  if (ssrfCheck.blocked) {
+    throw new Error(ssrfCheck.reason || 'Forbidden stream target URL');
+  }
+
   const testedProfiles: Record<string, any> = {};
   const profilesToTest = ['vlc', 'chrome', 'smarters', 'smarttv'];
   let bestWorkingProfile = 'auto';
@@ -1233,7 +1239,7 @@ export async function handleAiDiagnoseStream(reqBody: {
       const timer = setTimeout(() => controller.abort(), 2600);
       const t0 = Date.now();
       try {
-        const res = await fetch(m3u8Url, {
+        const res = await safeFetchWithSsrfGuard(m3u8Url, {
           method: 'GET',
           headers: {
             "User-Agent": ua,
@@ -1252,7 +1258,7 @@ export async function handleAiDiagnoseStream(reqBody: {
         }
       } catch (e: any) {
         clearTimeout(timer);
-        testedProfiles[profile] = { status: 'ERR', message: e?.message || 'Timeout' };
+        testedProfiles[profile] = { status: 'ERR', message: 'Probe failed' };
       }
     })
   );
