@@ -11,7 +11,7 @@ import dnsDefault from 'node:dns';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import { config } from '../mrs-iptv-backend/src/config.js';
-import { isPrivateIpAddress } from '../clientIp';
+import { isPrivateIpAddress, normalizeIp } from '../clientIp';
 import { isBlockedSsrfTarget } from '../security.js';
 
 dnsDefault.setDefaultResultOrder('ipv4first');
@@ -147,7 +147,15 @@ export async function assertPublic(urlStr: string, allowPrivate: boolean): Promi
   if (allowPrivate) return u;
   if (host.toLowerCase() === 'localhost') throw new Error('blocked_private_address');
   const ips = await resolvePublicHostIps(host);
-  if (!ips.length || ips.some(isPrivateIp)) throw new Error('blocked_private_address');
+  if (
+    !ips.length ||
+    ips.some((ip) => {
+      const normalized = normalizeIp(ip) || ip;
+      return isPrivateIp(normalized);
+    })
+  ) {
+    throw new Error('blocked_private_address');
+  }
   return u;
 }
 

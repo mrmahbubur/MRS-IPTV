@@ -163,6 +163,9 @@ async function run() {
   assert.equal(homeRes.headers.get('x-permitted-cross-domain-policies'), 'none', 'Expected X-Permitted-Cross-Domain-Policies: none');
   assert.ok(homeRes.headers.get('referrer-policy'), 'Expected Referrer-Policy header');
   assert.ok(headHtml.includes('<link rel="sitemap"') && headHtml.includes('/sitemap.xml'), 'Home page <head> missing sitemap reference');
+  assert.ok(headHtml.includes('<link rel="canonical"'), 'Home page <head> missing canonical URL link');
+  assert.ok(headHtml.includes('property="og:title"') && headHtml.includes('property="og:url"'), 'Home page <head> missing OpenGraph SEO tags');
+  assert.ok(headHtml.includes('name="twitter:card"') && headHtml.includes('application/ld+json'), 'Home page <head> missing Twitter/JSON-LD SEO tags');
 
   const evilOriginRes = await fetch(`${baseUrl}/api/plans`, {
     headers: { Origin: 'https://evil.example.com', Accept: 'application/json' },

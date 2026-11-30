@@ -165,7 +165,29 @@ export function createApp() {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', config.trustProxy);
-  app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
+  app.use(helmet({
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+    permittedCrossDomainPolicies: { permittedPolicies: 'none' },
+  }));
+  const CUSTOM_ID_HEADER_RE = /^[a-zA-Z0-9._:-]{1,128}$/;
+  const CONTROL_CHAR_RE = /[\r\n\0\x00-\x1f\x7f]/;
+  app.use('/api', (req, res, next) => {
+    const deviceId = req.get('x-device-id');
+    if (deviceId !== undefined && !CUSTOM_ID_HEADER_RE.test(deviceId.trim())) {
+      return res.status(400).json({ error: { code: 'bad_header', message: 'Invalid x-device-id header format' } });
+    }
+    const idempotencyKey = req.get('idempotency-key');
+    if (idempotencyKey !== undefined && !CUSTOM_ID_HEADER_RE.test(idempotencyKey.trim())) {
+      return res.status(400).json({ error: { code: 'bad_header', message: 'Invalid Idempotency-Key header format' } });
+    }
+    for (const hName of ['x-admin-token', 'x-requested-with']) {
+      const val = req.get(hName);
+      if (val !== undefined && (CONTROL_CHAR_RE.test(val) || val.length > 4096)) {
+        return res.status(400).json({ error: { code: 'bad_header', message: `Invalid ${hName} header` } });
+      }
+    }
+    next();
+  });
   app.use(cors({
     origin(origin, cb) {
       if (!origin) return cb(null, false);
