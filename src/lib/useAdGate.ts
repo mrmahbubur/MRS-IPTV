@@ -36,6 +36,7 @@ export interface NetworkGateConfig {
   rewardedEnabled: boolean;
   rewardedShowFn?: string | null;
   rewardedZoneId?: string | null;
+  rewardedUrl?: string | null;
   caps?: MonetagRuntimeCaps;
 }
 
@@ -176,6 +177,8 @@ export function getAdRuntimeConfig(): AdFormatConfig {
   const rawShowFn = serverCfg.monetag?.rewardedShowFn;
   const safeShowFn = typeof rawShowFn === 'string' && isValidShowFnIdentifier(rawShowFn) ? rawShowFn.trim() : null;
   const rewardedZoneId = sanitizeMonetagZoneIdStrict(serverCfg.monetag?.rewardedZoneId);
+  const rawRewardedUrl = serverCfg.monetag?.rewardedUrl;
+  const rewardedUrl = isSafeMonetagZoneUrl(rawRewardedUrl) ? String(rawRewardedUrl).trim() : null;
 
   const rawCaps = {
     ...MONETAG_DEFAULT_CAPS,
@@ -305,6 +308,7 @@ export function getAdRuntimeConfig(): AdFormatConfig {
       rewardedEnabled: monetagRewarded,
       rewardedShowFn: safeShowFn,
       rewardedZoneId,
+      rewardedUrl,
       caps,
     },
     rewards: {
