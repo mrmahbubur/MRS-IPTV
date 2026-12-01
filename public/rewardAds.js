@@ -288,22 +288,25 @@
   function isSafeMonetagRewardUrl(rawUrl) {
     if (typeof rawUrl !== 'string') return false;
     var trimmed = rawUrl.trim();
+    if (!trimmed || trimmed.length > 512) return false;
+    if (/[\s\\\u0000-\u001F\u007F]/.test(trimmed)) return false;
     if (!/^https:\/\//i.test(trimmed)) return false;
-    try {
-      var u = new win.URL(trimmed);
-      var host = String(u.hostname || '').toLowerCase();
-      return (
-        u.protocol === 'https:' &&
-        !u.username &&
-        !u.password &&
-        (host === 'uplcm.com' ||
+    if (typeof win.URL === 'function') {
+      try {
+        var u = new win.URL(trimmed);
+        if (u.protocol !== 'https:' || u.username || u.password || u.port) return false;
+        var host = String(u.hostname || '').toLowerCase();
+        return (
+          host === 'uplcm.com' ||
           host.slice(-10) === '.uplcm.com' ||
           host === 'monetag.com' ||
-          host.slice(-12) === '.monetag.com')
-      );
-    } catch (e) {
-      return false;
+          host.slice(-12) === '.monetag.com'
+        );
+      } catch (e) {
+        return false;
+      }
     }
+    return /^https:\/\/([a-z0-9-]+\.)?(uplcm\.com|monetag\.com)(\/|$)/i.test(trimmed);
   }
 
   function resolveRewardZoneUrl(sessionRewardUrl) {
@@ -323,7 +326,13 @@
     ];
     for (var i = 0; i < candidates.length; i++) {
       if (isSafeMonetagRewardUrl(candidates[i])) {
-        return candidates[i].trim();
+        var safeTrimmed = candidates[i].trim();
+        if (typeof win.URL === 'function') {
+          try {
+            return new win.URL(safeTrimmed).href;
+          } catch (e) {}
+        }
+        return safeTrimmed;
       }
     }
     return null;
@@ -399,8 +408,8 @@
   }
 
   /**
-   * Opens the real Monetag sponsor ad URL in a new tab and waits for minWatchMs
-   * completion verification before claiming the 1-hour VIP token (zero simulators).
+   * Opens the real Monetag sponsor ad URL in a new tab and ties countdown
+   * verification to actual sponsor link engagement before claiming 1-hour VIP.
    */
   function runMonetagSponsorWatch(rewardUrl, minWatchMs) {
     return new Promise(function (resolve, reject) {
@@ -411,11 +420,15 @@
       var existing = doc.getElementById('mrs-reward-verify-modal');
       if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
 
+      var openedWin = null;
       try {
         if (typeof win.open === 'function') {
-          win.open(rewardUrl, '_blank', 'noopener,noreferrer');
+          openedWin = win.open(rewardUrl, '_blank', 'noopener,noreferrer');
         }
-      } catch (e) {}
+      } catch (e) {
+        openedWin = null;
+      }
+      var sponsorEngaged = Boolean(openedWin && !openedWin.closed);
 
       var overlay = doc.createElement('div');
       overlay.id = 'mrs-reward-verify-modal';
@@ -431,10 +444,10 @@
         '    <button type="button" id="mrs-reward-cancel" style="min-height:34px;padding:4px 10px;border-radius:8px;background:rgba(255,255,255,0.08);color:#cbd5e1;border:1px solid rgba(255,255,255,0.15);font-size:11px;font-weight:700;cursor:pointer;">Cancel</button>',
         '  </div>',
         '  <div style="background:#050816;border:1px solid rgba(56,189,248,0.35);border-radius:12px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:18px;margin-bottom:14px;">',
-        '    <div style="font-size:13px;font-weight:800;color:#fbbf24;margin-bottom:6px;">Monetag Partner Ad Opened</div>',
-        '    <div style="font-size:12px;color:#cbd5e1;margin-bottom:12px;">Keep this page open while verification completes to unlock 60 minutes of ad-free VIP.</div>',
+        '    <div id="mrs-reward-status-title" style="font-size:13px;font-weight:800;color:#fbbf24;margin-bottom:6px;">' + (sponsorEngaged ? 'Monetag Partner Ad Opened' : 'Open Monetag Sponsor Ad to Start') + '</div>',
+        '    <div id="mrs-reward-status-desc" style="font-size:12px;color:#cbd5e1;margin-bottom:12px;">' + (sponsorEngaged ? 'Keep this page open while verification completes to unlock 60 minutes of ad-free VIP.' : 'Your browser blocked the new tab. Click the sponsor link below to open it and start the verification timer.') + '</div>',
         '    <div id="mrs-reward-timer" style="font-family:monospace;font-size:26px;font-weight:900;color:#38bdf8;margin-bottom:12px;">' + remaining + 's</div>',
-        '    <a id="mrs-reward-open-link" href="' + rewardUrl + '" target="_blank" rel="nofollow noopener noreferrer" data-ad-link="true" style="display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:6px 14px;border-radius:8px;background:rgba(245,179,1,0.16);border:1px solid rgba(245,179,1,0.45);color:#fde68a;font-size:11px;font-weight:800;text-decoration:none;">Open Sponsor Ad Tab</a>',
+        '    <a id="mrs-reward-open-link" href="#" target="_blank" rel="nofollow noopener noreferrer" data-ad-link="true" style="display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:6px 14px;border-radius:8px;background:rgba(245,179,1,0.16);border:1px solid rgba(245,179,1,0.45);color:#fde68a;font-size:11px;font-weight:800;text-decoration:none;">Open Sponsor Ad Tab</a>',
         '  </div>',
         '  <div style="font-size:11px;color:#94a3b8;text-align:center;">Closing early grants nothing. Wait for completion to unlock 1 hour of zero-ad VIP.</div>',
         '</div>'
@@ -448,6 +461,39 @@
         if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay);
       };
 
+      var startCountdown = function () {
+        if (timerId || settled) return;
+        timerId = setInterval(function () {
+          remaining -= 1;
+          var timerEl = doc.getElementById('mrs-reward-timer');
+          if (timerEl) timerEl.textContent = Math.max(0, remaining) + 's';
+          if (remaining <= 0) {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve({ completed: true, url: rewardUrl });
+          }
+        }, 1000);
+      };
+
+      var openLink = doc.getElementById('mrs-reward-open-link');
+      if (openLink) {
+        if (typeof openLink.setAttribute === 'function') {
+          openLink.setAttribute('href', rewardUrl);
+        }
+        openLink.onclick = function () {
+          if (settled) return;
+          if (!sponsorEngaged) {
+            sponsorEngaged = true;
+            var titleEl = doc.getElementById('mrs-reward-status-title');
+            var descEl = doc.getElementById('mrs-reward-status-desc');
+            if (titleEl) titleEl.textContent = 'Monetag Partner Ad Opened';
+            if (descEl) descEl.textContent = 'Keep this page open while verification completes to unlock 60 minutes of ad-free VIP.';
+            startCountdown();
+          }
+        };
+      }
+
       var cancelBtn = doc.getElementById('mrs-reward-cancel');
       if (cancelBtn) {
         cancelBtn.onclick = function () {
@@ -458,17 +504,9 @@
         };
       }
 
-      timerId = setInterval(function () {
-        remaining -= 1;
-        var timerEl = doc.getElementById('mrs-reward-timer');
-        if (timerEl) timerEl.textContent = Math.max(0, remaining) + 's';
-        if (remaining <= 0) {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          resolve({ completed: true, url: rewardUrl });
-        }
-      }, 1000);
+      if (sponsorEngaged) {
+        startCountdown();
+      }
     });
   }
 

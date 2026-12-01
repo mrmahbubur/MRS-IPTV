@@ -845,6 +845,16 @@ test('14. rewardAds.js client flow: uses real Monetag sponsor flow (no simulator
         if (val.includes('mrs-reward-timer')) {
           createdEls['mrs-reward-timer'] = { textContent: '' };
         }
+        if (val.includes('mrs-reward-status-title')) {
+          createdEls['mrs-reward-status-title'] = { textContent: '' };
+        }
+        if (val.includes('mrs-reward-status-desc')) {
+          createdEls['mrs-reward-status-desc'] = { textContent: '' };
+        }
+        if (val.includes('mrs-reward-open-link')) {
+          const linkEl: any = { attrs: {}, onclick: null, setAttribute: (k: string, v: string) => { linkEl.attrs[k] = v; } };
+          createdEls['mrs-reward-open-link'] = linkEl;
+        }
       },
     });
     if (id) createdEls[id] = el;
@@ -869,6 +879,7 @@ test('14. rewardAds.js client flow: uses real Monetag sponsor flow (no simulator
   vm.runInNewContext(rewardAdsSource, disabledSandbox, { filename: 'rewardAds.js' });
   assert.equal(disabledSandbox.MRS_REWARD_ADS.isAvailable().available, false);
 
+  let popupBlocked = false;
   const sandbox: any = {
     console,
     Date,
@@ -887,7 +898,7 @@ test('14. rewardAds.js client flow: uses real Monetag sponsor flow (no simulator
     clearInterval: () => {},
     open: (url: string) => {
       openedUrls.push(String(url));
-      return { closed: false };
+      return popupBlocked ? null : { closed: false };
     },
     CustomEvent: class CustomEvent { type: string; detail: any; constructor(t: string, o?: any) { this.type = t; this.detail = o?.detail; } },
     addEventListener: () => {},
@@ -953,13 +964,36 @@ test('14. rewardAds.js client flow: uses real Monetag sponsor flow (no simulator
   const cancelPromise = sandbox.MRS_REWARD_ADS.startAndWatch('monetag');
   await new Promise((r) => setTimeout(r, 20));
   assert.ok(openedUrls.some((u) => u === 'https://uplcm.com/4/11226634'), 'Should open real Monetag sponsor URL');
+  assert.equal(createdEls['mrs-reward-open-link']?.attrs?.href, 'https://uplcm.com/4/11226634');
   assert.ok(createdEls['mrs-reward-cancel']?.onclick);
   createdEls['mrs-reward-cancel'].onclick();
   await assert.rejects(cancelPromise, /closed before completion/i);
   assert.equal(claimCalls, 0);
   assert.equal(enterVipCalls, 0);
 
-  // Case B: User waits to completion -> claims token, sets mrs_reward_just_unlocked, calls enterVipMode()
+  // Case B: Popup blocked -> timer pauses until user clicks sponsor link
+  popupBlocked = true;
+  intervalCb = null;
+  const blockedThenClickedPromise = sandbox.MRS_REWARD_ADS.startAndWatch('monetag');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(intervalCb, null, 'Countdown must not start if popup was blocked before link engagement');
+  assert.ok(typeof createdEls['mrs-reward-open-link']?.onclick === 'function');
+  createdEls['mrs-reward-open-link'].onclick();
+  assert.ok(typeof intervalCb === 'function', 'Countdown starts once user clicks sponsor link');
+  intervalCb();
+  intervalCb();
+  const entBlocked = await blockedThenClickedPromise;
+  assert.equal(entBlocked.plan, 'reward1h');
+  assert.equal(claimCalls, 1);
+  assert.equal(enterVipCalls, 1);
+
+  // Case C: Normal tab open -> resets state and verifies second clean completion
+  popupBlocked = false;
+  sandbox.MRS_AD_STATE = 'free';
+  storageMap.delete('mrs_vip_entitlement');
+  storageMap.delete('shahintv_adfree_activation');
+  storageMap.delete('mrs_reward_just_unlocked');
+  intervalCb = null;
   const okPromise = sandbox.MRS_REWARD_ADS.startAndWatch('monetag');
   await new Promise((r) => setTimeout(r, 20));
   assert.ok(typeof intervalCb === 'function');
@@ -967,8 +1001,8 @@ test('14. rewardAds.js client flow: uses real Monetag sponsor flow (no simulator
   intervalCb();
   const ent = await okPromise;
   assert.equal(ent.plan, 'reward1h');
-  assert.equal(claimCalls, 1);
-  assert.equal(enterVipCalls, 1);
+  assert.equal(claimCalls, 2);
+  assert.equal(enterVipCalls, 2);
   assert.equal(storageMap.get('mrs_reward_just_unlocked'), '1');
 });
 

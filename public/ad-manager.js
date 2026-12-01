@@ -52,6 +52,7 @@
       rewardedEnabled: false,
       rewardedShowFn: null,
       rewardedZoneId: null,
+      rewardedUrl: null,
       zones: null,
       caps: {
         popunderCooldownMs: 1800000,
@@ -950,6 +951,24 @@
         if (m.popunder && win.MRS_ADS_CONFIG.monetag.popunder && isSafeHttpsAdUrl(m.popunder.url)) {
           win.MRS_ADS_CONFIG.monetag.popunder.zoneId = m.popunder.zoneId;
           win.MRS_ADS_CONFIG.monetag.popunder.directZoneUrl = m.popunder.url;
+        }
+        if (m.rewardedUrl) {
+          if (isSafeHttpsAdUrl(m.rewardedUrl)) {
+            if (win.MRS_ADS_CONFIG.monetag.rewarded) {
+              win.MRS_ADS_CONFIG.monetag.rewarded.directZoneUrl = m.rewardedUrl;
+            }
+          } else {
+            m.rewardedUrl = null;
+          }
+        }
+        if (m.rewardedZoneId) {
+          if (/^[0-9]{1,20}$/.test(String(m.rewardedZoneId))) {
+            if (win.MRS_ADS_CONFIG.monetag.rewarded) {
+              win.MRS_ADS_CONFIG.monetag.rewarded.zoneId = String(m.rewardedZoneId);
+            }
+          } else {
+            m.rewardedZoneId = null;
+          }
         }
         if (Array.isArray(m.zones) && m.zones.length > 0) {
           var safeZones = m.zones.filter(function (z) {
