@@ -170,12 +170,15 @@ export function getDhakaDayWindow(dayStartHour = config.daily?.dayStartHour ?? 4
 
 export function issueDailyPassToken({ deviceId, deviceHash: explicitHash, day, adsDone, adsRequired, expiresAtMs }) {
   const devHash = explicitHash || hashDevice(deviceId);
-  const expUnix = Math.floor(Number(expiresAtMs) / 1000);
+  const expMs = Number(expiresAtMs);
+  const expUnix = Math.floor(expMs / 1000);
+  const dayEndAt = Number.isFinite(expMs) && expMs > 0 ? new Date(expMs).toISOString() : null;
   return signToken({
     v: 1,
     kind: 'daily',
     dev: devHash,
     day: String(day),
+    dayEndAt,
     adsDone: Number(adsDone || 1),
     req: Number(adsRequired || 1),
     exp: expUnix,
@@ -456,6 +459,9 @@ export function checkEntitlement({ token, deviceId }) {
   if (!p || !cleanDeviceId || p.dev !== hashDevice(cleanDeviceId)) {
     return fail(401, 'invalid_token', 'Invalid pass token', 'INVALID_CODE');
   }
+  if (p.exp !== undefined && Number(p.exp) * 1000 <= Date.now()) {
+    return fail(410, 'expired', 'This pass token has expired', 'EXPIRED');
+  }
   deviceId = cleanDeviceId;
 
   // 0. Daily Free TV Pass Token (kind: 'daily', tier: 'daily')
@@ -464,7 +470,8 @@ export function checkEntitlement({ token, deviceId }) {
     if (!dayStr) {
       return fail(401, 'invalid_token', 'Invalid daily pass token', 'INVALID_CODE');
     }
-    if (p.exp !== undefined && Number(p.exp) * 1000 <= Date.now()) {
+    const dayEndMs = p.dayEndAt ? Date.parse(String(p.dayEndAt)) : NaN;
+    if (!Number.isNaN(dayEndMs) && dayEndMs <= Date.now()) {
       return fail(410, 'expired', 'Your daily free TV pass has expired', 'EXPIRED');
     }
     const row = get('SELECT * FROM daily_passes WHERE device_hash=? AND day=?', p.dev, dayStr);
@@ -485,6 +492,7 @@ export function checkEntitlement({ token, deviceId }) {
       planCode: 'daily',
       planLabel: 'Daily Free TV Pass',
       day: dayStr,
+      dayEndAt: typeof p.dayEndAt === 'string' && p.dayEndAt ? p.dayEndAt : expiresIso,
       adsDone: Number(row.ads_done || 0),
       adsRequired: Number(p.req || 1),
       stage1At: row.stage1_at ? Number(row.stage1_at) : null,

@@ -86,7 +86,8 @@ export function getStoredDailyPass(): DailyPassState {
     if (!parsed || typeof parsed !== 'object') return defaultState;
 
     const expMs = parsed.expiresAt ? Date.parse(String(parsed.expiresAt)) : NaN;
-    if (!Number.isNaN(expMs) && expMs <= Date.now()) {
+    const dayEndMs = parsed.dayEndAt ? Date.parse(String(parsed.dayEndAt)) : NaN;
+    if ((!Number.isNaN(expMs) && expMs <= Date.now()) || (!Number.isNaN(dayEndMs) && dayEndMs <= Date.now())) {
       window.localStorage.removeItem(DAILY_PASS_STORAGE_KEY);
       return defaultState;
     }
@@ -136,6 +137,10 @@ export function getDailyTokenHeader(): string | null {
   if (pass.expiresAt) {
     const expMs = Date.parse(pass.expiresAt);
     if (!Number.isNaN(expMs) && expMs <= Date.now()) return null;
+  }
+  if (pass.dayEndAt) {
+    const dayEndMs = Date.parse(pass.dayEndAt);
+    if (!Number.isNaN(dayEndMs) && dayEndMs <= Date.now()) return null;
   }
   return pass.passToken;
 }
