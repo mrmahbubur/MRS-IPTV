@@ -3360,6 +3360,21 @@ test('38. /api/daily/fail-allow, funnel telemetry report, VIP gate bypass, and 1
   assert.equal(expiredCheck.status, 410);
   assert.equal(expiredCheck.code, 'expired');
 
+  const { signToken, hashDevice } = await import('../server/mrs-iptv-backend/src/redeem.js');
+  const badDayEndToken = signToken({
+    v: 1,
+    kind: 'daily',
+    dev: hashDevice(rewardDev),
+    day: rClaim.data.dailyDay,
+    dayEndAt: 'not-a-valid-iso-date',
+    adsDone: 1,
+    req: 1,
+    exp: Math.floor((Date.now() + 3600_000) / 1000),
+  });
+  const badDayEndCheck = checkEntitlement({ token: badDayEndToken, deviceId: rewardDev });
+  assert.equal(badDayEndCheck.ok, false);
+  assert.equal(badDayEndCheck.status, 401);
+
   const crossDeviceCheck = checkEntitlement({ token: rClaim.data.dailyToken, deviceId: 'other_device_9999' });
   assert.equal(crossDeviceCheck.ok, false);
   assert.equal(crossDeviceCheck.status, 401);

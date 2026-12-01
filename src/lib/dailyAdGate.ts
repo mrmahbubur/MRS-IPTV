@@ -176,9 +176,10 @@ export async function syncDailyStatus(): Promise<DailyPassState> {
       return getStoredDailyPass();
     }
     const prev = getStoredDailyPass();
+    const dayRolledOver = Boolean(prev.day && snap.day && prev.day !== snap.day);
     return saveStoredDailyPass({
-      passToken: prev.day && snap.day && prev.day !== snap.day ? null : prev.passToken,
-      tier: snap.tier || prev.tier,
+      passToken: dayRolledOver ? null : prev.passToken,
+      tier: snap.tier || (dayRolledOver ? 'none' : prev.tier),
       adsDone: Number(snap.adsDone ?? 0),
       adsRequired: Math.min(2, Math.max(1, Number(snap.adsRequired ?? 1))),
       expiresAt: snap.expiresAt ?? null,
@@ -188,6 +189,7 @@ export async function syncDailyStatus(): Promise<DailyPassState> {
       dayStartHour: snap.dayStartHour,
       adFailureMode: snap.adFailureMode === 'requireVip' ? 'requireVip' : 'allowOnce',
       failAllowAvailable: typeof snap.failAllowAvailable === 'boolean' ? snap.failAllowAvailable : prev.failAllowAvailable,
+      stage1SessionMarker: dayRolledOver ? null : prev.stage1SessionMarker,
     });
   } catch {
     return getStoredDailyPass();
@@ -351,9 +353,14 @@ export function evaluateDailyGateNeed(
 
   const s = status || getStoredDailyPass();
   const adsRequired = Math.min(2, Math.max(1, Number(s.adsRequired || 1)));
-  const adsDone = Math.max(0, Number(s.adsDone || 0));
+  const expMs = s.expiresAt ? Date.parse(s.expiresAt) : NaN;
+  const dayEndMs = s.dayEndAt ? Date.parse(s.dayEndAt) : NaN;
+  const isDailyExpired =
+    (!Number.isNaN(expMs) && expMs <= Date.now()) ||
+    (!Number.isNaN(dayEndMs) && dayEndMs <= Date.now());
+  const adsDone = isDailyExpired && s.tier === 'daily' ? 0 : Math.max(0, Number(s.adsDone || 0));
 
-  if (s.tier === 'vip' || s.tier === 'reward' || adsDone >= adsRequired) {
+  if (s.tier === 'vip' || s.tier === 'reward' || (!isDailyExpired && adsDone >= adsRequired)) {
     return { needed: false, trigger: 'first_play', adNumber: adsDone, adsRequired };
   }
 
@@ -408,16 +415,52 @@ export function useDailyAdGate() {
         setDailyStatus((prev) => ({ ...prev, tier: 'vip' }));
       }
     };
+    const onVisibilityOrFocus = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (getAdGateState() !== 'free') return;
+      const cur = getStoredDailyPass();
+      if (cur.tier === 'none' || !cur.passToken) {
+        refreshDailyStatus().catch(() => {});
+      }
+    };
 
     window.addEventListener('mrs_daily_pass_updated', onUpdated);
     window.addEventListener('mrs_ads_config_loaded', onConfigOrVipChange);
     window.addEventListener('mrs_ads_state_change', onConfigOrVipChange);
+    window.addEventListener('focus', onVisibilityOrFocus);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityOrFocus);
+    }
     return () => {
       window.removeEventListener('mrs_daily_pass_updated', onUpdated);
       window.removeEventListener('mrs_ads_config_loaded', onConfigOrVipChange);
       window.removeEventListener('mrs_ads_state_change', onConfigOrVipChange);
+      window.removeEventListener('focus', onVisibilityOrFocus);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityOrFocus);
+      }
     };
   }, [refreshDailyStatus]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (getAdGateState() !== 'free') return;
+    const expiryIso = dailyStatus.dayEndAt || dailyStatus.expiresAt;
+    if (!expiryIso) return;
+    const expiryMs = Date.parse(expiryIso);
+    if (Number.isNaN(expiryMs)) return;
+    const msLeft = expiryMs - Date.now();
+    if (msLeft <= 0) {
+      setDailyStatus(getStoredDailyPass());
+      refreshDailyStatus().catch(() => {});
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDailyStatus(getStoredDailyPass());
+      refreshDailyStatus().catch(() => {});
+    }, Math.min(msLeft + 1500, 2_147_483_647));
+    return () => window.clearTimeout(timer);
+  }, [dailyStatus.dayEndAt, dailyStatus.expiresAt, refreshDailyStatus]);
 
   return {
     dailyStatus,

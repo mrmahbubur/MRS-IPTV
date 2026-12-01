@@ -470,9 +470,14 @@ export function checkEntitlement({ token, deviceId }) {
     if (!dayStr) {
       return fail(401, 'invalid_token', 'Invalid daily pass token', 'INVALID_CODE');
     }
-    const dayEndMs = p.dayEndAt ? Date.parse(String(p.dayEndAt)) : NaN;
-    if (!Number.isNaN(dayEndMs) && dayEndMs <= Date.now()) {
-      return fail(410, 'expired', 'Your daily free TV pass has expired', 'EXPIRED');
+    if (p.dayEndAt !== undefined && p.dayEndAt !== null) {
+      const dayEndMs = Date.parse(String(p.dayEndAt));
+      if (Number.isNaN(dayEndMs)) {
+        return fail(401, 'invalid_token', 'Invalid daily pass token', 'INVALID_CODE');
+      }
+      if (dayEndMs <= Date.now()) {
+        return fail(410, 'expired', 'Your daily free TV pass has expired', 'EXPIRED');
+      }
     }
     const row = get('SELECT * FROM daily_passes WHERE device_hash=? AND day=?', p.dev, dayStr);
     if (!row || !row.pass_expires_at || Number(row.pass_expires_at) <= Date.now()) {
