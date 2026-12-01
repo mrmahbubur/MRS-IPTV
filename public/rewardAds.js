@@ -556,13 +556,25 @@
         if (claimData.dailyToken) {
           var sCfg = win.__MRS_ADS_SERVER_CONFIG || {};
           var stCfg = win.MRS_ADS_CONFIG || {};
-          var reqAds = (sCfg.daily && sCfg.daily.requiredAdsPerDay) || (stCfg.daily && stCfg.daily.requiredAdsPerDay) || 1;
+          var prevDaily = {};
+          try {
+            var rawDailyPrev = lsGet('mrs_daily_pass');
+            if (rawDailyPrev) prevDaily = JSON.parse(rawDailyPrev) || {};
+          } catch (e) {}
+          var reqAds = claimData.dailyAdsRequired || (sCfg.daily && sCfg.daily.requiredAdsPerDay) || (stCfg.daily && stCfg.daily.requiredAdsPerDay) || 1;
+          var failMode = claimData.adFailureMode || (sCfg.daily && sCfg.daily.adFailureMode) || (stCfg.daily && stCfg.daily.adFailureMode) || prevDaily.adFailureMode || 'allowOnce';
           var dailyPayload = {
             passToken: claimData.dailyToken,
             expiresAt: claimData.dailyExpiresAt || claimData.expiresAt,
+            day: claimData.dailyDay || prevDaily.day || undefined,
+            dayEndAt: claimData.dailyExpiresAt || prevDaily.dayEndAt || null,
+            nextGateAt: null,
             tier: 'daily',
             adsDone: reqAds,
             adsRequired: reqAds,
+            adFailureMode: failMode === 'requireVip' ? 'requireVip' : 'allowOnce',
+            failAllowAvailable: typeof prevDaily.failAllowAvailable === 'boolean' ? prevDaily.failAllowAvailable : true,
+            stage1SessionMarker: null,
             updatedAt: new Date().toISOString()
           };
           lsSet('mrs_daily_pass', JSON.stringify(dailyPayload));

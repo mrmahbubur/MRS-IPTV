@@ -3313,6 +3313,33 @@ test('38. /api/daily/fail-allow, funnel telemetry report, VIP gate bypass, and 1
   assert.equal(rClaim.data.tier, 'reward');
   assert.ok(rClaim.data.token);
   assert.ok(rClaim.data.dailyToken);
+  assert.ok(rClaim.data.dailyExpiresAt);
+  assert.ok(rClaim.data.dailyDay);
+  assert.equal(rClaim.data.dailyAdsRequired, 1);
+
+  // Valid x-daily-token resolves 'daily' for rewardDev, while forged or cross-device tokens fall back to 'none'
+  const validDailyStatusRes = await fetch(`${baseUrl}/api/daily/status?deviceId=${encodeURIComponent(rewardDev)}`, {
+    headers: { 'x-daily-token': rClaim.data.dailyToken },
+  });
+  assert.equal(validDailyStatusRes.status, 200);
+  const validDailyStatus = (await validDailyStatusRes.json()) as any;
+  assert.equal(validDailyStatus.tier, 'daily');
+  assert.equal(validDailyStatus.adsDone, 1);
+
+  const crossDeviceStatusRes = await fetch(`${baseUrl}/api/daily/status?deviceId=other_device_9999`, {
+    headers: { 'x-daily-token': rClaim.data.dailyToken },
+  });
+  assert.equal(crossDeviceStatusRes.status, 200);
+  const crossDeviceStatus = (await crossDeviceStatusRes.json()) as any;
+  assert.equal(crossDeviceStatus.tier, 'none');
+  assert.equal(crossDeviceStatus.adsDone, 0);
+
+  const forgedDailyStatusRes = await fetch(`${baseUrl}/api/daily/status?deviceId=${encodeURIComponent(rewardDev)}`, {
+    headers: { 'x-daily-token': `${rClaim.data.dailyToken.slice(0, -4)}AAAA` },
+  });
+  assert.equal(forgedDailyStatusRes.status, 200);
+  const forgedDailyStatus = (await forgedDailyStatusRes.json()) as any;
+  assert.equal(forgedDailyStatus.tier, 'none');
 });
 
 

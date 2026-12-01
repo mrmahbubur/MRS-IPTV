@@ -464,6 +464,9 @@ export function checkEntitlement({ token, deviceId }) {
     if (!dayStr) {
       return fail(401, 'invalid_token', 'Invalid daily pass token', 'INVALID_CODE');
     }
+    if (p.exp !== undefined && Number(p.exp) * 1000 <= Date.now()) {
+      return fail(410, 'expired', 'Your daily free TV pass has expired', 'EXPIRED');
+    }
     const row = get('SELECT * FROM daily_passes WHERE device_hash=? AND day=?', p.dev, dayStr);
     if (!row || !row.pass_expires_at || Number(row.pass_expires_at) <= Date.now()) {
       return fail(410, 'expired', 'Your daily free TV pass has expired', 'EXPIRED');

@@ -1346,6 +1346,7 @@ export function createAdsRouter() {
           adsDone: newAdsDone,
           adsRequired,
           day: session.day,
+          dayEndAt: passExpiresIso,
           nextGateAt,
           fullyUnlocked: newAdsDone >= adsRequired,
         };
@@ -1358,6 +1359,8 @@ export function createAdsRouter() {
         adsDone: result.adsDone,
         adsRequired: result.adsRequired,
         tier: result.tier,
+        day: result.day,
+        dayEndAt: result.dayEndAt,
         nextGateAt: result.nextGateAt,
         data: result,
         error: null,
@@ -1479,11 +1482,15 @@ export function createAdsRouter() {
       passToken,
       expiresAt: passExpiresIso,
       tier: 'daily',
+      day: win.day,
+      dayEndAt: win.dayEndIso,
       message: "We couldn't show the ad. Please allow ads to support us, or try VIP.",
       data: {
         passToken,
         expiresAt: passExpiresIso,
         tier: 'daily',
+        day: win.day,
+        dayEndAt: win.dayEndIso,
         adsDone: adsRequired,
         adsRequired,
         message: "We couldn't show the ad. Please allow ads to support us, or try VIP.",
@@ -2338,6 +2345,8 @@ export function createAdsRouter() {
 
         let dailyToken: string | null = null;
         let dailyExpiresAt: string | null = null;
+        let dailyDay: string | null = null;
+        let dailyAdsRequired: number | null = null;
         if (countsTowardDaily) {
           const win = getDhakaDayWindow(settings.daily.dayStartHour, nowMs);
           const adsRequired = settings.daily.requiredAdsPerDay;
@@ -2367,6 +2376,8 @@ export function createAdsRouter() {
             expiresAtMs: win.dayEndMs,
           });
           dailyExpiresAt = win.dayEndIso;
+          dailyDay = win.day;
+          dailyAdsRequired = adsRequired;
         }
 
         return {
@@ -2380,6 +2391,9 @@ export function createAdsRouter() {
           countedTowardDailyPass: countsTowardDaily,
           dailyToken,
           dailyExpiresAt,
+          dailyDay,
+          dailyAdsRequired,
+          adFailureMode: settings.daily.adFailureMode,
         };
       });
 
@@ -2390,6 +2404,8 @@ export function createAdsRouter() {
         tier: claimResult.tier,
         dailyToken: claimResult.dailyToken,
         dailyExpiresAt: claimResult.dailyExpiresAt,
+        dailyDay: claimResult.dailyDay,
+        dailyAdsRequired: claimResult.dailyAdsRequired,
         data: claimResult,
         error: null,
       });

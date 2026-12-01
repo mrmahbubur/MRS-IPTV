@@ -245,6 +245,7 @@ export async function completeDailyAdSession(nonce: string): Promise<DailyPassSt
     expiresAt: d.expiresAt ?? null,
     nextGateAt: d.nextGateAt ?? null,
     day: d.day,
+    dayEndAt: d.dayEndAt ?? d.expiresAt ?? null,
     adFailureMode: getStoredDailyPass().adFailureMode,
     failAllowAvailable: getStoredDailyPass().failAllowAvailable,
     stage1SessionMarker: Number(d.adsDone || 0) === 1 ? tabId : null,
@@ -284,6 +285,8 @@ export async function claimDailyFailAllow(reason = 'ad_load_timeout'): Promise<{
     adsRequired: Math.min(2, Math.max(1, Number(d.adsRequired ?? 1))),
     expiresAt: d.expiresAt ?? null,
     nextGateAt: null,
+    day: d.day,
+    dayEndAt: d.dayEndAt ?? d.expiresAt ?? null,
     adFailureMode: getStoredDailyPass().adFailureMode,
     failAllowAvailable: false,
   });
