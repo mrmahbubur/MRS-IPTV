@@ -1955,7 +1955,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                   Rewarded 1-Hour VIP Controls &amp; Network Policy
                 </h3>
                 <p className="text-xs text-[#94A3B8] mt-0.5">
-                  Starts safely in Test Mode (ON) with simulated previews; switch Test Mode OFF anytime to activate Monetag smartlinks in Free Mode. Paid VIP and 1-hour reward users never see ads.
+                  1-hour VIP rewards open real Monetag sponsor links or your official Monetag rewarded SDK callback (zero simulators). Switch Test Mode OFF anytime to activate full-site Monetag smartlinks in Free Mode. Paid VIP and 1-hour reward users never see ads.
                 </p>
               </div>
             </div>

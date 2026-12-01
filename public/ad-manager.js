@@ -456,7 +456,7 @@
       'mrs-sticky-mobile-ad',
       'mrs-consent-banner',
       'mrs-push-preprompt',
-      'mrs-reward-sim-modal',
+      'mrs-reward-verify-modal',
       'mrs-monetag-interstitial',
       'mrs-popunder-script',
       'monetag-midnight-vignette',

@@ -976,7 +976,7 @@ export function createAdsRouter() {
     const safeShowFn = trySanitizeShowFnEnv(settings.monetag.rewarded.showFn);
     const monetagRewardedEnabled = Boolean(
       settings.monetag.rewarded.enabled &&
-      (settings.testMode || settings.monetag.rewarded.snippet || safeShowFn)
+      (settings.testMode || settings.monetag.rewarded.snippet || safeShowFn || settings.monetag.rewarded.zoneId || MONETAG_CANONICAL_ZONES.length > 0)
     );
     const rewardAvailableForUsers = Boolean(settings.testMode || monetagRewardedEnabled);
     const verificationId =
@@ -985,6 +985,8 @@ export function createAdsRouter() {
     const interstitialZoneId = sanitizeZoneId(settings.monetag.interstitialZoneId) || MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID;
     const popunderZoneId = sanitizeZoneId(settings.monetag.popunderZoneId) || MONETAG_DEFAULT_POPUNDER_ZONE_ID;
     const rewardedZoneId = sanitizeZoneId(settings.monetag.rewarded.zoneId);
+    const resolvedRewardZone = rewardedZoneId || MONETAG_CANONICAL_ZONES[0]?.zoneId || interstitialZoneId;
+    const rewardedUrl = rewardAvailableForUsers ? buildMonetagZoneUrl(resolvedRewardZone) : null;
 
     res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=45');
     return res.json({
@@ -1021,6 +1023,7 @@ export function createAdsRouter() {
           rewardedEnabled: monetagRewardedEnabled,
           rewardedShowFn: monetagRewardedEnabled ? safeShowFn : null,
           rewardedZoneId: monetagRewardedEnabled ? rewardedZoneId : null,
+          rewardedUrl,
           caps: toRuntimeCaps(settings.monetag.caps),
           capPolicy: settings.monetag.caps,
         },
@@ -1886,7 +1889,7 @@ export function createAdsRouter() {
 
     const monetagRewardEnabled = Boolean(
       settings.monetag.rewarded.enabled &&
-      (settings.monetag.rewarded.snippet || settings.monetag.rewarded.showFn)
+      (settings.monetag.rewarded.snippet || settings.monetag.rewarded.showFn || settings.monetag.rewarded.zoneId || MONETAG_CANONICAL_ZONES.length > 0)
     );
     const rewardEnabled = Boolean(settings.testMode || monetagRewardEnabled);
 
@@ -2040,7 +2043,7 @@ export function createAdsRouter() {
     if (!settings.testMode && requestedNetwork === 'monetag') {
       const hasConfig = Boolean(
         settings.monetag.rewarded.enabled &&
-        (settings.monetag.rewarded.snippet || settings.monetag.rewarded.showFn)
+        (settings.monetag.rewarded.snippet || settings.monetag.rewarded.showFn || settings.monetag.rewarded.zoneId || MONETAG_CANONICAL_ZONES.length > 0)
       );
       if (!hasConfig) {
         return res.status(403).json({
@@ -2174,6 +2177,12 @@ export function createAdsRouter() {
 
     const nonce = crypto.randomBytes(24).toString('hex');
     const minWatchMs = Math.max(1000, Number(rewardsCfg.minWatchMs ?? 15000));
+    const rewardZoneId =
+      sanitizeZoneId(settings.monetag.rewarded.zoneId) ||
+      MONETAG_CANONICAL_ZONES[0]?.zoneId ||
+      sanitizeZoneId(settings.monetag.interstitialZoneId) ||
+      MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID;
+    const rewardUrl = buildMonetagZoneUrl(rewardZoneId);
 
     run(
       `INSERT INTO reward_sessions(nonce, device_hash, ip_hash, network, created_at, status)
@@ -2193,6 +2202,7 @@ export function createAdsRouter() {
         nonce,
         network: requestedNetwork,
         minWatchMs,
+        rewardUrl,
         testMode: settings.testMode,
         expiresInSec: 600,
       },

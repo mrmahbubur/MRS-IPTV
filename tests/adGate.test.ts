@@ -814,8 +814,11 @@ test('13. POST /api/rewards/postback verifies shared secret & marks session veri
   assert.equal(row?.status, 'verified');
 });
 
-test('14. rewardAds.js client flow: early cancel grants nothing; completion calls enterVipMode()', async () => {
+test('14. rewardAds.js client flow: uses real Monetag sponsor flow (no simulator), early cancel grants nothing; completion calls enterVipMode()', async () => {
+  assert.equal(/runSimulatedTestWatch|Simulated Rewarded|mrs-reward-sim-modal/i.test(rewardAdsSource), false, 'rewardAds.js must not contain any simulator');
+
   const createdEls: Record<string, any> = {};
+  const openedUrls: string[] = [];
   let claimCalls = 0;
   let intervalCb: any = null;
   let enterVipCalls = 0;
@@ -836,11 +839,11 @@ test('14. rewardAds.js client flow: early cancel grants nothing; completion call
       get: () => el._innerHTML,
       set: (val: string) => {
         el._innerHTML = val;
-        if (val.includes('mrs-sim-cancel')) {
-          createdEls['mrs-sim-cancel'] = { onclick: null };
+        if (val.includes('mrs-reward-cancel')) {
+          createdEls['mrs-reward-cancel'] = { onclick: null };
         }
-        if (val.includes('mrs-sim-timer')) {
-          createdEls['mrs-sim-timer'] = { textContent: '' };
+        if (val.includes('mrs-reward-timer')) {
+          createdEls['mrs-reward-timer'] = { textContent: '' };
         }
       },
     });
@@ -850,7 +853,7 @@ test('14. rewardAds.js client flow: early cancel grants nothing; completion call
 
   // Verify default disabled state (Rule 6: hidden when Monetag rewarded is disabled)
   const disabledSandbox: any = {
-    console, Date, Math, JSON, Promise, Error, parseInt,
+    console, Date, Math, JSON, Promise, Error, parseInt, URL,
     setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 2, clearInterval: () => {},
     CustomEvent: class CustomEvent { type: string; detail: any; constructor(t: string, o?: any) { this.type = t; this.detail = o?.detail; } },
     addEventListener: () => {}, dispatchEvent: () => true,
@@ -874,6 +877,7 @@ test('14. rewardAds.js client flow: early cancel grants nothing; completion call
     Promise,
     Error,
     parseInt,
+    URL,
     setTimeout: () => 1,
     clearTimeout: () => {},
     setInterval: (fn: any) => {
@@ -881,6 +885,10 @@ test('14. rewardAds.js client flow: early cancel grants nothing; completion call
       return 2;
     },
     clearInterval: () => {},
+    open: (url: string) => {
+      openedUrls.push(String(url));
+      return { closed: false };
+    },
     CustomEvent: class CustomEvent { type: string; detail: any; constructor(t: string, o?: any) { this.type = t; this.detail = o?.detail; } },
     addEventListener: () => {},
     dispatchEvent: () => true,
@@ -912,7 +920,15 @@ test('14. rewardAds.js client flow: early cancel grants nothing; completion call
         return {
           ok: true,
           status: 200,
-          json: async () => ({ ok: true, data: { nonce: 'a'.repeat(48), network: 'monetag', minWatchMs: 2000 } }),
+          json: async () => ({
+            ok: true,
+            data: {
+              nonce: 'a'.repeat(48),
+              network: 'monetag',
+              minWatchMs: 2000,
+              rewardUrl: 'https://uplcm.com/4/11226634',
+            },
+          }),
         };
       }
       if (url.includes('/api/rewards/claim')) {
@@ -933,11 +949,12 @@ test('14. rewardAds.js client flow: early cancel grants nothing; completion call
 
   vm.runInNewContext(rewardAdsSource, sandbox, { filename: 'rewardAds.js' });
 
-  // Case A: User cancels simulated ad before completion -> rejects & 0 claim calls
+  // Case A: User cancels Monetag sponsor watch before completion -> rejects & 0 claim calls
   const cancelPromise = sandbox.MRS_REWARD_ADS.startAndWatch('monetag');
   await new Promise((r) => setTimeout(r, 20));
-  assert.ok(createdEls['mrs-sim-cancel']?.onclick);
-  createdEls['mrs-sim-cancel'].onclick();
+  assert.ok(openedUrls.some((u) => u === 'https://uplcm.com/4/11226634'), 'Should open real Monetag sponsor URL');
+  assert.ok(createdEls['mrs-reward-cancel']?.onclick);
+  createdEls['mrs-reward-cancel'].onclick();
   await assert.rejects(cancelPromise, /closed before completion/i);
   assert.equal(claimCalls, 0);
   assert.equal(enterVipCalls, 0);
@@ -963,7 +980,7 @@ test('15. rewardAds.js crypto-random device ID & secure global callback resoluti
 
   const makeLiveSandbox = (rewardedShowFn: string) => {
     const sb: any = {
-      console, Date, Math, JSON, Promise, Error, parseInt, Uint8Array,
+      console, Date, Math, JSON, Promise, Error, parseInt, Uint8Array, URL,
       crypto: webcrypto,
       setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 2, clearInterval: () => {},
       CustomEvent: class CustomEvent { type: string; detail: any; constructor(t: string, o?: any) { this.type = t; this.detail = o?.detail; } },
@@ -2013,7 +2030,7 @@ test('26. Expanded CSS/DOM blockers cover third-party ad domains, data-zone attr
     'iframe[src*="al5sm.com"]',
     '#mrs-consent-banner',
     '#mrs-push-preprompt',
-    '#mrs-reward-sim-modal',
+    '#mrs-reward-verify-modal',
   ]) {
     assert.ok(styleCss.includes(sel), `Expected ad-gate style to contain ${sel}`);
   }

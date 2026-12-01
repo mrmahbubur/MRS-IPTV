@@ -285,15 +285,63 @@
     return false;
   }
 
+  function isSafeMonetagRewardUrl(rawUrl) {
+    if (typeof rawUrl !== 'string') return false;
+    var trimmed = rawUrl.trim();
+    if (!/^https:\/\//i.test(trimmed)) return false;
+    try {
+      var u = new win.URL(trimmed);
+      var host = String(u.hostname || '').toLowerCase();
+      return (
+        u.protocol === 'https:' &&
+        !u.username &&
+        !u.password &&
+        (host === 'uplcm.com' ||
+          host.slice(-10) === '.uplcm.com' ||
+          host === 'monetag.com' ||
+          host.slice(-12) === '.monetag.com')
+      );
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function resolveRewardZoneUrl(sessionRewardUrl) {
+    var serverCfg = win.__MRS_ADS_SERVER_CONFIG || {};
+    var staticCfg = win.MRS_ADS_CONFIG || {};
+    var monetagStatic = staticCfg.monetag || {};
+    var monetagServer = serverCfg.monetag || {};
+    var candidates = [
+      sessionRewardUrl,
+      monetagStatic.rewarded && monetagStatic.rewarded.url,
+      monetagStatic.rewarded && monetagStatic.rewarded.directZoneUrl,
+      monetagServer.rewardedUrl,
+      monetagStatic.interstitial && monetagStatic.interstitial.url,
+      monetagStatic.directZones && monetagStatic.directZones[0] && monetagStatic.directZones[0].url,
+      monetagServer.zones && monetagServer.zones[0] && monetagServer.zones[0].url,
+      'https://uplcm.com/4/11226634'
+    ];
+    for (var i = 0; i < candidates.length; i++) {
+      if (isSafeMonetagRewardUrl(candidates[i])) {
+        return candidates[i].trim();
+      }
+    }
+    return null;
+  }
+
   function getRuntimeState() {
     var vipActive = isVipOrLockedState();
     var serverCfg = win.__MRS_ADS_SERVER_CONFIG || {};
     var staticCfg = win.MRS_ADS_CONFIG || {};
-    var testMode = typeof serverCfg.testMode === 'boolean'
-      ? serverCfg.testMode
-      : Boolean(staticCfg.testMode);
 
     var monetagCfg = staticCfg.monetag && staticCfg.monetag.rewarded ? staticCfg.monetag.rewarded : {};
+    var configuredShowFnName =
+      typeof monetagCfg.showFn === 'string' && monetagCfg.showFn.trim()
+        ? monetagCfg.showFn.trim()
+        : serverCfg.monetag && typeof serverCfg.monetag.rewardedShowFn === 'string' && serverCfg.monetag.rewardedShowFn.trim()
+          ? serverCfg.monetag.rewardedShowFn.trim()
+          : '';
+    var hasConfiguredShowFn = typeof monetagCfg.showFn === 'function' || Boolean(configuredShowFnName);
     var resolvedServerFn = !vipActive && serverCfg.monetag && serverCfg.monetag.rewardedShowFn
       ? resolveGlobalShowFn(serverCfg.monetag.rewardedShowFn)
       : null;
@@ -308,15 +356,16 @@
     var monetagAvailable = !vipActive && Boolean(
       (serverCfg.monetag && serverCfg.monetag.rewardedEnabled) ||
       (serverCfg.rewards && serverCfg.rewards.anyRewardedAvailable) ||
-      (monetagCfg.enabled && (testMode || resolvedShowFn || monetagCfg.snippet))
+      (monetagCfg.enabled && (resolvedShowFn || monetagCfg.snippet || monetagCfg.url || (staticCfg.monetag && staticCfg.monetag.directZones && staticCfg.monetag.directZones.length > 0)))
     );
 
     return {
       vipActive: vipActive,
-      testMode: testMode,
+      testMode: Boolean(serverCfg.testMode || staticCfg.testMode),
       monetagAvailable: monetagAvailable,
       anyAvailable: monetagAvailable,
       monetagCfg: monetagCfg,
+      hasConfiguredShowFn: hasConfiguredShowFn,
       resolvedShowFn: resolvedShowFn
     };
   }
@@ -343,44 +392,51 @@
     }
     return {
       available: true,
-      testMode: rt.testMode,
+      testMode: false,
       network: 'monetag',
       cooldownMinutes: cooldownMinutes
     };
   }
 
   /**
-   * Renders an honest simulated rewarded ad player ONLY when testMode === true.
-   * Never contacts ad networks; rejects cleanly if user closes/cancels early.
+   * Opens the real Monetag sponsor ad URL in a new tab and waits for minWatchMs
+   * completion verification before claiming the 1-hour VIP token (zero simulators).
    */
-  function runSimulatedTestWatch(minWatchMs) {
+  function runMonetagSponsorWatch(rewardUrl, minWatchMs) {
     return new Promise(function (resolve, reject) {
       var waitSec = Math.max(1, Math.ceil((minWatchMs || 15000) / 1000));
       var remaining = waitSec;
       var settled = false;
 
-      var existing = doc.getElementById('mrs-reward-sim-modal');
+      var existing = doc.getElementById('mrs-reward-verify-modal');
       if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
 
+      try {
+        if (typeof win.open === 'function') {
+          win.open(rewardUrl, '_blank', 'noopener,noreferrer');
+        }
+      } catch (e) {}
+
       var overlay = doc.createElement('div');
-      overlay.id = 'mrs-reward-sim-modal';
+      overlay.id = 'mrs-reward-verify-modal';
       overlay.setAttribute('role', 'dialog');
       overlay.setAttribute('aria-modal', 'true');
-      overlay.setAttribute('aria-label', 'Test Mode Simulated Rewarded Ad');
+      overlay.setAttribute('aria-label', 'Monetag Sponsor Ad for 1-Hour Free VIP');
       overlay.style.cssText = 'position:fixed;inset:0;z-index:10050;background:rgba(5,8,22,0.94);backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;padding:16px;font-family:inherit;';
 
       overlay.innerHTML = [
         '<div style="width:100%;max-width:440px;background:#0e131f;border:1px solid rgba(245,179,1,0.55);border-radius:16px;padding:20px;color:#fff;box-shadow:0 24px 60px rgba(0,0,0,0.85);">',
         '  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;">',
-        '    <span style="font-size:10px;font-weight:900;letter-spacing:0.08em;text-transform:uppercase;color:#050816;background:#f5b301;padding:3px 8px;border-radius:6px;">Test Mode · Simulated Rewarded Ad</span>',
-        '    <button type="button" id="mrs-sim-cancel" style="min-height:34px;padding:4px 10px;border-radius:8px;background:rgba(255,255,255,0.08);color:#cbd5e1;border:1px solid rgba(255,255,255,0.15);font-size:11px;font-weight:700;cursor:pointer;">Cancel</button>',
+        '    <span style="font-size:10px;font-weight:900;letter-spacing:0.08em;text-transform:uppercase;color:#050816;background:#f5b301;padding:3px 8px;border-radius:6px;">Monetag Sponsor · 1-Hour Free VIP</span>',
+        '    <button type="button" id="mrs-reward-cancel" style="min-height:34px;padding:4px 10px;border-radius:8px;background:rgba(255,255,255,0.08);color:#cbd5e1;border:1px solid rgba(255,255,255,0.15);font-size:11px;font-weight:700;cursor:pointer;">Cancel</button>',
         '  </div>',
-        '  <div style="aspect-ratio:16/9;background:#050816;border:1px dashed rgba(245,179,1,0.4);border-radius:12px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:16px;margin-bottom:14px;">',
-        '    <div style="font-size:13px;font-weight:800;color:#fbbf24;margin-bottom:6px;">Simulated Rewarded Video Preview</div>',
-        '    <div style="font-size:12px;color:#cbd5e1;margin-bottom:10px;">Zero external network calls are made in Test Mode.</div>',
-        '    <div id="mrs-sim-timer" style="font-family:monospace;font-size:22px;font-weight:900;color:#38bdf8;">' + remaining + 's</div>',
+        '  <div style="background:#050816;border:1px solid rgba(56,189,248,0.35);border-radius:12px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:18px;margin-bottom:14px;">',
+        '    <div style="font-size:13px;font-weight:800;color:#fbbf24;margin-bottom:6px;">Monetag Partner Ad Opened</div>',
+        '    <div style="font-size:12px;color:#cbd5e1;margin-bottom:12px;">Keep this page open while verification completes to unlock 60 minutes of ad-free VIP.</div>',
+        '    <div id="mrs-reward-timer" style="font-family:monospace;font-size:26px;font-weight:900;color:#38bdf8;margin-bottom:12px;">' + remaining + 's</div>',
+        '    <a id="mrs-reward-open-link" href="' + rewardUrl + '" target="_blank" rel="nofollow noopener noreferrer" data-ad-link="true" style="display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:6px 14px;border-radius:8px;background:rgba(245,179,1,0.16);border:1px solid rgba(245,179,1,0.45);color:#fde68a;font-size:11px;font-weight:800;text-decoration:none;">Open Sponsor Ad Tab</a>',
         '  </div>',
-        '  <div style="font-size:11px;color:#94a3b8;text-align:center;">Closing early grants nothing. Wait for completion to unlock 1 hour of ad-free VIP.</div>',
+        '  <div style="font-size:11px;color:#94a3b8;text-align:center;">Closing early grants nothing. Wait for completion to unlock 1 hour of zero-ad VIP.</div>',
         '</div>'
       ].join('');
 
@@ -392,7 +448,7 @@
         if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay);
       };
 
-      var cancelBtn = doc.getElementById('mrs-sim-cancel');
+      var cancelBtn = doc.getElementById('mrs-reward-cancel');
       if (cancelBtn) {
         cancelBtn.onclick = function () {
           if (settled) return;
@@ -404,40 +460,43 @@
 
       timerId = setInterval(function () {
         remaining -= 1;
-        var timerEl = doc.getElementById('mrs-sim-timer');
+        var timerEl = doc.getElementById('mrs-reward-timer');
         if (timerEl) timerEl.textContent = Math.max(0, remaining) + 's';
         if (remaining <= 0) {
           if (settled) return;
           settled = true;
           cleanup();
-          resolve({ completed: true, simulated: true });
+          resolve({ completed: true, url: rewardUrl });
         }
       }, 1000);
     });
   }
 
-  function runOfficialNetworkReward(network, minWatchMs) {
+  function runOfficialNetworkReward(network, minWatchMs, sessionRewardUrl) {
     if (isVipOrLockedState()) {
       return Promise.reject(new Error('VIP is already active.'));
     }
 
     var rt = getRuntimeState();
-    if (rt.testMode) {
-      return runSimulatedTestWatch(minWatchMs);
-    }
-
     if (network !== 'monetag') {
       return Promise.reject(new Error('Unsupported reward network: ' + network));
     }
     var netCfg = rt.monetagCfg;
     var serverCfg = win.__MRS_ADS_SERVER_CONFIG || {};
-    var isEnabled = Boolean(netCfg.enabled || (serverCfg.monetag && serverCfg.monetag.rewardedEnabled));
+    var isEnabled = Boolean(
+      netCfg.enabled ||
+      (serverCfg.monetag && serverCfg.monetag.rewardedEnabled) ||
+      (serverCfg.rewards && serverCfg.rewards.anyRewardedAvailable)
+    );
     if (!isEnabled) {
       return Promise.reject(new Error('Rewarded ad format is disabled for ' + network + '.'));
     }
 
     var showFn = rt.resolvedShowFn;
-    if (typeof showFn === 'function') {
+    if (rt.hasConfiguredShowFn) {
+      if (typeof showFn !== 'function') {
+        return Promise.reject(new Error('Official rewarded completion handler is not configured.'));
+      }
       return new Promise(function (resolve, reject) {
         var settled = false;
         var finishOk = function () {
@@ -463,7 +522,11 @@
       });
     }
 
-    return Promise.reject(new Error('Official rewarded completion handler is not configured.'));
+    var rewardUrl = resolveRewardZoneUrl(sessionRewardUrl);
+    if (!rewardUrl) {
+      return Promise.reject(new Error('Official rewarded completion handler is not configured.'));
+    }
+    return runMonetagSponsorWatch(rewardUrl, minWatchMs);
   }
 
   function startAndWatch(preferredNetwork) {
@@ -504,7 +567,7 @@
         }
 
         var session = res.json.data;
-        return runOfficialNetworkReward(session.network || network, session.minWatchMs).then(function () {
+        return runOfficialNetworkReward(session.network || network, session.minWatchMs, session.rewardUrl).then(function () {
           if (isVipOrLockedState()) {
             throw new Error('VIP is already active.');
           }

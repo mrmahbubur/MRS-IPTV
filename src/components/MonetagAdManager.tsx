@@ -109,7 +109,7 @@ export const MonetagAdManager: React.FC<MonetagAdManagerProps> = () => {
           '#mrs-sticky-mobile-ad',
           '#mrs-consent-banner',
           '#mrs-push-preprompt',
-          '#mrs-reward-sim-modal',
+          '#mrs-reward-verify-modal',
         ].join(', ');
 
         document.querySelectorAll(selectors).forEach((el) => el.remove());
