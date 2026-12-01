@@ -167,6 +167,22 @@ export async function fetchDynamicAdConfig(force: boolean = false): Promise<any>
           win.MRS_ADS_CONFIG.monetag.popunder.zoneId = m.popunder.zoneId;
           win.MRS_ADS_CONFIG.monetag.popunder.directZoneUrl = m.popunder.url;
         }
+        if (m.rewardedUrl) {
+          if (isSafeMonetagZoneUrl(m.rewardedUrl) && win.MRS_ADS_CONFIG.monetag.rewarded) {
+            win.MRS_ADS_CONFIG.monetag.rewarded.url = String(m.rewardedUrl).trim();
+            win.MRS_ADS_CONFIG.monetag.rewarded.directZoneUrl = String(m.rewardedUrl).trim();
+          } else if (!isSafeMonetagZoneUrl(m.rewardedUrl)) {
+            m.rewardedUrl = null;
+          }
+        }
+        if (m.rewardedZoneId) {
+          const cleanRewardZone = sanitizeMonetagZoneIdStrict(m.rewardedZoneId);
+          if (cleanRewardZone && win.MRS_ADS_CONFIG.monetag.rewarded) {
+            win.MRS_ADS_CONFIG.monetag.rewarded.zoneId = cleanRewardZone;
+          } else if (!cleanRewardZone) {
+            m.rewardedZoneId = null;
+          }
+        }
         if (m.caps) {
           win.MRS_ADS_CONFIG.caps = { ...(win.MRS_ADS_CONFIG.caps || {}), ...m.caps };
         }

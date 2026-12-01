@@ -1959,6 +1959,7 @@ test('25. Environment config NaN/ID validation and admin API strict boolean/obje
     MONETAG_VERIFICATION_ID: process.env.MONETAG_VERIFICATION_ID,
     MONETAG_INTERSTITIAL_ZONE_ID: process.env.MONETAG_INTERSTITIAL_ZONE_ID,
     MONETAG_REWARDED_SHOW_FN: process.env.MONETAG_REWARDED_SHOW_FN,
+    MONETAG_REWARDED_URL: process.env.MONETAG_REWARDED_URL,
   };
   try {
     process.env.REWARD_MIN_WATCH_MS = 'not-a-number';
@@ -1966,6 +1967,7 @@ test('25. Environment config NaN/ID validation and admin API strict boolean/obje
     process.env.MONETAG_VERIFICATION_ID = 'bad!id';
     process.env.MONETAG_INTERSTITIAL_ZONE_ID = 'bad zone!';
     process.env.MONETAG_REWARDED_SHOW_FN = 'eval("bad")';
+    process.env.MONETAG_REWARDED_URL = 'javascript:alert(1)';
 
     const isolatedMod = await import(`../server/mrs-iptv-backend/src/config.js?t=${Date.now()}`);
     assert.equal(isolatedMod.config.rewards.minWatchMs, 15000);
@@ -1973,6 +1975,11 @@ test('25. Environment config NaN/ID validation and admin API strict boolean/obje
     assert.equal(isolatedMod.config.rewards.monetagVerificationId, MONETAG_DEFAULT_VERIFICATION_ID);
     assert.equal(isolatedMod.config.rewards.monetagInterstitialZoneId, MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID);
     assert.equal(isolatedMod.config.rewards.monetagRewardedShowFn, '');
+    assert.equal(isolatedMod.config.rewards.monetagRewardedUrl, '');
+
+    process.env.MONETAG_REWARDED_URL = 'https://uplcm.com/4/9912130';
+    const validMod = await import(`../server/mrs-iptv-backend/src/config.js?t=${Date.now() + 1}`);
+    assert.equal(validMod.config.rewards.monetagRewardedUrl, 'https://uplcm.com/4/9912130');
   } finally {
     for (const [k, v] of Object.entries(prevEnv)) {
       if (v === undefined) delete process.env[k];

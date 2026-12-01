@@ -149,7 +149,10 @@ export function getAdRuntimeConfig(): AdFormatConfig {
   const monetagRewarded = Boolean(
     serverCfg.monetag?.rewardedEnabled ||
       (staticCfg.monetag?.rewarded?.enabled &&
-        (typeof staticCfg.monetag?.rewarded?.showFn === 'function' || staticCfg.monetag?.rewarded?.snippet))
+        (typeof staticCfg.monetag?.rewarded?.showFn === 'function' ||
+          staticCfg.monetag?.rewarded?.snippet ||
+          isSafeMonetagZoneUrl(staticCfg.monetag?.rewarded?.url) ||
+          isSafeMonetagZoneUrl(staticCfg.monetag?.rewarded?.directZoneUrl)))
   );
 
   const verificationId =
@@ -177,7 +180,10 @@ export function getAdRuntimeConfig(): AdFormatConfig {
   const rawShowFn = serverCfg.monetag?.rewardedShowFn;
   const safeShowFn = typeof rawShowFn === 'string' && isValidShowFnIdentifier(rawShowFn) ? rawShowFn.trim() : null;
   const rewardedZoneId = sanitizeMonetagZoneIdStrict(serverCfg.monetag?.rewardedZoneId);
-  const rawRewardedUrl = serverCfg.monetag?.rewardedUrl;
+  const rawRewardedUrl =
+    serverCfg.monetag?.rewardedUrl ??
+    staticCfg.monetag?.rewarded?.url ??
+    staticCfg.monetag?.rewarded?.directZoneUrl;
   const rewardedUrl = isSafeMonetagZoneUrl(rawRewardedUrl) ? String(rawRewardedUrl).trim() : null;
 
   const rawCaps = {
