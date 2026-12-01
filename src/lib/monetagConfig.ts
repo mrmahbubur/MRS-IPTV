@@ -34,9 +34,18 @@ export interface CanonicalMonetagZone {
   category: 'social' | 'adult' | 'sports' | 'vip' | 'cinema';
 }
 
-export function buildMonetagZoneUrl(zoneId: string): string {
-  const clean = String(zoneId || '').trim();
+const SAFE_ZONE_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
+const UNSAFE_URL_CHARS_RE = /[\s\\<>`'"\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/;
+
+export function buildMonetagZoneUrlOrNull(zoneId: unknown): string | null {
+  if (typeof zoneId !== 'string') return null;
+  const clean = zoneId.trim();
+  if (!SAFE_ZONE_ID_RE.test(clean)) return null;
   return `${MONETAG_DIRECT_BASE_URL}${clean}`;
+}
+
+export function buildMonetagZoneUrl(zoneId: string): string {
+  return buildMonetagZoneUrlOrNull(zoneId) || `${MONETAG_DIRECT_BASE_URL}${MONETAG_DEFAULT_POPUNDER_ZONE_ID}`;
 }
 
 const APPROVED_MONETAG_HOSTS = ['uplcm.com', 'monetag.com'];
@@ -45,13 +54,13 @@ export function isSafeMonetagZoneUrl(rawUrl: unknown): boolean {
   if (typeof rawUrl !== 'string') return false;
   const trimmed = rawUrl.trim();
   if (!trimmed || trimmed.length > 512) return false;
-  if (/[\s\\\u0000-\u001F\u007F]/.test(trimmed)) return false;
+  if (UNSAFE_URL_CHARS_RE.test(trimmed) || /%00/i.test(trimmed)) return false;
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:') return false;
     if (parsed.username || parsed.password || parsed.port) return false;
     const host = parsed.hostname.toLowerCase();
-    if (!host) return false;
+    if (!host || host.endsWith('.') || host.includes('..')) return false;
     return APPROVED_MONETAG_HOSTS.some((allowed) => host === allowed || host.endsWith(`.${allowed}`));
   } catch {
     return false;
@@ -480,6 +489,178 @@ export function sanitizeMonetagVerificationIdStrict(raw: unknown): string | null
   } catch {
     return null;
   }
+}
+
+export function findCanonicalMonetagZone(zoneId: unknown): CanonicalMonetagZone | null {
+  const clean = sanitizeMonetagZoneIdStrict(zoneId);
+  if (!clean) return null;
+  return MONETAG_CANONICAL_ZONES.find((z) => z.zoneId === clean) || null;
+}
+
+export function sanitizeDynamicMonetagZones(rawZones: unknown): DynamicMonetagZone[] {
+  if (!Array.isArray(rawZones)) return [];
+  const seen = new Set<string>();
+  const cleanList: DynamicMonetagZone[] = [];
+  for (const item of rawZones) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const cleanZoneId = sanitizeMonetagZoneIdStrict(rec.zoneId);
+    const cleanUrl = sanitizeMonetagRewardedUrlStrict(rec.url);
+    if (!cleanZoneId || !cleanUrl || seen.has(cleanZoneId)) continue;
+    seen.add(cleanZoneId);
+    const format = rec.format === 'interstitial' ? 'interstitial' : rec.format === 'banner' ? 'banner' : undefined;
+    cleanList.push({
+      id: typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : `uplcm-${cleanZoneId}`,
+      zoneId: cleanZoneId,
+      url: cleanUrl,
+      ...(format ? { format } : {}),
+      ...(typeof rec.label === 'string' && rec.label.trim() ? { label: rec.label.trim() } : {}),
+    });
+  }
+  return cleanList;
+}
+
+export interface ResolveMonetagZoneTargetOptions {
+  zoneId?: unknown;
+  explicitUrl?: unknown;
+  zones?: unknown;
+  fallbackZoneId?: unknown;
+}
+
+export function resolveMonetagZoneTargetUrl(options: ResolveMonetagZoneTargetOptions): string | null {
+  const safeExplicit = sanitizeMonetagRewardedUrlStrict(options.explicitUrl);
+  if (safeExplicit) return safeExplicit;
+
+  const cleanZones = sanitizeDynamicMonetagZones(options.zones);
+  const resolveById = (candidateId: unknown): string | null => {
+    const cleanId = sanitizeMonetagZoneIdStrict(candidateId);
+    if (!cleanId) return null;
+    const dynamicMatch = cleanZones.find((z) => z.zoneId === cleanId);
+    if (dynamicMatch) return dynamicMatch.url;
+    const canonical = findCanonicalMonetagZone(cleanId);
+    if (canonical) return canonical.url;
+    return buildMonetagZoneUrlOrNull(cleanId);
+  };
+
+  return resolveById(options.zoneId) || resolveById(options.fallbackZoneId);
+}
+
+export interface SynchronizedMonetagRewardedConfig {
+  rewardedEnabled: boolean;
+  rewardedShowFn: string | null;
+  rewardedZoneId: string | null;
+  rewardedUrl: string | null;
+  resolvedTargetUrl: string | null;
+  hasExplicitServerUrl: boolean;
+  hasExplicitServerZoneId: boolean;
+  hasServerTarget: boolean;
+}
+
+function isPlainRecord(val: unknown): val is Record<string, any> {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
+function hasOwn(obj: Record<string, any> | null | undefined, key: string): boolean {
+  return Boolean(obj) && Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+export function synchronizeMonetagRewardedConfig(
+  serverMonetagRaw: unknown,
+  staticMonetagRaw: unknown
+): SynchronizedMonetagRewardedConfig {
+  const serverMonetag = isPlainRecord(serverMonetagRaw) ? serverMonetagRaw : {};
+  const staticMonetag = isPlainRecord(staticMonetagRaw) ? staticMonetagRaw : {};
+  const serverNested = isPlainRecord(serverMonetag.rewarded) ? serverMonetag.rewarded : {};
+  const staticNested = isPlainRecord(staticMonetag.rewarded) ? staticMonetag.rewarded : {};
+
+  const hasFlatUrl = hasOwn(serverMonetag, 'rewardedUrl');
+  const hasNestedUrl = hasOwn(serverNested, 'url');
+  const hasExplicitServerUrl = hasFlatUrl || hasNestedUrl;
+
+  const hasFlatZoneId = hasOwn(serverMonetag, 'rewardedZoneId');
+  const hasNestedZoneId = hasOwn(serverNested, 'zoneId');
+  const hasExplicitServerZoneId = hasFlatZoneId || hasNestedZoneId;
+
+  const hasFlatShowFn = hasOwn(serverMonetag, 'rewardedShowFn');
+  const hasNestedShowFn = hasOwn(serverNested, 'showFn');
+  const hasExplicitServerShowFn = hasFlatShowFn || hasNestedShowFn;
+
+  const serverShowFnRaw = hasFlatShowFn ? serverMonetag.rewardedShowFn : serverNested.showFn;
+  const serverShowFn =
+    typeof serverShowFnRaw === 'string' && isValidShowFnIdentifier(serverShowFnRaw)
+      ? serverShowFnRaw.trim()
+      : null;
+  const staticShowFnStr =
+    typeof staticNested.showFn === 'string' && isValidShowFnIdentifier(staticNested.showFn)
+      ? staticNested.showFn.trim()
+      : null;
+  const hasStaticShowFn = typeof staticNested.showFn === 'function' || Boolean(staticShowFnStr);
+  const rewardedShowFn = hasExplicitServerShowFn ? serverShowFn : staticShowFnStr;
+
+  const serverZoneId = hasFlatZoneId
+    ? sanitizeMonetagZoneIdStrict(serverMonetag.rewardedZoneId)
+    : hasNestedZoneId
+      ? sanitizeMonetagZoneIdStrict(serverNested.zoneId)
+      : null;
+  const staticZoneId = sanitizeMonetagZoneIdStrict(staticNested.zoneId);
+  const rewardedZoneId = hasExplicitServerZoneId ? serverZoneId : staticZoneId;
+
+  const serverUrl = hasFlatUrl
+    ? sanitizeMonetagRewardedUrlStrict(serverMonetag.rewardedUrl)
+    : hasNestedUrl
+      ? sanitizeMonetagRewardedUrlStrict(serverNested.url)
+      : null;
+  const staticUrl =
+    sanitizeMonetagRewardedUrlStrict(staticNested.url) ||
+    sanitizeMonetagRewardedUrlStrict(staticNested.directZoneUrl);
+  const serverChangedZoneOnly =
+    !hasExplicitServerUrl &&
+    hasExplicitServerZoneId &&
+    Boolean(serverZoneId) &&
+    serverZoneId !== staticZoneId;
+  const rewardedUrl = hasExplicitServerUrl
+    ? serverUrl
+    : serverChangedZoneOnly
+      ? null
+      : staticUrl;
+
+  const hasEffectiveShowFn = hasExplicitServerShowFn
+    ? Boolean(rewardedShowFn)
+    : typeof staticNested.showFn === 'function' || Boolean(staticShowFnStr);
+  const hasServerTarget = Boolean(serverUrl || serverZoneId);
+  const staticHasValidConfig = Boolean(
+    staticNested.enabled &&
+      (hasEffectiveShowFn ||
+        Boolean(staticNested.snippet) ||
+        Boolean(rewardedZoneId) ||
+        Boolean(rewardedUrl))
+  );
+  const rewardedEnabled = Boolean(
+    serverMonetag.rewardedEnabled ||
+      serverNested.enabled ||
+      staticHasValidConfig
+  );
+
+  const zones = Array.isArray(serverMonetag.zones) && serverMonetag.zones.length > 0
+    ? serverMonetag.zones
+    : staticMonetag.directZones;
+
+  const resolvedTargetUrl = resolveMonetagZoneTargetUrl({
+    zoneId: rewardedZoneId,
+    explicitUrl: rewardedUrl,
+    zones,
+  });
+
+  return {
+    rewardedEnabled,
+    rewardedShowFn,
+    rewardedZoneId,
+    rewardedUrl,
+    resolvedTargetUrl,
+    hasExplicitServerUrl,
+    hasExplicitServerZoneId,
+    hasServerTarget,
+  };
 }
 
 export const SHOW_FN_SEGMENT_REGEX = /^[A-Za-z_$][A-Za-z0-9_$]{0,31}$/;

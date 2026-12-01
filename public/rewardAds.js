@@ -285,17 +285,24 @@
     return false;
   }
 
+  function hasOwn(obj, key) {
+    return Boolean(obj) && Object.prototype.hasOwnProperty.call(obj, key);
+  }
+
   function isSafeMonetagRewardUrl(rawUrl) {
     if (typeof rawUrl !== 'string') return false;
     var trimmed = rawUrl.trim();
     if (!trimmed || trimmed.length > 512) return false;
-    if (/[\s\\\u0000-\u001F\u007F]/.test(trimmed)) return false;
+    if (/[\s\\<>`'"\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/.test(trimmed) || /%00/i.test(trimmed)) {
+      return false;
+    }
     if (!/^https:\/\//i.test(trimmed)) return false;
     if (typeof win.URL === 'function') {
       try {
         var u = new win.URL(trimmed);
         if (u.protocol !== 'https:' || u.username || u.password || u.port) return false;
         var host = String(u.hostname || '').toLowerCase();
+        if (!host || host.slice(-1) === '.' || host.indexOf('..') !== -1) return false;
         return (
           host === 'uplcm.com' ||
           host.slice(-10) === '.uplcm.com' ||
@@ -309,8 +316,34 @@
     return /^https:\/\/([a-z0-9-]+\.)?(uplcm\.com|monetag\.com)(\/|$)/i.test(trimmed);
   }
 
-  function isValidZoneIdStr(rawZoneId) {
-    return typeof rawZoneId === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(rawZoneId.trim());
+  function normalizeSafeMonetagRewardUrl(rawUrl) {
+    if (!isSafeMonetagRewardUrl(rawUrl)) return null;
+    var safeTrimmed = String(rawUrl).trim();
+    if (typeof win.URL === 'function') {
+      try {
+        return new win.URL(safeTrimmed).href;
+      } catch (e) {}
+    }
+    return safeTrimmed;
+  }
+
+  function sanitizeZoneIdStr(rawZoneId) {
+    if (typeof rawZoneId !== 'string') return null;
+    var trimmed = rawZoneId.trim();
+    return /^[A-Za-z0-9_-]{1,32}$/.test(trimmed) ? trimmed : null;
+  }
+
+  function findZoneUrlById(zoneId, zones) {
+    var cleanId = sanitizeZoneIdStr(zoneId);
+    if (!cleanId || !Array.isArray(zones)) return null;
+    for (var i = 0; i < zones.length; i++) {
+      var z = zones[i];
+      if (z && sanitizeZoneIdStr(z.zoneId) === cleanId) {
+        var normalized = normalizeSafeMonetagRewardUrl(z.url);
+        if (normalized) return normalized;
+      }
+    }
+    return null;
   }
 
   function resolveRewardZoneUrl(sessionRewardUrl) {
@@ -318,34 +351,46 @@
     var staticCfg = win.MRS_ADS_CONFIG || {};
     var monetagStatic = staticCfg.monetag || {};
     var monetagServer = serverCfg.monetag || {};
-    var serverZoneUrl = isValidZoneIdStr(monetagServer.rewardedZoneId)
-      ? 'https://uplcm.com/4/' + String(monetagServer.rewardedZoneId).trim()
+    var staticRewarded = monetagStatic.rewarded || {};
+
+    var hasServerUrl = hasOwn(monetagServer, 'rewardedUrl');
+    var hasServerZoneId = hasOwn(monetagServer, 'rewardedZoneId');
+
+    var staticZoneId = sanitizeZoneIdStr(staticRewarded.zoneId);
+    var effectiveZoneId = hasServerZoneId
+      ? sanitizeZoneIdStr(monetagServer.rewardedZoneId)
+      : staticZoneId;
+
+    var serverChangedZoneOnly =
+      !hasServerUrl &&
+      hasServerZoneId &&
+      Boolean(effectiveZoneId) &&
+      effectiveZoneId !== staticZoneId;
+
+    var effectiveUrl = hasServerUrl
+      ? normalizeSafeMonetagRewardUrl(monetagServer.rewardedUrl)
+      : serverChangedZoneOnly
+        ? null
+        : (normalizeSafeMonetagRewardUrl(staticRewarded.url) || normalizeSafeMonetagRewardUrl(staticRewarded.directZoneUrl));
+
+    var resolvedZoneById = effectiveZoneId
+      ? (findZoneUrlById(effectiveZoneId, monetagServer.zones) ||
+        findZoneUrlById(effectiveZoneId, monetagStatic.directZones) ||
+        ('https://uplcm.com/4/' + effectiveZoneId))
       : null;
-    var staticZoneUrl = monetagStatic.rewarded && isValidZoneIdStr(monetagStatic.rewarded.zoneId)
-      ? 'https://uplcm.com/4/' + String(monetagStatic.rewarded.zoneId).trim()
-      : null;
+
     var candidates = [
       sessionRewardUrl,
-      monetagServer.rewardedUrl,
-      monetagStatic.rewarded && monetagStatic.rewarded.url,
-      monetagStatic.rewarded && monetagStatic.rewarded.directZoneUrl,
-      serverZoneUrl,
-      staticZoneUrl,
+      effectiveUrl,
+      resolvedZoneById,
       monetagStatic.interstitial && monetagStatic.interstitial.url,
       monetagStatic.directZones && monetagStatic.directZones[0] && monetagStatic.directZones[0].url,
       monetagServer.zones && monetagServer.zones[0] && monetagServer.zones[0].url,
       'https://uplcm.com/4/11226634'
     ];
     for (var i = 0; i < candidates.length; i++) {
-      if (isSafeMonetagRewardUrl(candidates[i])) {
-        var safeTrimmed = candidates[i].trim();
-        if (typeof win.URL === 'function') {
-          try {
-            return new win.URL(safeTrimmed).href;
-          } catch (e) {}
-        }
-        return safeTrimmed;
-      }
+      var normalized = normalizeSafeMonetagRewardUrl(candidates[i]);
+      if (normalized) return normalized;
     }
     return null;
   }
@@ -355,39 +400,50 @@
     var serverCfg = win.__MRS_ADS_SERVER_CONFIG || {};
     var staticCfg = win.MRS_ADS_CONFIG || {};
 
+    var monetagServer = serverCfg.monetag || {};
     var monetagCfg = staticCfg.monetag && staticCfg.monetag.rewarded ? staticCfg.monetag.rewarded : {};
-    var configuredShowFnName =
-      typeof monetagCfg.showFn === 'string' && monetagCfg.showFn.trim()
-        ? monetagCfg.showFn.trim()
-        : serverCfg.monetag && typeof serverCfg.monetag.rewardedShowFn === 'string' && serverCfg.monetag.rewardedShowFn.trim()
-          ? serverCfg.monetag.rewardedShowFn.trim()
-          : '';
-    var hasConfiguredShowFn = typeof monetagCfg.showFn === 'function' || Boolean(configuredShowFnName);
-    var resolvedServerFn = !vipActive && serverCfg.monetag && serverCfg.monetag.rewardedShowFn
-      ? resolveGlobalShowFn(serverCfg.monetag.rewardedShowFn)
-      : null;
+    var hasServerShowFn = hasOwn(monetagServer, 'rewardedShowFn');
+    var hasServerUrl = hasOwn(monetagServer, 'rewardedUrl');
+    var hasServerZoneId = hasOwn(monetagServer, 'rewardedZoneId');
+
+    var serverShowFnStr = typeof monetagServer.rewardedShowFn === 'string' && monetagServer.rewardedShowFn.trim()
+      ? monetagServer.rewardedShowFn.trim()
+      : '';
+    var staticShowFnStr = typeof monetagCfg.showFn === 'string' && monetagCfg.showFn.trim()
+      ? monetagCfg.showFn.trim()
+      : '';
+    var hasConfiguredShowFn = hasServerShowFn
+      ? Boolean(serverShowFnStr)
+      : (typeof monetagCfg.showFn === 'function' || Boolean(staticShowFnStr));
+
     var resolvedShowFn = vipActive
       ? null
-      : typeof monetagCfg.showFn === 'function'
-        ? monetagCfg.showFn
-        : typeof monetagCfg.showFn === 'string'
-          ? resolveGlobalShowFn(monetagCfg.showFn)
-          : resolvedServerFn;
+      : hasServerShowFn
+        ? (serverShowFnStr ? resolveGlobalShowFn(serverShowFnStr) : null)
+        : (typeof monetagCfg.showFn === 'function'
+          ? monetagCfg.showFn
+          : typeof monetagCfg.showFn === 'string'
+            ? resolveGlobalShowFn(monetagCfg.showFn)
+            : null);
 
-    var hasSafeServerRewardUrl = Boolean(serverCfg.monetag && isSafeMonetagRewardUrl(serverCfg.monetag.rewardedUrl));
-    var hasValidServerRewardZone = Boolean(serverCfg.monetag && isValidZoneIdStr(serverCfg.monetag.rewardedZoneId));
-    var hasSafeStaticRewardUrl = Boolean(
-      isSafeMonetagRewardUrl(monetagCfg.url) ||
-      isSafeMonetagRewardUrl(monetagCfg.directZoneUrl)
+    var safeServerRewardUrl = normalizeSafeMonetagRewardUrl(monetagServer.rewardedUrl);
+    var safeServerRewardZone = sanitizeZoneIdStr(monetagServer.rewardedZoneId);
+    var safeStaticRewardUrl = normalizeSafeMonetagRewardUrl(monetagCfg.url) || normalizeSafeMonetagRewardUrl(monetagCfg.directZoneUrl);
+    var safeStaticRewardZone = sanitizeZoneIdStr(monetagCfg.zoneId);
+
+    var effectiveRewardUrl = hasServerUrl ? safeServerRewardUrl : safeStaticRewardUrl;
+    var effectiveRewardZone = hasServerZoneId ? safeServerRewardZone : safeStaticRewardZone;
+    var hasDirectZonesFallback = Boolean(
+      (staticCfg.monetag && Array.isArray(staticCfg.monetag.directZones) && staticCfg.monetag.directZones.length > 0) ||
+      (Array.isArray(monetagServer.zones) && monetagServer.zones.length > 0)
     );
-    var hasValidStaticRewardZone = isValidZoneIdStr(monetagCfg.zoneId);
 
     var monetagAvailable = !vipActive && Boolean(
-      (serverCfg.monetag && serverCfg.monetag.rewardedEnabled) ||
-      hasSafeServerRewardUrl ||
-      hasValidServerRewardZone ||
+      monetagServer.rewardedEnabled ||
+      safeServerRewardUrl ||
+      safeServerRewardZone ||
       (serverCfg.rewards && serverCfg.rewards.anyRewardedAvailable) ||
-      (monetagCfg.enabled && (resolvedShowFn || monetagCfg.snippet || hasSafeStaticRewardUrl || hasValidStaticRewardZone || (staticCfg.monetag && staticCfg.monetag.directZones && staticCfg.monetag.directZones.length > 0)))
+      (monetagCfg.enabled && (resolvedShowFn || monetagCfg.snippet || effectiveRewardUrl || effectiveRewardZone || hasDirectZonesFallback))
     );
 
     return {

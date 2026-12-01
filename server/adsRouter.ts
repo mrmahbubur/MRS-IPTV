@@ -31,6 +31,7 @@ import {
   MonetagConfigValidationError,
   isValidShowFnIdentifier,
   validateRewardedSnippetStrict,
+  resolveMonetagZoneTargetUrl,
 } from '../src/lib/monetagConfig.js';
 
 export interface MonetagZoneEntry {
@@ -172,6 +173,50 @@ function trySanitizeSnippetEnv(raw: unknown): string | null {
 
 function sanitizeZoneId(raw: unknown): string | null {
   return sanitizeMonetagZoneIdStrict(raw);
+}
+
+function resolveRewardedZoneAndUrl(settings: AdSettings): {
+  safeShowFn: string | null;
+  rewardedZoneId: string | null;
+  resolvedZoneId: string;
+  rewardedUrl: string | null;
+  monetagRewardedEnabled: boolean;
+  rewardAvailableForUsers: boolean;
+} {
+  const safeShowFn = trySanitizeShowFnEnv(settings.monetag.rewarded.showFn);
+  const rewardedZoneId = sanitizeZoneId(settings.monetag.rewarded.zoneId);
+  const safeRewardedUrl = sanitizeMonetagRewardedUrlStrict(settings.monetag.rewarded.url);
+  const interstitialZoneId =
+    sanitizeZoneId(settings.monetag.interstitialZoneId) || MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID;
+
+  const monetagRewardedEnabled = Boolean(
+    settings.monetag.rewarded.enabled &&
+      (settings.testMode ||
+        settings.monetag.rewarded.snippet ||
+        safeShowFn ||
+        rewardedZoneId ||
+        safeRewardedUrl ||
+        MONETAG_CANONICAL_ZONES.length > 0)
+  );
+  const rewardAvailableForUsers = Boolean(settings.testMode || monetagRewardedEnabled);
+  const resolvedZoneId = rewardedZoneId || MONETAG_CANONICAL_ZONES[0]?.zoneId || interstitialZoneId;
+  const rewardedUrl = rewardAvailableForUsers
+    ? resolveMonetagZoneTargetUrl({
+        zoneId: rewardedZoneId,
+        explicitUrl: safeRewardedUrl,
+        zones: MONETAG_CANONICAL_ZONES,
+        fallbackZoneId: resolvedZoneId,
+      })
+    : null;
+
+  return {
+    safeShowFn,
+    rewardedZoneId,
+    resolvedZoneId,
+    rewardedUrl,
+    monetagRewardedEnabled,
+    rewardAvailableForUsers,
+  };
 }
 
 function validateVerificationIdInput(
@@ -792,19 +837,19 @@ export function saveAdSettings(partial: {
       rewarded: {
         enabled: validateBooleanField(inRewarded?.enabled, current.monetag.rewarded.enabled, 'monetag.rewarded.enabled'),
         snippet:
-          inRewarded && 'snippet' in inRewarded
+          inRewarded && Object.prototype.hasOwnProperty.call(inRewarded, 'snippet') && inRewarded.snippet !== undefined
             ? sanitizeRewardedSnippet(inRewarded.snippet)
             : current.monetag.rewarded.snippet,
         showFn:
-          inRewarded && 'showFn' in inRewarded
+          inRewarded && Object.prototype.hasOwnProperty.call(inRewarded, 'showFn') && inRewarded.showFn !== undefined
             ? sanitizeShowFn(inRewarded.showFn)
             : current.monetag.rewarded.showFn,
         zoneId:
-          inRewarded && 'zoneId' in inRewarded
+          inRewarded && Object.prototype.hasOwnProperty.call(inRewarded, 'zoneId') && inRewarded.zoneId !== undefined
             ? validateZoneIdInput(inRewarded.zoneId, null, true, 'monetag.rewarded.zoneId')
             : current.monetag.rewarded.zoneId,
         url:
-          inRewarded && 'url' in inRewarded
+          inRewarded && Object.prototype.hasOwnProperty.call(inRewarded, 'url') && inRewarded.url !== undefined
             ? validateRewardedUrlInput(inRewarded.url, null, true, 'monetag.rewarded.url')
             : current.monetag.rewarded.url,
       },
@@ -1015,26 +1060,27 @@ export function createAdsRouter() {
       unlocksVipChannels: true,
       countsTowardDailyPass: true,
     };
-    const safeShowFn = trySanitizeShowFnEnv(settings.monetag.rewarded.showFn);
-    const safeRewardedUrl = sanitizeMonetagRewardedUrlStrict(settings.monetag.rewarded.url);
-    const monetagRewardedEnabled = Boolean(
-      settings.monetag.rewarded.enabled &&
-      (settings.testMode ||
-        settings.monetag.rewarded.snippet ||
-        safeShowFn ||
-        settings.monetag.rewarded.zoneId ||
-        safeRewardedUrl ||
-        MONETAG_CANONICAL_ZONES.length > 0)
-    );
-    const rewardAvailableForUsers = Boolean(settings.testMode || monetagRewardedEnabled);
+    const {
+      safeShowFn,
+      rewardedZoneId,
+      rewardedUrl,
+      monetagRewardedEnabled,
+      rewardAvailableForUsers,
+    } = resolveRewardedZoneAndUrl(settings);
     const verificationId =
       sanitizeMonetagVerificationIdStrict(settings.monetag.verificationId) || MONETAG_DEFAULT_VERIFICATION_ID;
     const vignetteZoneId = sanitizeZoneId(settings.monetag.vignetteZoneId) || MONETAG_DEFAULT_VIGNETTE_ZONE_ID;
     const interstitialZoneId = sanitizeZoneId(settings.monetag.interstitialZoneId) || MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID;
     const popunderZoneId = sanitizeZoneId(settings.monetag.popunderZoneId) || MONETAG_DEFAULT_POPUNDER_ZONE_ID;
-    const rewardedZoneId = sanitizeZoneId(settings.monetag.rewarded.zoneId);
-    const resolvedRewardZone = rewardedZoneId || MONETAG_CANONICAL_ZONES[0]?.zoneId || interstitialZoneId;
-    const rewardedUrl = rewardAvailableForUsers ? (safeRewardedUrl || buildMonetagZoneUrl(resolvedRewardZone)) : null;
+    const vignetteUrl =
+      resolveMonetagZoneTargetUrl({ zoneId: vignetteZoneId, zones: MONETAG_CANONICAL_ZONES }) ||
+      buildMonetagZoneUrl(vignetteZoneId);
+    const interstitialUrl =
+      resolveMonetagZoneTargetUrl({ zoneId: interstitialZoneId, zones: MONETAG_CANONICAL_ZONES }) ||
+      buildMonetagZoneUrl(interstitialZoneId);
+    const popunderUrl =
+      resolveMonetagZoneTargetUrl({ zoneId: popunderZoneId, zones: MONETAG_CANONICAL_ZONES }) ||
+      buildMonetagZoneUrl(popunderZoneId);
 
     res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=45');
     return res.json({
@@ -1050,15 +1096,15 @@ export function createAdsRouter() {
           popunderZoneId,
           vignette: {
             zoneId: vignetteZoneId,
-            url: buildMonetagZoneUrl(vignetteZoneId),
+            url: vignetteUrl,
           },
           interstitial: {
             zoneId: interstitialZoneId,
-            url: buildMonetagZoneUrl(interstitialZoneId),
+            url: interstitialUrl,
           },
           popunder: {
             zoneId: popunderZoneId,
-            url: buildMonetagZoneUrl(popunderZoneId),
+            url: popunderUrl,
           },
           zones: MONETAG_CANONICAL_ZONES.map((z) => ({
             id: z.id,
@@ -1935,18 +1981,7 @@ export function createAdsRouter() {
       countsTowardDailyPass: true,
     };
 
-    const safeRewardedUrl = sanitizeMonetagRewardedUrlStrict(settings.monetag.rewarded.url);
-    const safeRewardedZoneId = sanitizeZoneId(settings.monetag.rewarded.zoneId);
-    const safeShowFn = trySanitizeShowFnEnv(settings.monetag.rewarded.showFn);
-    const monetagRewardEnabled = Boolean(
-      settings.monetag.rewarded.enabled &&
-      (settings.monetag.rewarded.snippet ||
-        safeShowFn ||
-        safeRewardedZoneId ||
-        safeRewardedUrl ||
-        MONETAG_CANONICAL_ZONES.length > 0)
-    );
-    const rewardEnabled = Boolean(settings.testMode || monetagRewardEnabled);
+    const { rewardAvailableForUsers: rewardEnabled } = resolveRewardedZoneAndUrl(settings);
 
     if (!deviceId) {
       return res.status(400).json({
@@ -2095,16 +2130,10 @@ export function createAdsRouter() {
       unlocksVipChannels: true,
     };
 
+    const rewardResolution = resolveRewardedZoneAndUrl(settings);
+
     if (!settings.testMode && requestedNetwork === 'monetag') {
-      const hasConfig = Boolean(
-        settings.monetag.rewarded.enabled &&
-        (settings.monetag.rewarded.snippet ||
-          trySanitizeShowFnEnv(settings.monetag.rewarded.showFn) ||
-          sanitizeZoneId(settings.monetag.rewarded.zoneId) ||
-          sanitizeMonetagRewardedUrlStrict(settings.monetag.rewarded.url) ||
-          MONETAG_CANONICAL_ZONES.length > 0)
-      );
-      if (!hasConfig) {
+      if (!rewardResolution.monetagRewardedEnabled) {
         return res.status(403).json({
           ok: false,
           data: null,
@@ -2236,14 +2265,14 @@ export function createAdsRouter() {
 
     const nonce = crypto.randomBytes(24).toString('hex');
     const minWatchMs = Math.max(1000, Number(rewardsCfg.minWatchMs ?? 15000));
-    const rewardZoneId =
-      sanitizeZoneId(settings.monetag.rewarded.zoneId) ||
-      MONETAG_CANONICAL_ZONES[0]?.zoneId ||
-      sanitizeZoneId(settings.monetag.interstitialZoneId) ||
-      MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID;
     const rewardUrl =
-      sanitizeMonetagRewardedUrlStrict(settings.monetag.rewarded.url) ||
-      buildMonetagZoneUrl(rewardZoneId);
+      rewardResolution.rewardedUrl ||
+      resolveMonetagZoneTargetUrl({
+        zoneId: rewardResolution.resolvedZoneId,
+        zones: MONETAG_CANONICAL_ZONES,
+        fallbackZoneId: MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID,
+      }) ||
+      buildMonetagZoneUrl(MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID);
 
     run(
       `INSERT INTO reward_sessions(nonce, device_hash, ip_hash, network, created_at, status)

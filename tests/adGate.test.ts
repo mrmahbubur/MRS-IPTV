@@ -3772,6 +3772,328 @@ test('39. Server-configured rewardedUrl and rewardedZoneId enforce strict URL/ID
   }
 });
 
+test('40. Strict URL sanitization, null-aware server/static config sync, and Monetag zone resolution deduplication', async () => {
+  const {
+    sanitizeDynamicMonetagZones,
+    resolveMonetagZoneTargetUrl,
+    synchronizeMonetagRewardedConfig,
+    sanitizeMonetagRewardedUrlStrict,
+  } = await import('../src/lib/monetagConfig.js');
+  const { getAdRuntimeConfig } = await import('../src/lib/useAdGate.js');
+  const { fetchDynamicAdConfig, getDynamicAdZones, getInterstitialAdZone } = await import('../src/lib/adSystem.js');
+
+  const origWindow = (globalThis as any).window;
+  const origDocument = (globalThis as any).document;
+  const origFetch = (globalThis as any).fetch;
+
+  try {
+    // 1. Stricter URL sanitization rejects obfuscation, control/bidi/zero-width chars, quotes, null bytes, and malformed dots
+    const trickyBadUrls = [
+      'https://uplcm.com/4/9912130%00',
+      'https://uplcm.com/4/9912130\u200B',
+      'https://uplcm.com/4/9912130\u202E',
+      'https://uplcm.com/4/9912130\u0085',
+      'https://uplcm.com/4/9912130<script>',
+      'https://uplcm.com/4/9912130"onclick=1',
+      'https://uplcm.com./4/9912130',
+      'https://sub..uplcm.com/4/9912130',
+    ];
+    for (const badUrl of trickyBadUrls) {
+      assert.equal(isSafeMonetagZoneUrl(badUrl), false, `isSafeMonetagZoneUrl should reject ${JSON.stringify(badUrl)}`);
+      assert.equal(sanitizeMonetagRewardedUrlStrict(badUrl), null);
+
+      const sb: any = {
+        console, Date, Math, JSON, Promise, Error, parseInt, URL,
+        setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 2, clearInterval: () => {},
+        CustomEvent: class CustomEvent { type: string; detail: any; constructor(t: string, o?: any) { this.type = t; this.detail = o?.detail; } },
+        addEventListener: () => {}, dispatchEvent: () => true,
+        MRS_AD_STATE: 'free',
+        MRS_ADS_CONFIG: { apiBaseUrl: '', testMode: false, monetag: { rewarded: { enabled: false, snippet: null, showFn: null, zoneId: null, url: null } } },
+        __MRS_ADS_SERVER_CONFIG: { testMode: false, monetag: { rewardedEnabled: false, rewardedUrl: badUrl, rewardedZoneId: null }, rewards: {} },
+        MRS_ADS: { state: () => 'free', enterVipMode: () => {}, refresh: async () => 'free' },
+        localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+        document: { readyState: 'complete', body: { appendChild: () => {} }, createElement: () => ({ style: {}, setAttribute: () => {}, innerHTML: '' }), getElementById: () => null, addEventListener: () => {} },
+        fetch: async () => ({ ok: false, status: 404, json: async () => ({}) }),
+      };
+      sb.window = sb;
+      vm.runInNewContext(rewardAdsSource, sb, { filename: 'rewardAds.js' });
+      assert.equal(sb.MRS_REWARD_ADS.isAvailable().available, false, `rewardAds.js should reject ${JSON.stringify(badUrl)}`);
+    }
+
+    // 2. sanitizeDynamicMonetagZones normalizes, filters invalid entries, and deduplicates by zoneId
+    const cleanedZones = sanitizeDynamicMonetagZones([
+      { zoneId: ' 9912130 ', url: 'https://uplcm.com/4/9912130', label: 'Primary 9912130' },
+      { zoneId: '9912130', url: 'https://uplcm.com/4/duplicate-ignored', label: 'Dup' },
+      { zoneId: 'bad zone!', url: 'https://uplcm.com/4/11226634' },
+      { zoneId: '11683565', url: 'https://evil.example/4/11683565' },
+      { zoneId: '11242067', url: 'https://monetag.com/custom/11242067', format: 'interstitial' },
+    ]);
+    assert.equal(cleanedZones.length, 2);
+    assert.equal(cleanedZones[0].zoneId, '9912130');
+    assert.equal(cleanedZones[0].url, 'https://uplcm.com/4/9912130');
+    assert.equal(cleanedZones[1].zoneId, '11242067');
+    assert.equal(cleanedZones[1].url, 'https://monetag.com/custom/11242067');
+    assert.equal(cleanedZones[1].format, 'interstitial');
+
+    // 3. resolveMonetagZoneTargetUrl resolves dynamic zone -> canonical zone -> fallback cleanly
+    assert.equal(
+      resolveMonetagZoneTargetUrl({
+        zoneId: '11242067',
+        zones: cleanedZones,
+      }),
+      'https://monetag.com/custom/11242067'
+    );
+    assert.equal(
+      resolveMonetagZoneTargetUrl({
+        zoneId: 'invalid zone',
+        fallbackZoneId: '11683565',
+      }),
+      'https://uplcm.com/4/11683565'
+    );
+
+    // 4. Null-aware synchronization prevents stale static values leaking through explicit server nulls
+    const clearedSync = synchronizeMonetagRewardedConfig(
+      { rewardedEnabled: false, rewardedUrl: null, rewardedZoneId: null, rewardedShowFn: null },
+      {
+        rewarded: {
+          enabled: true,
+          url: 'https://uplcm.com/4/9912130',
+          directZoneUrl: 'https://uplcm.com/4/9912130',
+          zoneId: '9912130',
+          showFn: 'show_9912130',
+        },
+      }
+    );
+    assert.equal(clearedSync.rewardedUrl, null);
+    assert.equal(clearedSync.rewardedZoneId, null);
+    assert.equal(clearedSync.rewardedShowFn, null);
+    assert.equal(clearedSync.rewardedEnabled, false);
+    assert.equal(clearedSync.resolvedTargetUrl, null);
+
+    // 5. Server overriding zoneId only (without explicit rewardedUrl) must not reuse stale static URL from another zone
+    const zoneOnlyOverrideSync = synchronizeMonetagRewardedConfig(
+      { rewardedEnabled: true, rewardedZoneId: '11683565' },
+      {
+        rewarded: {
+          enabled: true,
+          url: 'https://uplcm.com/4/9912130',
+          zoneId: '9912130',
+        },
+      }
+    );
+    assert.equal(zoneOnlyOverrideSync.rewardedZoneId, '11683565');
+    assert.equal(zoneOnlyOverrideSync.rewardedUrl, null);
+    assert.equal(zoneOnlyOverrideSync.resolvedTargetUrl, 'https://uplcm.com/4/11683565');
+
+    // Same across rewardAds.js and useAdGate.ts
+    const openedOverrideUrls: string[] = [];
+    const createdEls: Record<string, any> = {};
+    let intervalCb: any = null;
+    const makeEl = (tag: string, id = '') => {
+      const el: any = { tagName: tag.toUpperCase(), id, style: {}, textContent: '', _innerHTML: '', parentNode: { removeChild: () => {} }, setAttribute: () => {}, onclick: null };
+      Object.defineProperty(el, 'innerHTML', {
+        get: () => el._innerHTML,
+        set: (val: string) => {
+          el._innerHTML = val;
+          if (val.includes('mrs-reward-open-link')) {
+            const linkEl: any = { attrs: {}, onclick: null, setAttribute: (k: string, v: string) => { linkEl.attrs[k] = v; } };
+            createdEls['mrs-reward-open-link'] = linkEl;
+          }
+        },
+      });
+      if (id) createdEls[id] = el;
+      return el;
+    };
+    const overrideSb: any = {
+      console, Date, Math, JSON, Promise, Error, parseInt, URL,
+      setTimeout: () => 1, clearTimeout: () => {},
+      setInterval: (fn: any) => { intervalCb = fn; return 2; }, clearInterval: () => {},
+      open: (u: string) => { openedOverrideUrls.push(String(u)); return { closed: false }; },
+      CustomEvent: class CustomEvent { type: string; detail: any; constructor(t: string, o?: any) { this.type = t; this.detail = o?.detail; } },
+      addEventListener: () => {}, dispatchEvent: () => true,
+      MRS_AD_STATE: 'free',
+      MRS_ADS_CONFIG: {
+        apiBaseUrl: '',
+        testMode: false,
+        monetag: {
+          rewarded: { enabled: true, snippet: null, showFn: null, zoneId: '9912130', url: 'https://uplcm.com/4/9912130' },
+          directZones: [{ zoneId: '11683565', url: 'https://monetag.com/custom-zone/11683565' }],
+        },
+      },
+      __MRS_ADS_SERVER_CONFIG: {
+        testMode: false,
+        monetag: { rewardedEnabled: true, rewardedZoneId: '11683565' },
+        rewards: { cooldownMinutes: 180 },
+      },
+      MRS_ADS: { state: () => overrideSb.MRS_AD_STATE, enterVipMode: () => { overrideSb.MRS_AD_STATE = 'vip'; }, refresh: async () => 'vip' },
+      localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      document: {
+        readyState: 'complete',
+        body: { appendChild: (el: any) => { if (el.id) createdEls[el.id] = el; } },
+        createElement: (tag: string) => makeEl(tag),
+        getElementById: (id: string) => createdEls[id] || null,
+        addEventListener: () => {},
+      },
+      fetch: async (u: string) => {
+        if (u.includes('/api/rewards/start')) {
+          return { ok: true, status: 200, json: async () => ({ ok: true, data: { nonce: 'd'.repeat(48), network: 'monetag', minWatchMs: 1000 } }) };
+        }
+        if (u.includes('/api/rewards/claim')) {
+          return { ok: true, status: 200, json: async () => ({ ok: true, data: { token: 'signed-override-reward', plan: 'reward1h', expiresAt: new Date(Date.now() + 3600_000).toISOString() } }) };
+        }
+        return { ok: false, status: 404, json: async () => ({ ok: false }) };
+      },
+    };
+    overrideSb.window = overrideSb;
+    vm.runInNewContext(rewardAdsSource, overrideSb, { filename: 'rewardAds.js' });
+    const startP = overrideSb.MRS_REWARD_ADS.startAndWatch('monetag');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(openedOverrideUrls[0], 'https://monetag.com/custom-zone/11683565');
+    intervalCb();
+    await startP;
+
+    // 6. Verify interstitial zone resolution avoids stale static URL mismatch and deduplicates dynamic zones
+    (globalThis as any).document = { querySelector: () => null };
+    (globalThis as any).window = {
+      dispatchEvent: () => true,
+      __MRS_ADS_SERVER_CONFIG: {
+        testMode: false,
+        monetag: {
+          interstitialZoneId: '11683565',
+          rewardedEnabled: false,
+          rewardedUrl: null,
+          rewardedZoneId: null,
+          zones: [
+            { zoneId: '11683565', url: 'https://uplcm.com/4/11683565', label: 'Sports Line' },
+            { zoneId: '11683565', url: 'https://uplcm.com/4/duplicate', label: 'Duplicate' },
+          ],
+        },
+        rewards: {},
+      },
+      MRS_ADS_CONFIG: {
+        apiBaseUrl: '',
+        testMode: false,
+        monetag: {
+          interstitial: { zoneId: '11242067', url: 'https://uplcm.com/4/11242067' },
+          rewarded: { enabled: true, zoneId: '9912130', url: 'https://uplcm.com/4/9912130' },
+        },
+      },
+    };
+    const runtimeWithServer = getAdRuntimeConfig();
+    assert.equal(runtimeWithServer.monetag.interstitialZoneId, '11683565');
+    assert.equal(runtimeWithServer.monetag.interstitial?.url, 'https://uplcm.com/4/11683565');
+    assert.equal(runtimeWithServer.monetag.zones?.length, 1);
+    assert.equal(runtimeWithServer.monetag.rewardedUrl, null);
+    assert.equal(runtimeWithServer.monetag.rewardedZoneId, null);
+    assert.equal(runtimeWithServer.monetag.rewardedEnabled, false);
+    assert.equal(getDynamicAdZones().length, 1);
+    assert.equal(getInterstitialAdZone().zoneId, '11683565');
+    assert.equal(getInterstitialAdZone().url, 'https://uplcm.com/4/11683565');
+
+    // 7. ad-manager.js clears stale static rewarded config when server payload sends null/invalid values
+    (globalThis as any).fetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        data: {
+          testMode: false,
+          monetag: {
+            rewardedEnabled: false,
+            rewardedUrl: 'https://uplcm.com/4/bad%00',
+            rewardedZoneId: null,
+            rewardedShowFn: null,
+            zones: [
+              { zoneId: '9912130', url: 'https://uplcm.com/4/9912130' },
+              { zoneId: '9912130', url: 'https://uplcm.com/4/dup' },
+            ],
+          },
+        },
+      }),
+    });
+    const syncedAdSys = await fetchDynamicAdConfig(true);
+    assert.equal(syncedAdSys.monetag.rewardedUrl, null);
+    assert.equal(syncedAdSys.monetag.rewardedZoneId, null);
+    assert.equal(syncedAdSys.monetag.zones.length, 1);
+
+    const adMgrSb: any = {
+      console, Date, Math, JSON, Promise, Error, parseInt, URL, isFinite,
+      setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 2, clearInterval: () => {},
+      CustomEvent: class CustomEvent { type: string; detail: any; constructor(t: string, o?: any) { this.type = t; this.detail = o?.detail; } },
+      addEventListener: () => {}, dispatchEvent: () => true,
+      navigator: { userAgent: 'Mozilla/5.0', language: 'en-US' },
+      location: { pathname: '/', hash: '' },
+      Intl,
+      MRS_ADS: { state: () => 'free' },
+      MRS_ADS_CONFIG: {
+        apiBaseUrl: '',
+        caps: {},
+        monetag: {
+          rewarded: { enabled: true, url: 'https://uplcm.com/4/9912130', directZoneUrl: 'https://uplcm.com/4/9912130', zoneId: '9912130', showFn: 'show_9912130' },
+        },
+      },
+      localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      document: {
+        readyState: 'complete',
+        documentElement: { getAttribute: () => null },
+        body: { appendChild: () => {}, removeChild: () => {} },
+        head: { appendChild: () => {} },
+        createElement: () => ({
+          style: {},
+          setAttribute: () => {},
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          innerHTML: '',
+          appendChild: () => {},
+          removeChild: () => {},
+        }),
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        getElementById: () => null,
+        addEventListener: () => {},
+      },
+      fetch: async () => ({
+        ok: true,
+        json: async () => ({
+          ok: true,
+          data: {
+            testMode: false,
+            monetag: {
+              rewardedEnabled: false,
+              rewardedUrl: null,
+              rewardedZoneId: null,
+              rewardedShowFn: null,
+              zones: [
+                { zoneId: '11683565', url: 'https://uplcm.com/4/11683565' },
+                { zoneId: '11683565', url: 'https://uplcm.com/4/dup-11683565' },
+              ],
+            },
+          },
+        }),
+      }),
+    };
+    adMgrSb.window = adMgrSb;
+    vm.runInNewContext(adManagerSource, adMgrSb, { filename: 'ad-manager.js' });
+    const mgrConfig = await adMgrSb.MRS_ADS_REFRESH_CONFIG();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(mgrConfig.monetag.rewardedUrl, null);
+    assert.equal(mgrConfig.monetag.rewardedZoneId, null);
+    assert.equal(mgrConfig.monetag.zones.length, 1);
+    assert.equal(adMgrSb.MRS_ADS_CONFIG.monetag.rewarded.url, null);
+    assert.equal(adMgrSb.MRS_ADS_CONFIG.monetag.rewarded.directZoneUrl, null);
+    assert.equal(adMgrSb.MRS_ADS_CONFIG.monetag.rewarded.zoneId, null);
+    assert.equal(adMgrSb.MRS_ADS_CONFIG.monetag.rewarded.showFn, null);
+    assert.equal(adMgrSb.MRS_ADS_CONFIG.monetag.rewarded.enabled, false);
+  } finally {
+    (globalThis as any).window = origWindow;
+    (globalThis as any).document = origDocument;
+    (globalThis as any).fetch = origFetch;
+  }
+});
+
+
 
 
 

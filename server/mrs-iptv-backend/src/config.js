@@ -23,9 +23,13 @@ const validId = (v, re, fallback, label) => {
   return fallback;
 };
 const validMonetagUrl = (v, label) => {
-  const s = String(v || '').trim();
+  const s = typeof v === 'string' ? v.trim() : '';
   if (!s) return '';
-  if (s.length > 512 || /[\s\\\u0000-\u001F\u007F]/.test(s)) {
+  if (
+    s.length > 512 ||
+    /[\s\\<>`'"\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/.test(s) ||
+    /%00/i.test(s)
+  ) {
     console.warn(`[Config] Ignoring invalid ${label}; falling back to empty.`);
     return '';
   }
@@ -37,6 +41,9 @@ const validMonetagUrl = (v, label) => {
       !parsed.username &&
       !parsed.password &&
       !parsed.port &&
+      host &&
+      !host.endsWith('.') &&
+      !host.includes('..') &&
       (host === 'uplcm.com' || host.endsWith('.uplcm.com') || host === 'monetag.com' || host.endsWith('.monetag.com'))
     ) {
       return parsed.href;

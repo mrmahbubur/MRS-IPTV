@@ -170,17 +170,26 @@
     );
   }
 
+  function sanitizeZoneIdStr(rawZoneId) {
+    if (typeof rawZoneId !== 'string') return null;
+    var trimmed = rawZoneId.trim();
+    return /^[A-Za-z0-9_-]{1,32}$/.test(trimmed) ? trimmed : null;
+  }
+
   function isSafeHttpsAdUrl(rawUrl) {
     if (typeof rawUrl !== 'string') return false;
     var trimmed = rawUrl.trim();
     if (!trimmed || trimmed.length > 512) return false;
-    if (/[\s\\\u0000-\u001F\u007F]/.test(trimmed)) return false;
+    if (/[\s\\<>`'"\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/.test(trimmed) || /%00/i.test(trimmed)) {
+      return false;
+    }
     if (typeof win.URL === 'function') {
       try {
         var parsed = new win.URL(trimmed);
         if (parsed.protocol !== 'https:') return false;
         if (parsed.username || parsed.password || parsed.port) return false;
         var host = String(parsed.hostname || '').toLowerCase();
+        if (!host || host.slice(-1) === '.' || host.indexOf('..') !== -1) return false;
         return (
           host === 'uplcm.com' ||
           host.slice(-10) === '.uplcm.com' ||
@@ -192,6 +201,17 @@
       }
     }
     return /^https:\/\/([a-z0-9-]+\.)?(uplcm\.com|monetag\.com)(\/|$)/i.test(trimmed);
+  }
+
+  function normalizeSafeHttpsAdUrl(rawUrl) {
+    if (!isSafeHttpsAdUrl(rawUrl)) return null;
+    var trimmed = String(rawUrl).trim();
+    if (typeof win.URL === 'function') {
+      try {
+        return new win.URL(trimmed).href;
+      } catch (e) {}
+    }
+    return trimmed;
   }
 
   function getEffectiveCaps() {
@@ -927,69 +947,84 @@
   function syncCentralizedMonetagMetadata() {
     try {
       var m = serverFormatConfig.monetag || {};
-      if (m.verificationId && doc && doc.querySelector) {
+      var cleanVerificationId =
+        typeof m.verificationId === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(m.verificationId.trim())
+          ? m.verificationId.trim()
+          : null;
+      if (cleanVerificationId) {
+        m.verificationId = cleanVerificationId;
+      }
+      if (cleanVerificationId && doc && doc.querySelector) {
         var meta = doc.querySelector('meta[name="monetag"]');
-        if (meta && meta.getAttribute('content') !== m.verificationId) {
-          meta.setAttribute('content', m.verificationId);
+        if (meta && meta.getAttribute('content') !== cleanVerificationId) {
+          meta.setAttribute('content', cleanVerificationId);
         }
       }
       if (win.MRS_ADS_CONFIG && win.MRS_ADS_CONFIG.monetag) {
-        if (m.verificationId) {
-          win.MRS_ADS_CONFIG.monetag.verificationId = m.verificationId;
+        if (cleanVerificationId) {
+          win.MRS_ADS_CONFIG.monetag.verificationId = cleanVerificationId;
           if (win.MRS_ADS_CONFIG.publisherMeta) {
-            win.MRS_ADS_CONFIG.publisherMeta.monetag = m.verificationId;
+            win.MRS_ADS_CONFIG.publisherMeta.monetag = cleanVerificationId;
           }
         }
-        if (m.vignette && win.MRS_ADS_CONFIG.monetag.vignette && isSafeHttpsAdUrl(m.vignette.url)) {
-          win.MRS_ADS_CONFIG.monetag.vignette.zoneId = m.vignette.zoneId;
-          win.MRS_ADS_CONFIG.monetag.vignette.url = m.vignette.url;
+        var cleanVigZone = m.vignette && sanitizeZoneIdStr(m.vignette.zoneId);
+        var cleanVigUrl = m.vignette && normalizeSafeHttpsAdUrl(m.vignette.url);
+        if (cleanVigZone && cleanVigUrl && win.MRS_ADS_CONFIG.monetag.vignette) {
+          win.MRS_ADS_CONFIG.monetag.vignette.zoneId = cleanVigZone;
+          win.MRS_ADS_CONFIG.monetag.vignette.url = cleanVigUrl;
         }
-        if (m.interstitial && win.MRS_ADS_CONFIG.monetag.interstitial && isSafeHttpsAdUrl(m.interstitial.url)) {
-          win.MRS_ADS_CONFIG.monetag.interstitial.zoneId = m.interstitial.zoneId;
-          win.MRS_ADS_CONFIG.monetag.interstitial.url = m.interstitial.url;
+        var cleanIntZone = m.interstitial && sanitizeZoneIdStr(m.interstitial.zoneId);
+        var cleanIntUrl = m.interstitial && normalizeSafeHttpsAdUrl(m.interstitial.url);
+        if (cleanIntZone && cleanIntUrl && win.MRS_ADS_CONFIG.monetag.interstitial) {
+          win.MRS_ADS_CONFIG.monetag.interstitial.zoneId = cleanIntZone;
+          win.MRS_ADS_CONFIG.monetag.interstitial.url = cleanIntUrl;
         }
-        if (m.popunder && win.MRS_ADS_CONFIG.monetag.popunder && isSafeHttpsAdUrl(m.popunder.url)) {
-          win.MRS_ADS_CONFIG.monetag.popunder.zoneId = m.popunder.zoneId;
-          win.MRS_ADS_CONFIG.monetag.popunder.directZoneUrl = m.popunder.url;
+        var cleanPopZone = m.popunder && sanitizeZoneIdStr(m.popunder.zoneId);
+        var cleanPopUrl = m.popunder && normalizeSafeHttpsAdUrl(m.popunder.url);
+        if (cleanPopZone && cleanPopUrl && win.MRS_ADS_CONFIG.monetag.popunder) {
+          win.MRS_ADS_CONFIG.monetag.popunder.zoneId = cleanPopZone;
+          win.MRS_ADS_CONFIG.monetag.popunder.directZoneUrl = cleanPopUrl;
         }
-        if (m.rewardedUrl) {
-          if (isSafeHttpsAdUrl(m.rewardedUrl)) {
-            m.rewardedUrl = String(m.rewardedUrl).trim();
-            if (win.MRS_ADS_CONFIG.monetag.rewarded) {
-              win.MRS_ADS_CONFIG.monetag.rewarded.url = m.rewardedUrl;
-              win.MRS_ADS_CONFIG.monetag.rewarded.directZoneUrl = m.rewardedUrl;
-            }
-          } else {
-            m.rewardedUrl = null;
-            if (win.MRS_ADS_CONFIG.monetag.rewarded) {
-              win.MRS_ADS_CONFIG.monetag.rewarded.url = null;
-              win.MRS_ADS_CONFIG.monetag.rewarded.directZoneUrl = null;
-            }
+        var cleanRewardUrl = normalizeSafeHttpsAdUrl(m.rewardedUrl);
+        if (m._hasRewardedUrl || m.rewardedUrl !== undefined) {
+          m.rewardedUrl = cleanRewardUrl;
+          if (win.MRS_ADS_CONFIG.monetag.rewarded) {
+            win.MRS_ADS_CONFIG.monetag.rewarded.url = cleanRewardUrl;
+            win.MRS_ADS_CONFIG.monetag.rewarded.directZoneUrl = cleanRewardUrl;
           }
-        } else if (m._hasRewardedUrl && win.MRS_ADS_CONFIG.monetag.rewarded) {
-          win.MRS_ADS_CONFIG.monetag.rewarded.url = null;
-          win.MRS_ADS_CONFIG.monetag.rewarded.directZoneUrl = null;
         }
-        if (m.rewardedZoneId) {
-          var cleanRewardZone = String(m.rewardedZoneId).trim();
-          if (/^[A-Za-z0-9_-]{1,32}$/.test(cleanRewardZone)) {
-            m.rewardedZoneId = cleanRewardZone;
-            if (win.MRS_ADS_CONFIG.monetag.rewarded) {
-              win.MRS_ADS_CONFIG.monetag.rewarded.zoneId = cleanRewardZone;
-            }
-          } else {
-            m.rewardedZoneId = null;
-            if (win.MRS_ADS_CONFIG.monetag.rewarded) {
-              win.MRS_ADS_CONFIG.monetag.rewarded.zoneId = null;
-            }
+        var cleanRewardZone = sanitizeZoneIdStr(m.rewardedZoneId);
+        if (m._hasRewardedZoneId || m.rewardedZoneId !== undefined) {
+          m.rewardedZoneId = cleanRewardZone;
+          if (win.MRS_ADS_CONFIG.monetag.rewarded) {
+            win.MRS_ADS_CONFIG.monetag.rewarded.zoneId = cleanRewardZone;
           }
-        } else if (m._hasRewardedZoneId && win.MRS_ADS_CONFIG.monetag.rewarded) {
-          win.MRS_ADS_CONFIG.monetag.rewarded.zoneId = null;
         }
-        if (Array.isArray(m.zones) && m.zones.length > 0) {
-          var safeZones = m.zones.filter(function (z) {
-            return z && typeof z.zoneId === 'string' && isSafeHttpsAdUrl(z.url);
-          });
+        if (m._hasRewardedShowFn && win.MRS_ADS_CONFIG.monetag.rewarded) {
+          win.MRS_ADS_CONFIG.monetag.rewarded.showFn = m.rewardedShowFn || null;
+        }
+        if (m._hasRewardedEnabled && win.MRS_ADS_CONFIG.monetag.rewarded) {
+          win.MRS_ADS_CONFIG.monetag.rewarded.enabled = Boolean(m.rewardedEnabled);
+        }
+        if (Array.isArray(m.zones)) {
+          var seenZoneIds = {};
+          var safeZones = [];
+          for (var i = 0; i < m.zones.length; i++) {
+            var z = m.zones[i];
+            if (!z || typeof z !== 'object') continue;
+            var zId = sanitizeZoneIdStr(z.zoneId);
+            var zUrl = normalizeSafeHttpsAdUrl(z.url);
+            if (!zId || !zUrl || Object.prototype.hasOwnProperty.call(seenZoneIds, zId)) continue;
+            seenZoneIds[zId] = true;
+            safeZones.push({
+              id: typeof z.id === 'string' && z.id.trim() ? z.id.trim() : 'uplcm-' + zId,
+              zoneId: zId,
+              url: zUrl,
+              format: z.format === 'interstitial' ? 'interstitial' : 'banner',
+              label: typeof z.label === 'string' && z.label.trim() ? z.label.trim() : undefined
+            });
+          }
+          m.zones = safeZones;
           if (safeZones.length > 0) {
             win.MRS_ADS_CONFIG.monetag.directZones = safeZones;
           }
@@ -1016,6 +1051,8 @@
       serverFormatConfig.monetag = Object.assign({}, serverFormatConfig.monetag, data.monetag, {
         _hasRewardedUrl: Object.prototype.hasOwnProperty.call(data.monetag, 'rewardedUrl'),
         _hasRewardedZoneId: Object.prototype.hasOwnProperty.call(data.monetag, 'rewardedZoneId'),
+        _hasRewardedShowFn: Object.prototype.hasOwnProperty.call(data.monetag, 'rewardedShowFn'),
+        _hasRewardedEnabled: Object.prototype.hasOwnProperty.call(data.monetag, 'rewardedEnabled'),
         caps: Object.assign({}, serverFormatConfig.monetag.caps || {}, data.monetag.caps || {})
       });
     }
@@ -1026,6 +1063,8 @@
     if (serverFormatConfig.monetag) {
       delete serverFormatConfig.monetag._hasRewardedUrl;
       delete serverFormatConfig.monetag._hasRewardedZoneId;
+      delete serverFormatConfig.monetag._hasRewardedShowFn;
+      delete serverFormatConfig.monetag._hasRewardedEnabled;
     }
     win.__MRS_ADS_SERVER_CONFIG = serverFormatConfig;
     try {

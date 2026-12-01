@@ -16,11 +16,12 @@ import {
   DynamicMonetagZone,
   MonetagRuntimeCaps,
   buildMonetagZoneUrl,
-  isSafeMonetagZoneUrl,
+  resolveMonetagZoneTargetUrl,
+  sanitizeDynamicMonetagZones,
   sanitizeMonetagVerificationIdStrict,
   sanitizeMonetagZoneIdStrict,
   sanitizeMonetagRewardedUrlStrict,
-  isValidShowFnIdentifier,
+  synchronizeMonetagRewardedConfig,
 } from './monetagConfig';
 import { fetchDynamicAdConfig } from './adSystem';
 
@@ -150,10 +151,6 @@ export function getAdRuntimeConfig(): AdFormatConfig {
       ? serverCfg.monetag.showRegularAds
       : staticCfg.monetag?.showRegularAds
   );
-  const safeStaticShowFn =
-    typeof staticCfg.monetag?.rewarded?.showFn === 'function' ||
-    (typeof staticCfg.monetag?.rewarded?.showFn === 'string' &&
-      isValidShowFnIdentifier(staticCfg.monetag.rewarded.showFn));
 
   const verificationId =
     sanitizeMonetagVerificationIdStrict(serverCfg.monetag?.verificationId) ||
@@ -165,10 +162,13 @@ export function getAdRuntimeConfig(): AdFormatConfig {
     sanitizeMonetagZoneIdStrict(staticCfg.monetag?.vignette?.zoneId) ||
     MONETAG_DEFAULT_VIGNETTE_ZONE_ID;
 
+  const serverFlatIntId = sanitizeMonetagZoneIdStrict(serverCfg.monetag?.interstitialZoneId);
+  const serverNestedIntId = sanitizeMonetagZoneIdStrict(serverCfg.monetag?.interstitial?.zoneId);
+  const staticNestedIntId = sanitizeMonetagZoneIdStrict(staticCfg.monetag?.interstitial?.zoneId);
   const interstitialZoneId =
-    sanitizeMonetagZoneIdStrict(serverCfg.monetag?.interstitialZoneId) ||
-    sanitizeMonetagZoneIdStrict(serverCfg.monetag?.interstitial?.zoneId) ||
-    sanitizeMonetagZoneIdStrict(staticCfg.monetag?.interstitial?.zoneId) ||
+    serverFlatIntId ||
+    serverNestedIntId ||
+    staticNestedIntId ||
     sanitizeMonetagZoneIdStrict(serverCfg.monetag?.vignetteZoneId) ||
     MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID;
 
@@ -177,34 +177,15 @@ export function getAdRuntimeConfig(): AdFormatConfig {
     sanitizeMonetagZoneIdStrict(staticCfg.monetag?.popunder?.zoneId) ||
     MONETAG_DEFAULT_POPUNDER_ZONE_ID;
 
-  const rawShowFn = serverCfg.monetag?.rewardedShowFn;
-  const safeShowFn = typeof rawShowFn === 'string' && isValidShowFnIdentifier(rawShowFn) ? rawShowFn.trim() : null;
-  const rewardedZoneId =
-    sanitizeMonetagZoneIdStrict(serverCfg.monetag?.rewardedZoneId) ||
-    sanitizeMonetagZoneIdStrict(serverCfg.monetag?.rewarded?.zoneId) ||
-    sanitizeMonetagZoneIdStrict(staticCfg.monetag?.rewarded?.zoneId);
-  const rewardedUrl =
-    sanitizeMonetagRewardedUrlStrict(serverCfg.monetag?.rewardedUrl) ||
-    sanitizeMonetagRewardedUrlStrict(serverCfg.monetag?.rewarded?.url) ||
-    sanitizeMonetagRewardedUrlStrict(staticCfg.monetag?.rewarded?.url) ||
-    sanitizeMonetagRewardedUrlStrict(staticCfg.monetag?.rewarded?.directZoneUrl);
-
-  const hasServerRewardedTarget = Boolean(
-    sanitizeMonetagRewardedUrlStrict(serverCfg.monetag?.rewardedUrl) ||
-      sanitizeMonetagZoneIdStrict(serverCfg.monetag?.rewardedZoneId) ||
-      sanitizeMonetagRewardedUrlStrict(serverCfg.monetag?.rewarded?.url) ||
-      sanitizeMonetagZoneIdStrict(serverCfg.monetag?.rewarded?.zoneId)
-  );
-
-  const monetagRewarded = Boolean(
-    serverCfg.monetag?.rewardedEnabled ||
-      (staticCfg.monetag?.rewarded?.enabled &&
-        (safeStaticShowFn ||
-          staticCfg.monetag?.rewarded?.snippet ||
-          Boolean(sanitizeMonetagZoneIdStrict(staticCfg.monetag?.rewarded?.zoneId)) ||
-          isSafeMonetagZoneUrl(staticCfg.monetag?.rewarded?.url) ||
-          isSafeMonetagZoneUrl(staticCfg.monetag?.rewarded?.directZoneUrl)))
-  );
+  const syncedRewarded = synchronizeMonetagRewardedConfig(serverCfg.monetag, staticCfg.monetag);
+  const sanitizedServerZones = Array.isArray(serverCfg.monetag?.zones)
+    ? sanitizeDynamicMonetagZones(serverCfg.monetag.zones)
+    : undefined;
+  const sanitizedStaticZones =
+    !sanitizedServerZones && Array.isArray(staticCfg.monetag?.directZones)
+      ? sanitizeDynamicMonetagZones(staticCfg.monetag.directZones)
+      : undefined;
+  const effectiveZones = sanitizedServerZones ?? sanitizedStaticZones;
 
   const rawCaps = {
     ...MONETAG_DEFAULT_CAPS,
@@ -263,10 +244,22 @@ export function getAdRuntimeConfig(): AdFormatConfig {
     ),
   };
 
-  const candidateInterstitialUrl =
-    serverCfg.monetag?.interstitial?.url ||
-    staticCfg.monetag?.interstitial?.url ||
-    buildMonetagZoneUrl(interstitialZoneId);
+  const serverIntUrlMatches =
+    (!serverFlatIntId || serverFlatIntId === interstitialZoneId) &&
+    (!serverNestedIntId || serverNestedIntId === interstitialZoneId)
+      ? sanitizeMonetagRewardedUrlStrict(serverCfg.monetag?.interstitial?.url)
+      : null;
+  const staticIntUrlMatches =
+    staticNestedIntId === interstitialZoneId
+      ? sanitizeMonetagRewardedUrlStrict(staticCfg.monetag?.interstitial?.url)
+      : null;
+  const resolvedInterstitialUrl =
+    resolveMonetagZoneTargetUrl({
+      zoneId: interstitialZoneId,
+      explicitUrl: serverIntUrlMatches || staticIntUrlMatches,
+      zones: effectiveZones,
+      fallbackZoneId: MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID,
+    }) || buildMonetagZoneUrl(interstitialZoneId);
 
   return {
     formats: {
@@ -320,21 +313,15 @@ export function getAdRuntimeConfig(): AdFormatConfig {
       interstitialZoneId,
       interstitial: {
         zoneId: interstitialZoneId,
-        url: isSafeMonetagZoneUrl(candidateInterstitialUrl)
-          ? candidateInterstitialUrl
-          : buildMonetagZoneUrl(interstitialZoneId),
+        url: resolvedInterstitialUrl,
       },
       popunderZoneId,
-      zones: Array.isArray(serverCfg.monetag?.zones)
-        ? serverCfg.monetag.zones.filter((z: DynamicMonetagZone) => z && sanitizeMonetagZoneIdStrict(z.zoneId) && isSafeMonetagZoneUrl(z.url))
-        : Array.isArray(staticCfg.monetag?.directZones)
-          ? staticCfg.monetag.directZones.filter((z: DynamicMonetagZone) => z && sanitizeMonetagZoneIdStrict(z.zoneId) && isSafeMonetagZoneUrl(z.url))
-          : undefined,
+      zones: effectiveZones,
       showRegularAds: monetagShowRegular,
-      rewardedEnabled: monetagRewarded,
-      rewardedShowFn: safeShowFn,
-      rewardedZoneId,
-      rewardedUrl,
+      rewardedEnabled: syncedRewarded.rewardedEnabled,
+      rewardedShowFn: syncedRewarded.rewardedShowFn,
+      rewardedZoneId: syncedRewarded.rewardedZoneId,
+      rewardedUrl: syncedRewarded.rewardedUrl,
       caps,
     },
     rewards: {
@@ -352,8 +339,8 @@ export function getAdRuntimeConfig(): AdFormatConfig {
           : true,
       anyRewardedAvailable:
         typeof serverCfg.rewards?.anyRewardedAvailable === 'boolean'
-          ? Boolean(serverCfg.rewards.anyRewardedAvailable || monetagRewarded)
-          : Boolean(monetagRewarded || hasServerRewardedTarget || testMode),
+          ? Boolean(serverCfg.rewards.anyRewardedAvailable || syncedRewarded.rewardedEnabled)
+          : Boolean(syncedRewarded.rewardedEnabled || syncedRewarded.hasServerTarget || testMode),
     },
   };
 }
