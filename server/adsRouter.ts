@@ -1070,7 +1070,7 @@ export function createAdsRouter() {
           showRegularAds: Boolean(settings.monetag.showRegularAds),
           rewardedEnabled: monetagRewardedEnabled,
           rewardedShowFn: monetagRewardedEnabled ? safeShowFn : null,
-          rewardedZoneId: monetagRewardedEnabled ? rewardedZoneId : null,
+          rewardedZoneId: rewardAvailableForUsers ? rewardedZoneId : null,
           rewardedUrl,
           caps: toRuntimeCaps(settings.monetag.caps),
           capPolicy: settings.monetag.caps,
@@ -1936,11 +1936,13 @@ export function createAdsRouter() {
     };
 
     const safeRewardedUrl = sanitizeMonetagRewardedUrlStrict(settings.monetag.rewarded.url);
+    const safeRewardedZoneId = sanitizeZoneId(settings.monetag.rewarded.zoneId);
+    const safeShowFn = trySanitizeShowFnEnv(settings.monetag.rewarded.showFn);
     const monetagRewardEnabled = Boolean(
       settings.monetag.rewarded.enabled &&
       (settings.monetag.rewarded.snippet ||
-        settings.monetag.rewarded.showFn ||
-        settings.monetag.rewarded.zoneId ||
+        safeShowFn ||
+        safeRewardedZoneId ||
         safeRewardedUrl ||
         MONETAG_CANONICAL_ZONES.length > 0)
     );
@@ -2097,8 +2099,8 @@ export function createAdsRouter() {
       const hasConfig = Boolean(
         settings.monetag.rewarded.enabled &&
         (settings.monetag.rewarded.snippet ||
-          settings.monetag.rewarded.showFn ||
-          settings.monetag.rewarded.zoneId ||
+          trySanitizeShowFnEnv(settings.monetag.rewarded.showFn) ||
+          sanitizeZoneId(settings.monetag.rewarded.zoneId) ||
           sanitizeMonetagRewardedUrlStrict(settings.monetag.rewarded.url) ||
           MONETAG_CANONICAL_ZONES.length > 0)
       );

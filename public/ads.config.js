@@ -27,6 +27,7 @@
         // Owner pastes official rewarded snippet / completion function / sponsor URL from Monetag dashboard here.
         snippet: null,
         showFn: null,
+        zoneId: null,
         url: null
       },
       // 10 Owner Verified Monetag Direct Smartlink Zones (unchanged)

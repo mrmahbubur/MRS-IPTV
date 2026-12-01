@@ -3610,6 +3610,169 @@ test('30. Monetag rewarded.url configuration validates approved HTTPS URLs, prop
   }
 });
 
+test('39. Server-configured rewardedUrl and rewardedZoneId enforce strict URL/ID validation, ad gate eligibility, and stale cache clearing', async () => {
+  const { getAdRuntimeConfig } = await import('../src/lib/useAdGate.js');
+  const { fetchDynamicAdConfig } = await import('../src/lib/adSystem.js');
+  const origWindow = (globalThis as any).window;
+  const origDocument = (globalThis as any).document;
+  const origFetch = (globalThis as any).fetch;
+
+  try {
+    // 1. rewardAds.js rejects unsafe serverCfg.monetag.rewardedUrl when no valid fallback is enabled
+    for (const unsafeUrl of ['javascript:alert(1)', 'https://evil.example/4/9912130', 'http://uplcm.com/4/9912130']) {
+      const unsafeSb: any = {
+        console, Date, Math, JSON, Promise, Error, parseInt, URL,
+        setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 2, clearInterval: () => {},
+        CustomEvent: class CustomEvent { type: string; detail: any; constructor(t: string, o?: any) { this.type = t; this.detail = o?.detail; } },
+        addEventListener: () => {}, dispatchEvent: () => true,
+        MRS_AD_STATE: 'free',
+        MRS_ADS_CONFIG: { apiBaseUrl: '', testMode: false, monetag: { rewarded: { enabled: false, snippet: null, showFn: null, zoneId: null, url: null } } },
+        __MRS_ADS_SERVER_CONFIG: { testMode: false, monetag: { rewardedEnabled: false, rewardedUrl: unsafeUrl, rewardedZoneId: null }, rewards: { cooldownMinutes: 180 } },
+        MRS_ADS: { state: () => 'free', enterVipMode: () => {}, refresh: async () => 'free' },
+        localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+        document: { readyState: 'complete', body: { appendChild: () => {} }, createElement: () => ({ style: {}, setAttribute: () => {}, innerHTML: '' }), getElementById: () => null, addEventListener: () => {} },
+        fetch: async () => ({ ok: false, status: 404, json: async () => ({}) }),
+      };
+      unsafeSb.window = unsafeSb;
+      vm.runInNewContext(rewardAdsSource, unsafeSb, { filename: 'rewardAds.js' });
+      assert.equal(unsafeSb.MRS_REWARD_ADS.isAvailable().available, false, `Should reject unsafe server URL ${unsafeUrl}`);
+    }
+
+    // 2. rewardAds.js enables and launches Monetag zone directly when server configures rewardedZoneId alone
+    const openedUrls: string[] = [];
+    const createdEls: Record<string, any> = {};
+    let intervalCb: any = null;
+    const makeEl = (tag: string, id = '') => {
+      const el: any = { tagName: tag.toUpperCase(), id, style: {}, textContent: '', _innerHTML: '', parentNode: { removeChild: () => {} }, setAttribute: () => {}, onclick: null };
+      Object.defineProperty(el, 'innerHTML', {
+        get: () => el._innerHTML,
+        set: (val: string) => {
+          el._innerHTML = val;
+          if (val.includes('mrs-reward-cancel')) createdEls['mrs-reward-cancel'] = { onclick: null };
+          if (val.includes('mrs-reward-timer')) createdEls['mrs-reward-timer'] = { textContent: '' };
+          if (val.includes('mrs-reward-open-link')) {
+            const linkEl: any = { attrs: {}, onclick: null, setAttribute: (k: string, v: string) => { linkEl.attrs[k] = v; } };
+            createdEls['mrs-reward-open-link'] = linkEl;
+          }
+        },
+      });
+      if (id) createdEls[id] = el;
+      return el;
+    };
+    const zoneOnlySb: any = {
+      console, Date, Math, JSON, Promise, Error, parseInt, URL,
+      setTimeout: () => 1, clearTimeout: () => {},
+      setInterval: (fn: any) => { intervalCb = fn; return 2; }, clearInterval: () => {},
+      open: (u: string) => { openedUrls.push(String(u)); return { closed: false }; },
+      CustomEvent: class CustomEvent { type: string; detail: any; constructor(t: string, o?: any) { this.type = t; this.detail = o?.detail; } },
+      addEventListener: () => {}, dispatchEvent: () => true,
+      MRS_AD_STATE: 'free',
+      MRS_ADS_CONFIG: { apiBaseUrl: '', testMode: false, monetag: { rewarded: { enabled: false, snippet: null, showFn: null, zoneId: null, url: null } } },
+      __MRS_ADS_SERVER_CONFIG: { testMode: false, monetag: { rewardedEnabled: false, rewardedZoneId: '11683565', rewardedUrl: null }, rewards: { cooldownMinutes: 180 } },
+      MRS_ADS: { state: () => zoneOnlySb.MRS_AD_STATE, enterVipMode: () => { zoneOnlySb.MRS_AD_STATE = 'vip'; }, refresh: async () => 'vip' },
+      localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      document: {
+        readyState: 'complete',
+        body: { appendChild: (el: any) => { if (el.id) createdEls[el.id] = el; } },
+        createElement: (tag: string) => makeEl(tag),
+        getElementById: (id: string) => createdEls[id] || null,
+        addEventListener: () => {},
+      },
+      fetch: async (u: string) => {
+        if (u.includes('/api/rewards/start')) {
+          return { ok: true, status: 200, json: async () => ({ ok: true, data: { nonce: 'c'.repeat(48), network: 'monetag', minWatchMs: 2000 } }) };
+        }
+        if (u.includes('/api/rewards/claim')) {
+          return { ok: true, status: 200, json: async () => ({ ok: true, data: { token: 'signed-zone-reward', plan: 'reward1h', expiresAt: new Date(Date.now() + 3600_000).toISOString() } }) };
+        }
+        return { ok: false, status: 404, json: async () => ({ ok: false }) };
+      },
+    };
+    zoneOnlySb.window = zoneOnlySb;
+    vm.runInNewContext(rewardAdsSource, zoneOnlySb, { filename: 'rewardAds.js' });
+    assert.equal(zoneOnlySb.MRS_REWARD_ADS.isAvailable().available, true);
+    const p = zoneOnlySb.MRS_REWARD_ADS.startAndWatch('monetag');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(openedUrls[0], 'https://uplcm.com/4/11683565');
+    assert.equal(createdEls['mrs-reward-open-link']?.attrs?.href, 'https://uplcm.com/4/11683565');
+    intervalCb();
+    intervalCb();
+    const ent = await p;
+    assert.equal(ent.plan, 'reward1h');
+
+    // 3. useAdGate getAdRuntimeConfig validates rewardedUrl/rewardedZoneId and reflects server eligibility
+    (globalThis as any).window = {
+      __MRS_ADS_SERVER_CONFIG: {
+        testMode: false,
+        monetag: { rewardedEnabled: false, rewardedUrl: 'javascript:alert(1)', rewardedZoneId: 'bad zone!' },
+        rewards: {},
+      },
+      MRS_ADS_CONFIG: {
+        testMode: false,
+        monetag: { rewarded: { enabled: false, zoneId: null, url: null } },
+      },
+    };
+    const rejectedRuntime = getAdRuntimeConfig();
+    assert.equal(rejectedRuntime.monetag.rewardedUrl, null);
+    assert.equal(rejectedRuntime.monetag.rewardedZoneId, null);
+    assert.equal(rejectedRuntime.rewards.anyRewardedAvailable, false);
+
+    (globalThis as any).window = {
+      __MRS_ADS_SERVER_CONFIG: {
+        testMode: false,
+        monetag: { rewardedEnabled: false, rewardedUrl: 'https://uplcm.com/4/9912130', rewardedZoneId: '9912130' },
+        rewards: {},
+      },
+      MRS_ADS_CONFIG: {
+        testMode: false,
+        monetag: { rewarded: { enabled: false, zoneId: null, url: null } },
+      },
+    };
+    const eligibleRuntime = getAdRuntimeConfig();
+    assert.equal(eligibleRuntime.monetag.rewardedUrl, 'https://uplcm.com/4/9912130');
+    assert.equal(eligibleRuntime.monetag.rewardedZoneId, '9912130');
+    assert.equal(eligibleRuntime.rewards.anyRewardedAvailable, true);
+
+    // 4. adSystem fetchDynamicAdConfig(true) clears stale cached rewardedUrl/rewardedZoneId when server clears or rejects them
+    (globalThis as any).document = { querySelector: () => null };
+    (globalThis as any).window = {
+      dispatchEvent: () => true,
+      MRS_ADS_CONFIG: {
+        apiBaseUrl: '',
+        monetag: {
+          rewarded: { enabled: true, zoneId: '9912130', url: 'https://uplcm.com/4/9912130', directZoneUrl: 'https://uplcm.com/4/9912130' },
+        },
+      },
+    };
+    (globalThis as any).fetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        data: {
+          testMode: false,
+          monetag: {
+            rewardedEnabled: false,
+            rewardedUrl: 'https://evil.example/phish',
+            rewardedZoneId: null,
+          },
+        },
+      }),
+    });
+    const synced = await fetchDynamicAdConfig(true);
+    assert.equal(synced.monetag.rewardedUrl, null);
+    assert.equal(synced.monetag.rewardedZoneId, null);
+    assert.equal((globalThis as any).window.MRS_ADS_CONFIG.monetag.rewarded.url, null);
+    assert.equal((globalThis as any).window.MRS_ADS_CONFIG.monetag.rewarded.directZoneUrl, null);
+    assert.equal((globalThis as any).window.MRS_ADS_CONFIG.monetag.rewarded.zoneId, null);
+  } finally {
+    (globalThis as any).window = origWindow;
+    (globalThis as any).document = origDocument;
+    (globalThis as any).fetch = origFetch;
+  }
+});
+
+
 
 
 

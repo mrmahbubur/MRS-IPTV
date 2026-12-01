@@ -954,22 +954,37 @@
         }
         if (m.rewardedUrl) {
           if (isSafeHttpsAdUrl(m.rewardedUrl)) {
+            m.rewardedUrl = String(m.rewardedUrl).trim();
             if (win.MRS_ADS_CONFIG.monetag.rewarded) {
               win.MRS_ADS_CONFIG.monetag.rewarded.url = m.rewardedUrl;
               win.MRS_ADS_CONFIG.monetag.rewarded.directZoneUrl = m.rewardedUrl;
             }
           } else {
             m.rewardedUrl = null;
+            if (win.MRS_ADS_CONFIG.monetag.rewarded) {
+              win.MRS_ADS_CONFIG.monetag.rewarded.url = null;
+              win.MRS_ADS_CONFIG.monetag.rewarded.directZoneUrl = null;
+            }
           }
+        } else if (m._hasRewardedUrl && win.MRS_ADS_CONFIG.monetag.rewarded) {
+          win.MRS_ADS_CONFIG.monetag.rewarded.url = null;
+          win.MRS_ADS_CONFIG.monetag.rewarded.directZoneUrl = null;
         }
         if (m.rewardedZoneId) {
-          if (/^[A-Za-z0-9_-]{1,32}$/.test(String(m.rewardedZoneId))) {
+          var cleanRewardZone = String(m.rewardedZoneId).trim();
+          if (/^[A-Za-z0-9_-]{1,32}$/.test(cleanRewardZone)) {
+            m.rewardedZoneId = cleanRewardZone;
             if (win.MRS_ADS_CONFIG.monetag.rewarded) {
-              win.MRS_ADS_CONFIG.monetag.rewarded.zoneId = String(m.rewardedZoneId);
+              win.MRS_ADS_CONFIG.monetag.rewarded.zoneId = cleanRewardZone;
             }
           } else {
             m.rewardedZoneId = null;
+            if (win.MRS_ADS_CONFIG.monetag.rewarded) {
+              win.MRS_ADS_CONFIG.monetag.rewarded.zoneId = null;
+            }
           }
+        } else if (m._hasRewardedZoneId && win.MRS_ADS_CONFIG.monetag.rewarded) {
+          win.MRS_ADS_CONFIG.monetag.rewarded.zoneId = null;
         }
         if (Array.isArray(m.zones) && m.zones.length > 0) {
           var safeZones = m.zones.filter(function (z) {
@@ -999,6 +1014,8 @@
     }
     if (data && data.monetag) {
       serverFormatConfig.monetag = Object.assign({}, serverFormatConfig.monetag, data.monetag, {
+        _hasRewardedUrl: Object.prototype.hasOwnProperty.call(data.monetag, 'rewardedUrl'),
+        _hasRewardedZoneId: Object.prototype.hasOwnProperty.call(data.monetag, 'rewardedZoneId'),
         caps: Object.assign({}, serverFormatConfig.monetag.caps || {}, data.monetag.caps || {})
       });
     }
@@ -1006,6 +1023,10 @@
       serverFormatConfig.rewards = Object.assign({}, serverFormatConfig.rewards, data.rewards);
     }
     syncCentralizedMonetagMetadata();
+    if (serverFormatConfig.monetag) {
+      delete serverFormatConfig.monetag._hasRewardedUrl;
+      delete serverFormatConfig.monetag._hasRewardedZoneId;
+    }
     win.__MRS_ADS_SERVER_CONFIG = serverFormatConfig;
     try {
       win.dispatchEvent(new CustomEvent('mrs_ads_config_loaded', { detail: serverFormatConfig }));

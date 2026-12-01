@@ -309,16 +309,28 @@
     return /^https:\/\/([a-z0-9-]+\.)?(uplcm\.com|monetag\.com)(\/|$)/i.test(trimmed);
   }
 
+  function isValidZoneIdStr(rawZoneId) {
+    return typeof rawZoneId === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(rawZoneId.trim());
+  }
+
   function resolveRewardZoneUrl(sessionRewardUrl) {
     var serverCfg = win.__MRS_ADS_SERVER_CONFIG || {};
     var staticCfg = win.MRS_ADS_CONFIG || {};
     var monetagStatic = staticCfg.monetag || {};
     var monetagServer = serverCfg.monetag || {};
+    var serverZoneUrl = isValidZoneIdStr(monetagServer.rewardedZoneId)
+      ? 'https://uplcm.com/4/' + String(monetagServer.rewardedZoneId).trim()
+      : null;
+    var staticZoneUrl = monetagStatic.rewarded && isValidZoneIdStr(monetagStatic.rewarded.zoneId)
+      ? 'https://uplcm.com/4/' + String(monetagStatic.rewarded.zoneId).trim()
+      : null;
     var candidates = [
       sessionRewardUrl,
+      monetagServer.rewardedUrl,
       monetagStatic.rewarded && monetagStatic.rewarded.url,
       monetagStatic.rewarded && monetagStatic.rewarded.directZoneUrl,
-      monetagServer.rewardedUrl,
+      serverZoneUrl,
+      staticZoneUrl,
       monetagStatic.interstitial && monetagStatic.interstitial.url,
       monetagStatic.directZones && monetagStatic.directZones[0] && monetagStatic.directZones[0].url,
       monetagServer.zones && monetagServer.zones[0] && monetagServer.zones[0].url,
@@ -362,10 +374,20 @@
           ? resolveGlobalShowFn(monetagCfg.showFn)
           : resolvedServerFn;
 
+    var hasSafeServerRewardUrl = Boolean(serverCfg.monetag && isSafeMonetagRewardUrl(serverCfg.monetag.rewardedUrl));
+    var hasValidServerRewardZone = Boolean(serverCfg.monetag && isValidZoneIdStr(serverCfg.monetag.rewardedZoneId));
+    var hasSafeStaticRewardUrl = Boolean(
+      isSafeMonetagRewardUrl(monetagCfg.url) ||
+      isSafeMonetagRewardUrl(monetagCfg.directZoneUrl)
+    );
+    var hasValidStaticRewardZone = isValidZoneIdStr(monetagCfg.zoneId);
+
     var monetagAvailable = !vipActive && Boolean(
-      (serverCfg.monetag && (serverCfg.monetag.rewardedEnabled || serverCfg.monetag.rewardedUrl)) ||
+      (serverCfg.monetag && serverCfg.monetag.rewardedEnabled) ||
+      hasSafeServerRewardUrl ||
+      hasValidServerRewardZone ||
       (serverCfg.rewards && serverCfg.rewards.anyRewardedAvailable) ||
-      (monetagCfg.enabled && (resolvedShowFn || monetagCfg.snippet || monetagCfg.url || monetagCfg.directZoneUrl || (staticCfg.monetag && staticCfg.monetag.directZones && staticCfg.monetag.directZones.length > 0)))
+      (monetagCfg.enabled && (resolvedShowFn || monetagCfg.snippet || hasSafeStaticRewardUrl || hasValidStaticRewardZone || (staticCfg.monetag && staticCfg.monetag.directZones && staticCfg.monetag.directZones.length > 0)))
     );
 
     return {
@@ -522,6 +544,7 @@
     var netCfg = rt.monetagCfg;
     var serverCfg = win.__MRS_ADS_SERVER_CONFIG || {};
     var isEnabled = Boolean(
+      rt.monetagAvailable ||
       netCfg.enabled ||
       (serverCfg.monetag && serverCfg.monetag.rewardedEnabled) ||
       (serverCfg.rewards && serverCfg.rewards.anyRewardedAvailable)

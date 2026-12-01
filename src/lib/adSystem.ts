@@ -11,6 +11,7 @@ import {
   DynamicMonetagZone,
   buildMonetagZoneUrl,
   isSafeMonetagZoneUrl,
+  sanitizeMonetagRewardedUrlStrict,
   sanitizeMonetagZoneIdStrict,
 } from './monetagConfig';
 export { getDeviceId, getStoredAdFreeState } from './codes';
@@ -167,20 +168,19 @@ export async function fetchDynamicAdConfig(force: boolean = false): Promise<any>
           win.MRS_ADS_CONFIG.monetag.popunder.zoneId = m.popunder.zoneId;
           win.MRS_ADS_CONFIG.monetag.popunder.directZoneUrl = m.popunder.url;
         }
-        if (m.rewardedUrl) {
-          if (isSafeMonetagZoneUrl(m.rewardedUrl) && win.MRS_ADS_CONFIG.monetag.rewarded) {
-            win.MRS_ADS_CONFIG.monetag.rewarded.url = String(m.rewardedUrl).trim();
-            win.MRS_ADS_CONFIG.monetag.rewarded.directZoneUrl = String(m.rewardedUrl).trim();
-          } else if (!isSafeMonetagZoneUrl(m.rewardedUrl)) {
-            m.rewardedUrl = null;
+        if ('rewardedUrl' in m) {
+          const safeRewardedUrl = sanitizeMonetagRewardedUrlStrict(m.rewardedUrl);
+          m.rewardedUrl = safeRewardedUrl;
+          if (win.MRS_ADS_CONFIG.monetag.rewarded) {
+            win.MRS_ADS_CONFIG.monetag.rewarded.url = safeRewardedUrl;
+            win.MRS_ADS_CONFIG.monetag.rewarded.directZoneUrl = safeRewardedUrl;
           }
         }
-        if (m.rewardedZoneId) {
+        if ('rewardedZoneId' in m) {
           const cleanRewardZone = sanitizeMonetagZoneIdStrict(m.rewardedZoneId);
-          if (cleanRewardZone && win.MRS_ADS_CONFIG.monetag.rewarded) {
+          m.rewardedZoneId = cleanRewardZone;
+          if (win.MRS_ADS_CONFIG.monetag.rewarded) {
             win.MRS_ADS_CONFIG.monetag.rewarded.zoneId = cleanRewardZone;
-          } else if (!cleanRewardZone) {
-            m.rewardedZoneId = null;
           }
         }
         if (m.caps) {
