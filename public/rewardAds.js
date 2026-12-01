@@ -307,6 +307,7 @@
 
     var monetagAvailable = !vipActive && Boolean(
       (serverCfg.monetag && serverCfg.monetag.rewardedEnabled) ||
+      (serverCfg.rewards && serverCfg.rewards.anyRewardedAvailable) ||
       (monetagCfg.enabled && (testMode || resolvedShowFn || monetagCfg.snippet))
     );
 
@@ -552,6 +553,23 @@
         lsSet('shahintv_adfree_activation', JSON.stringify(adFreePayload));
         lsSet(JUST_UNLOCKED_KEY, '1');
         lsRemove(EXPIRED_NOTICE_PENDING_KEY);
+        if (claimData.dailyToken) {
+          var sCfg = win.__MRS_ADS_SERVER_CONFIG || {};
+          var stCfg = win.MRS_ADS_CONFIG || {};
+          var reqAds = (sCfg.daily && sCfg.daily.requiredAdsPerDay) || (stCfg.daily && stCfg.daily.requiredAdsPerDay) || 1;
+          var dailyPayload = {
+            passToken: claimData.dailyToken,
+            expiresAt: claimData.dailyExpiresAt || claimData.expiresAt,
+            tier: 'daily',
+            adsDone: reqAds,
+            adsRequired: reqAds,
+            updatedAt: new Date().toISOString()
+          };
+          lsSet('mrs_daily_pass', JSON.stringify(dailyPayload));
+          try {
+            win.dispatchEvent(new CustomEvent('mrs_daily_pass_updated', { detail: dailyPayload }));
+          } catch (e) {}
+        }
         try {
           win.dispatchEvent(new CustomEvent('shahintv_adfree_updated', { detail: adFreePayload }));
         } catch (e) {}

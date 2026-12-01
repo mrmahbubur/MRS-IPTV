@@ -489,6 +489,51 @@ CREATE TABLE IF NOT EXISTS reward_grants (
 );
 CREATE INDEX IF NOT EXISTS idx_reward_grants_dev ON reward_grants(device_hash, expires_at);
 CREATE INDEX IF NOT EXISTS idx_reward_grants_ip  ON reward_grants(ip_hash, granted_at);
+
+CREATE TABLE IF NOT EXISTS daily_passes (
+  device_hash     TEXT NOT NULL,
+  ip_hash         TEXT NOT NULL,
+  day             TEXT NOT NULL,
+  ads_done        INTEGER NOT NULL DEFAULT 0,
+  started_at      INTEGER,
+  stage1_at       INTEGER,
+  pass_expires_at INTEGER,
+  fail_grants_used INTEGER NOT NULL DEFAULT 0,
+  last_fail_grant_at INTEGER,
+  updated_at      INTEGER NOT NULL,
+  PRIMARY KEY (device_hash, day)
+);
+CREATE INDEX IF NOT EXISTS idx_daily_passes_ip_day ON daily_passes(ip_hash, day);
+CREATE INDEX IF NOT EXISTS idx_daily_passes_fail ON daily_passes(device_hash, last_fail_grant_at);
+
+CREATE TABLE IF NOT EXISTS daily_ad_sessions (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  nonce        TEXT NOT NULL UNIQUE,
+  device_hash  TEXT NOT NULL,
+  ip_hash      TEXT NOT NULL,
+  day          TEXT NOT NULL,
+  trigger_type TEXT NOT NULL DEFAULT 'first_play',
+  created_at   INTEGER NOT NULL,
+  min_watch_ms INTEGER NOT NULL,
+  completed_at INTEGER,
+  status       TEXT NOT NULL DEFAULT 'started'
+);
+CREATE INDEX IF NOT EXISTS idx_daily_ad_sessions_dev_day ON daily_ad_sessions(device_hash, day, created_at);
+CREATE INDEX IF NOT EXISTS idx_daily_ad_sessions_ip_day  ON daily_ad_sessions(ip_hash, day, created_at);
+
+CREATE TABLE IF NOT EXISTS ad_funnel_events (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  event       TEXT NOT NULL,
+  tier        TEXT NOT NULL DEFAULT 'none',
+  day         TEXT NOT NULL,
+  channel_id  TEXT,
+  reason      TEXT,
+  device_hash TEXT,
+  ip_hash     TEXT,
+  created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ad_funnel_day_event ON ad_funnel_events(day, event);
+CREATE INDEX IF NOT EXISTS idx_ad_funnel_created   ON ad_funnel_events(created_at, event);
 `);
 
 try { db.exec('ALTER TABLE orders ADD COLUMN customer_name TEXT;'); } catch (_) {}

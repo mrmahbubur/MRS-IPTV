@@ -291,8 +291,9 @@ export const config = {
     maxStartsPerIpPerHour: boundedInt(env.REWARD_MAX_STARTS_PER_IP_PER_HOUR, 20, 1, 1000),
     requirePostback: bool(env.REWARD_REQUIRE_POSTBACK, false),
     unlocksVipChannels: bool(env.REWARD_UNLOCKS_VIP_CHANNELS, true),
+    countsTowardDailyPass: bool(env.REWARD_COUNTS_TOWARD_DAILY_PASS, true),
     monetagPostbackSecret: env.MONETAG_POSTBACK_SECRET || '',
-    adsTestMode: bool(env.ADS_TEST_MODE, false),
+    adsTestMode: bool(env.ADS_TEST_MODE, true),
     monetagVerificationId: validId(env.MONETAG_VERIFICATION_ID, /^[A-Za-z0-9_-]{8,64}$/, 'fa9656182dbc7301dcd9a2326441dcf3', 'MONETAG_VERIFICATION_ID'),
     monetagVignetteZoneId: validId(env.MONETAG_VIGNETTE_ZONE_ID, /^[A-Za-z0-9_-]{1,32}$/, '11242067', 'MONETAG_VIGNETTE_ZONE_ID'),
     monetagInterstitialZoneId: validId(env.MONETAG_INTERSTITIAL_ZONE_ID || env.MONETAG_VIGNETTE_ZONE_ID, /^[A-Za-z0-9_-]{1,32}$/, '11242067', 'MONETAG_INTERSTITIAL_ZONE_ID'),
@@ -315,6 +316,20 @@ export const config = {
     monetagRewardedSnippet: String(env.MONETAG_REWARDED_SNIPPET || '').trim(),
     monetagRewardedShowFn: validId(env.MONETAG_REWARDED_SHOW_FN, /^[A-Za-z_$][A-Za-z0-9_$]{0,31}(\.[A-Za-z_$][A-Za-z0-9_$]{0,31}){0,3}$/, '', 'MONETAG_REWARDED_SHOW_FN'),
     monetagRewardedZoneId: validId(env.MONETAG_REWARDED_ZONE_ID, /^[A-Za-z0-9_-]{1,32}$/, '', 'MONETAG_REWARDED_ZONE_ID'),
+  },
+
+  // Daily free TV ad requirement (Asia/Dhaka 04:00 -> 04:00 day window)
+  daily: {
+    requiredAdsPerDay: boundedInt(env.REQUIRED_ADS_PER_DAY, 1, 1, 2),
+    dayTimezone: 'Asia/Dhaka',
+    dayStartHour: boundedInt(env.DAILY_DAY_START_HOUR, 4, 0, 23),
+    minWatchMs: boundedInt(env.DAILY_MIN_WATCH_MS, 10000, 1000, 120000),
+    preloadTimeoutMs: boundedInt(env.DAILY_PRELOAD_TIMEOUT_MS, 4000, 1000, 15000),
+    secondAdMinViewMinutes: boundedInt(env.DAILY_SECOND_AD_MIN_VIEW_MINUTES, 30, 1, 720),
+    adFailureMode: env.AD_FAILURE_MODE === 'requireVip' ? 'requireVip' : 'allowOnce',
+    failAllowOnceDays: boundedInt(env.AD_FAIL_ALLOW_ONCE_DAYS, 7, 1, 90),
+    maxStartsPerDevicePerDay: boundedInt(env.DAILY_MAX_STARTS_PER_DEVICE_PER_DAY, 4, 1, 50),
+    maxStartsPerIpPerDay: boundedInt(env.DAILY_MAX_STARTS_PER_IP_PER_DAY, 30, 1, 500),
   },
 };
 

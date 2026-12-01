@@ -39,12 +39,23 @@ export interface NetworkGateConfig {
   caps?: MonetagRuntimeCaps;
 }
 
+export interface DailyAdPolicy {
+  requiredAdsPerDay: number;
+  dayTimezone: string;
+  dayStartHour: number;
+  minWatchMs: number;
+  preloadTimeoutMs: number;
+  secondAdMinViewMinutes: number;
+  adFailureMode: 'allowOnce' | 'requireVip';
+}
+
 export interface RewardsGateConfig {
   durationMinutes: number;
   minWatchMs: number;
   cooldownMinutes: number;
   maxPerDevicePerDay: number;
   unlocksVipChannels: boolean;
+  countsTowardDailyPass: boolean;
   anyRewardedAvailable: boolean;
 }
 
@@ -57,6 +68,7 @@ export interface AdFormatConfig {
     push: boolean;
   };
   testMode: boolean;
+  daily: DailyAdPolicy;
   monetag: NetworkGateConfig;
   rewards: RewardsGateConfig;
 }
@@ -69,7 +81,16 @@ const DEFAULT_AD_CONFIG: AdFormatConfig = {
     interstitial: true,
     push: false,
   },
-  testMode: false,
+  testMode: true,
+  daily: {
+    requiredAdsPerDay: 1,
+    dayTimezone: 'Asia/Dhaka',
+    dayStartHour: 4,
+    minWatchMs: 10000,
+    preloadTimeoutMs: 4000,
+    secondAdMinViewMinutes: 30,
+    adFailureMode: 'allowOnce',
+  },
   monetag: {
     verificationId: MONETAG_DEFAULT_VERIFICATION_ID,
     vignetteZoneId: MONETAG_DEFAULT_VIGNETTE_ZONE_ID,
@@ -89,7 +110,8 @@ const DEFAULT_AD_CONFIG: AdFormatConfig = {
     cooldownMinutes: 180,
     maxPerDevicePerDay: 3,
     unlocksVipChannels: true,
-    anyRewardedAvailable: false,
+    countsTowardDailyPass: true,
+    anyRewardedAvailable: true,
   },
 };
 
@@ -226,6 +248,43 @@ export function getAdRuntimeConfig(): AdFormatConfig {
       push: typeof serverCfg.formats?.push === 'boolean' ? serverCfg.formats.push : DEFAULT_AD_CONFIG.formats.push,
     },
     testMode,
+    daily: {
+      requiredAdsPerDay: clampRuntimeInt(
+        serverCfg.daily?.requiredAdsPerDay ?? staticCfg.daily?.requiredAdsPerDay,
+        1,
+        2,
+        DEFAULT_AD_CONFIG.daily.requiredAdsPerDay
+      ),
+      dayTimezone: 'Asia/Dhaka',
+      dayStartHour: clampRuntimeInt(
+        serverCfg.daily?.dayStartHour ?? staticCfg.daily?.dayStartHour,
+        0,
+        23,
+        DEFAULT_AD_CONFIG.daily.dayStartHour
+      ),
+      minWatchMs: clampRuntimeInt(
+        serverCfg.daily?.minWatchMs ?? staticCfg.daily?.minWatchMs,
+        1000,
+        120000,
+        DEFAULT_AD_CONFIG.daily.minWatchMs
+      ),
+      preloadTimeoutMs: clampRuntimeInt(
+        serverCfg.daily?.preloadTimeoutMs ?? staticCfg.daily?.preloadTimeoutMs,
+        1000,
+        15000,
+        DEFAULT_AD_CONFIG.daily.preloadTimeoutMs
+      ),
+      secondAdMinViewMinutes: clampRuntimeInt(
+        serverCfg.daily?.secondAdMinViewMinutes ?? staticCfg.daily?.secondAdMinViewMinutes,
+        1,
+        720,
+        DEFAULT_AD_CONFIG.daily.secondAdMinViewMinutes
+      ),
+      adFailureMode:
+        (serverCfg.daily?.adFailureMode || staticCfg.daily?.adFailureMode) === 'requireVip'
+          ? 'requireVip'
+          : 'allowOnce',
+    },
     monetag: {
       verificationId,
       vignetteZoneId,
@@ -257,7 +316,14 @@ export function getAdRuntimeConfig(): AdFormatConfig {
         typeof serverCfg.rewards?.unlocksVipChannels === 'boolean'
           ? serverCfg.rewards.unlocksVipChannels
           : true,
-      anyRewardedAvailable: monetagRewarded,
+      countsTowardDailyPass:
+        typeof serverCfg.rewards?.countsTowardDailyPass === 'boolean'
+          ? serverCfg.rewards.countsTowardDailyPass
+          : true,
+      anyRewardedAvailable:
+        typeof serverCfg.rewards?.anyRewardedAvailable === 'boolean'
+          ? Boolean(serverCfg.rewards.anyRewardedAvailable || monetagRewarded)
+          : Boolean(monetagRewarded || testMode),
     },
   };
 }

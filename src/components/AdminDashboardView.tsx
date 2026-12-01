@@ -51,6 +51,18 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
   const [adsSettings, setAdsSettings] = useState<{
     formats: { banner: boolean; sticky: boolean; popunder: boolean; interstitial: boolean; push: boolean };
     testMode: boolean;
+    daily?: {
+      requiredAdsPerDay: number;
+      dayTimezone?: string;
+      dayStartHour: number;
+      minWatchMs: number;
+      preloadTimeoutMs: number;
+      secondAdMinViewMinutes: number;
+      adFailureMode: 'allowOnce' | 'requireVip';
+      failAllowOnceDays: number;
+      maxStartsPerDevicePerDay?: number;
+      maxStartsPerIpPerDay?: number;
+    };
     monetag?: {
       verificationId?: string;
       vignetteZoneId?: string;
@@ -62,7 +74,17 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
     };
   }>({
     formats: { banner: true, sticky: true, popunder: false, interstitial: true, push: false },
-    testMode: false,
+    testMode: true,
+    daily: {
+      requiredAdsPerDay: 1,
+      dayTimezone: 'Asia/Dhaka',
+      dayStartHour: 4,
+      minWatchMs: 10000,
+      preloadTimeoutMs: 4000,
+      secondAdMinViewMinutes: 30,
+      adFailureMode: 'allowOnce',
+      failAllowOnceDays: 7,
+    },
     monetag: {
       verificationId: MONETAG_DEFAULT_VERIFICATION_ID,
       vignetteZoneId: MONETAG_DEFAULT_VIGNETTE_ZONE_ID,
@@ -81,6 +103,15 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
       },
       rewarded: { enabled: false, showFn: null, zoneId: null },
     },
+  });
+  const [dailyDraft, setDailyDraft] = useState<{
+    requiredAdsPerDay: 1 | 2;
+    secondAdMinViewMinutes: number;
+    adFailureMode: 'allowOnce' | 'requireVip';
+  }>({
+    requiredAdsPerDay: 1,
+    secondAdMinViewMinutes: 30,
+    adFailureMode: 'allowOnce',
   });
   const [rewardedShowFnInput, setRewardedShowFnInput] = useState('');
   const [monetagIdsDraft, setMonetagIdsDraft] = useState({
@@ -258,6 +289,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
         if (adsRes.data.settings) {
           const s = adsRes.data.settings;
           setAdsSettings(s);
+          if (s.daily) {
+            setDailyDraft({
+              requiredAdsPerDay: Number(s.daily.requiredAdsPerDay) === 2 ? 2 : 1,
+              secondAdMinViewMinutes: Number(s.daily.secondAdMinViewMinutes ?? 30),
+              adFailureMode: s.daily.adFailureMode === 'requireVip' ? 'requireVip' : 'allowOnce',
+            });
+          }
           setRewardedShowFnInput(String(s.monetag?.rewarded?.showFn || ''));
           setMonetagIdsDraft({
             verificationId: String(s.monetag?.verificationId || MONETAG_DEFAULT_VERIFICATION_ID),
@@ -1616,6 +1654,165 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
             </div>
           </div>
 
+          {/* Daily Free TV Gate Policy (REQUIRED_ADS_PER_DAY = 1 or 2) & Funnel */}
+          <div className="p-5 rounded-xl bg-[#0B132B] border border-white/10 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-black text-white uppercase tracking-wider">
+                  Daily Free TV Pass Policy &amp; Conversion Funnel
+                </h3>
+                <p className="text-xs text-[#94A3B8] mt-0.5">
+                  Configure free daily ad requirement (1 or 2 ads per Dhaka day reset at 04:00) and smooth blocker fallback.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={adsBusy}
+                onClick={async () => {
+                  try {
+                    setAdsBusy(true);
+                    const r = await adminFetch('/api/admin/ads/config', {
+                      method: 'PUT',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        daily: {
+                          requiredAdsPerDay: dailyDraft.requiredAdsPerDay,
+                          secondAdMinViewMinutes: Number(dailyDraft.secondAdMinViewMinutes) || 30,
+                          adFailureMode: dailyDraft.adFailureMode,
+                        },
+                      }),
+                    });
+                    const j = await r.json();
+                    if (!r.ok || !j?.ok) throw new Error(j?.error?.message || 'Failed to save daily ad policy');
+                    if (j?.data) setAdsSettings(j.data);
+                    showBanner('ok', `Daily requirement saved (${dailyDraft.requiredAdsPerDay} ad${dailyDraft.requiredAdsPerDay === 2 ? 's' : ''}/day).`);
+                  } catch (err: any) {
+                    showBanner('err', err?.message || 'Failed to save daily policy');
+                  } finally {
+                    setAdsBusy(false);
+                  }
+                }}
+                className="min-h-[38px] px-4 py-1.5 rounded-lg bg-[#00D9FF]/20 hover:bg-[#00D9FF]/30 border border-[#00D9FF]/45 text-xs font-bold text-[#00D9FF] cursor-pointer disabled:opacity-60"
+              >
+                Save Daily Policy
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="p-3.5 rounded-xl bg-[#050816] border border-white/10 space-y-2">
+                <div className="text-[11px] font-bold text-[#C9D1E0]">Required Ads Per Day</div>
+                <div className="grid grid-cols-2 gap-2">
+                  {([1, 2] as const).map((cnt) => (
+                    <button
+                      key={cnt}
+                      type="button"
+                      onClick={() => setDailyDraft((d) => ({ ...d, requiredAdsPerDay: cnt }))}
+                      className={`min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
+                        dailyDraft.requiredAdsPerDay === cnt
+                          ? 'bg-sky-500/20 border-sky-400 text-sky-300'
+                          : 'bg-[#0B132B] border-white/10 text-[#94A3B8]'
+                      }`}
+                    >
+                      {cnt} Ad{cnt === 2 ? 's' : ''} / Day
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-[#050816] border border-white/10 space-y-2">
+                <label className="block text-[11px] font-bold text-[#C9D1E0]">
+                  2nd Ad Minimum Delay (Minutes)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={720}
+                  value={dailyDraft.secondAdMinViewMinutes}
+                  onChange={(e) =>
+                    setDailyDraft((d) => ({
+                      ...d,
+                      secondAdMinViewMinutes: Math.max(1, Math.min(720, Number(e.target.value) || 30)),
+                    }))
+                  }
+                  className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0B132B] border border-white/15 focus:border-[#00D9FF] text-xs font-mono tabular-nums text-white focus:outline-none"
+                />
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-[#050816] border border-white/10 space-y-2">
+                <div className="text-[11px] font-bold text-[#C9D1E0]">Ad-Block / Load Failure Mode</div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDailyDraft((d) => ({ ...d, adFailureMode: 'allowOnce' }))}
+                    className={`min-h-[38px] px-2.5 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
+                      dailyDraft.adFailureMode === 'allowOnce'
+                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                        : 'bg-[#0B132B] border-white/10 text-[#94A3B8]'
+                    }`}
+                  >
+                    Allow Once
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDailyDraft((d) => ({ ...d, adFailureMode: 'requireVip' }))}
+                    className={`min-h-[38px] px-2.5 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
+                      dailyDraft.adFailureMode === 'requireVip'
+                        ? 'bg-amber-500/20 border-amber-400 text-amber-300'
+                        : 'bg-[#0B132B] border-white/10 text-[#94A3B8]'
+                    }`}
+                  >
+                    Require VIP
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {adsReport?.funnel?.recommendation && (
+              <div className="p-3 rounded-lg bg-amber-500/15 border border-amber-400/45 text-xs text-amber-200">
+                {adsReport.funnel.recommendation}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5">
+              <div className="p-3 rounded-lg bg-[#050816] border border-white/10">
+                <div className="text-[10px] font-mono uppercase text-[#94A3B8]">Passes Today</div>
+                <div className="text-lg font-black text-emerald-400 tabular-nums">
+                  {Number(adsReport?.daily?.passesToday || 0).toLocaleString()}
+                </div>
+              </div>
+              <div className="p-3 rounded-lg bg-[#050816] border border-white/10">
+                <div className="text-[10px] font-mono uppercase text-[#94A3B8]">Gate Shown</div>
+                <div className="text-lg font-black text-white tabular-nums">
+                  {Number(adsReport?.funnel?.gateShown || 0).toLocaleString()}
+                </div>
+              </div>
+              <div className="p-3 rounded-lg bg-[#050816] border border-white/10">
+                <div className="text-[10px] font-mono uppercase text-[#94A3B8]">Completed</div>
+                <div className="text-lg font-black text-sky-400 tabular-nums">
+                  {Number(adsReport?.funnel?.adCompleted || 0).toLocaleString()}
+                </div>
+              </div>
+              <div className="p-3 rounded-lg bg-[#050816] border border-white/10">
+                <div className="text-[10px] font-mono uppercase text-[#94A3B8]">Completion Rate</div>
+                <div className="text-lg font-black text-emerald-300 tabular-nums">
+                  {Number(adsReport?.funnel?.completionRatePercent || 0)}%
+                </div>
+              </div>
+              <div className="p-3 rounded-lg bg-[#050816] border border-white/10">
+                <div className="text-[10px] font-mono uppercase text-[#94A3B8]">Drop-Off</div>
+                <div className="text-lg font-black text-amber-300 tabular-nums">
+                  {Number(adsReport?.funnel?.dropOffPercent || 0)}%
+                </div>
+              </div>
+              <div className="p-3 rounded-lg bg-[#050816] border border-white/10">
+                <div className="text-[10px] font-mono uppercase text-[#94A3B8]">Grace Grants</div>
+                <div className="text-lg font-black text-slate-300 tabular-nums">
+                  {Number(adsReport?.daily?.failGrantsToday || 0).toLocaleString()}
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div className="p-5 rounded-xl bg-[#0B132B] border border-white/10 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -1758,7 +1955,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                   Rewarded 1-Hour VIP Controls &amp; Network Policy
                 </h3>
                 <p className="text-xs text-[#94A3B8] mt-0.5">
-                  Stored Monetag smartlinks are active in Free Mode (showRegularAds ON, testMode OFF) and completely hidden for VIP and active 1-hour reward users.
+                  Starts safely in Test Mode (ON) with simulated previews; switch Test Mode OFF anytime to activate Monetag smartlinks in Free Mode. Paid VIP and 1-hour reward users never see ads.
                 </p>
               </div>
             </div>

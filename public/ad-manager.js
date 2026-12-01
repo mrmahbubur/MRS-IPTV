@@ -33,7 +33,16 @@
       interstitial: true,
       push: false
     },
-    testMode: false,
+    testMode: true,
+    daily: {
+      requiredAdsPerDay: 1,
+      dayTimezone: 'Asia/Dhaka',
+      dayStartHour: 4,
+      minWatchMs: 10000,
+      preloadTimeoutMs: 4000,
+      secondAdMinViewMinutes: 30,
+      adFailureMode: 'allowOnce'
+    },
     monetag: {
       verificationId: 'fa9656182dbc7301dcd9a2326441dcf3',
       vignetteZoneId: '11242067',
@@ -61,7 +70,8 @@
       cooldownMinutes: 180,
       maxPerDevicePerDay: 3,
       unlocksVipChannels: true,
-      anyRewardedAvailable: false
+      countsTowardDailyPass: true,
+      anyRewardedAvailable: true
     }
   };
 
@@ -963,6 +973,9 @@
     }
     if (data && typeof data.testMode === 'boolean') {
       serverFormatConfig.testMode = data.testMode;
+    }
+    if (data && data.daily) {
+      serverFormatConfig.daily = Object.assign({}, serverFormatConfig.daily || {}, data.daily);
     }
     if (data && data.monetag) {
       serverFormatConfig.monetag = Object.assign({}, serverFormatConfig.monetag, data.monetag, {

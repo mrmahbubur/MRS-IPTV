@@ -333,6 +333,8 @@ async function startServer() {
     'x-admin-token',
     'x-ingest-key',
     'x-device-id',
+    'x-daily-token',
+    'x-vip-token',
     'x-google-access-token',
     'x-metrics-token',
     'Idempotency-Key',
@@ -351,7 +353,15 @@ async function startServer() {
     if (idempotencyKey !== undefined && !CUSTOM_ID_HEADER_RE.test(idempotencyKey.trim())) {
       return res.status(400).json({ error: 'Invalid Idempotency-Key header format' });
     }
-    for (const hName of ['x-admin-token', 'x-metrics-token', 'x-ingest-key', 'x-google-access-token', 'x-requested-with']) {
+    for (const hName of [
+      'x-admin-token',
+      'x-metrics-token',
+      'x-ingest-key',
+      'x-daily-token',
+      'x-vip-token',
+      'x-google-access-token',
+      'x-requested-with',
+    ]) {
       const val = req.get(hName);
       if (val !== undefined && (CONTROL_CHAR_RE.test(val) || val.length > 4096)) {
         return res.status(400).json({ error: `Invalid ${hName} header` });

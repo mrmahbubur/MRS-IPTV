@@ -113,6 +113,8 @@ const entitlement = (row, deviceId, extra = {}) => {
   const daysRemaining = Math.max(0, Math.ceil((Date.parse(expiresIso) - Date.now()) / 86400_000));
   return {
     active: true,
+    kind: 'vip',
+    tier: 'vip',
     plan: plan.id,
     planLabel: plan.label,
     months: plan.months,
@@ -125,6 +127,7 @@ const entitlement = (row, deviceId, extra = {}) => {
     email: extra.email,
     token: signToken({
       v: extra.v || 1,
+      kind: 'vip',
       cid: row.id,
       eid: extra.entitlementId || null,
       dev: hashDevice(deviceId),
@@ -134,6 +137,50 @@ const entitlement = (row, deviceId, extra = {}) => {
     }),
   };
 };
+
+/**
+ * Computes the Asia/Dhaka (UTC+6) daily ad-gate window starting at dayStartHour (default 04:00).
+ * A day runs [dayStartHour:00 Dhaka, next day dayStartHour:00 Dhaka).
+ */
+export function getDhakaDayWindow(dayStartHour = config.daily?.dayStartHour ?? 4, nowMs = Date.now()) {
+  const cleanHour = Math.min(23, Math.max(0, Number.isFinite(Number(dayStartHour)) ? Math.trunc(Number(dayStartHour)) : 4));
+  const DHAKA_OFFSET_MS = 6 * 60 * 60 * 1000;
+  const dhakaNow = new Date(nowMs + DHAKA_OFFSET_MS);
+  const dhakaHour = dhakaNow.getUTCHours();
+
+  // If before dayStartHour in Dhaka, still belongs to previous Dhaka calendar day
+  const shifted = new Date(nowMs + DHAKA_OFFSET_MS - (dhakaHour < cleanHour ? 24 * 60 * 60 * 1000 : 0));
+  const year = shifted.getUTCFullYear();
+  const month = shifted.getUTCMonth();
+  const date = shifted.getUTCDate();
+
+  const day = `${year}-${String(month + 1).padStart(2, '0')}-${String(date).padStart(2, '0')}`;
+  const dayStartMs = Date.UTC(year, month, date, cleanHour, 0, 0, 0) - DHAKA_OFFSET_MS;
+  const dayEndMs = dayStartMs + 24 * 60 * 60 * 1000;
+
+  return {
+    day,
+    dayStartHour: cleanHour,
+    dayStartMs,
+    dayEndMs,
+    dayStartIso: new Date(dayStartMs).toISOString(),
+    dayEndIso: new Date(dayEndMs).toISOString(),
+  };
+}
+
+export function issueDailyPassToken({ deviceId, deviceHash: explicitHash, day, adsDone, adsRequired, expiresAtMs }) {
+  const devHash = explicitHash || hashDevice(deviceId);
+  const expUnix = Math.floor(Number(expiresAtMs) / 1000);
+  return signToken({
+    v: 1,
+    kind: 'daily',
+    dev: devHash,
+    day: String(day),
+    adsDone: Number(adsDone || 1),
+    req: Number(adsRequired || 1),
+    exp: expUnix,
+  });
+}
 
 const fail = (status, code, message, friendlyCode = null) => ({
   ok: false,
@@ -411,6 +458,40 @@ export function checkEntitlement({ token, deviceId }) {
   }
   deviceId = cleanDeviceId;
 
+  // 0. Daily Free TV Pass Token (kind: 'daily', tier: 'daily')
+  if (p.kind === 'daily') {
+    const dayStr = String(p.day || '').trim();
+    if (!dayStr) {
+      return fail(401, 'invalid_token', 'Invalid daily pass token', 'INVALID_CODE');
+    }
+    const row = get('SELECT * FROM daily_passes WHERE device_hash=? AND day=?', p.dev, dayStr);
+    if (!row || !row.pass_expires_at || Number(row.pass_expires_at) <= Date.now()) {
+      return fail(410, 'expired', 'Your daily free TV pass has expired', 'EXPIRED');
+    }
+    if (Number(row.ads_done || 0) <= 0 && Number(row.fail_grants_used || 0) <= 0) {
+      return fail(403, 'not_active', 'Daily free pass is not active', 'REVOKED');
+    }
+    const expiresIso = new Date(Number(row.pass_expires_at)).toISOString();
+    return {
+      ok: true,
+      kind: 'daily',
+      tier: 'daily',
+      active: false,
+      hasDailyPass: true,
+      plan: 'daily',
+      planCode: 'daily',
+      planLabel: 'Daily Free TV Pass',
+      day: dayStr,
+      adsDone: Number(row.ads_done || 0),
+      adsRequired: Number(p.req || 1),
+      stage1At: row.stage1_at ? Number(row.stage1_at) : null,
+      failGrantsUsed: Number(row.fail_grants_used || 0),
+      expiresAt: expiresIso,
+      unlocksVipChannels: false,
+      token,
+    };
+  }
+
   // 1. Rewarded / Sponsor Reward 1-Hour VIP Grant Tokens
   if (p.kind === 'reward' || p.kind === 'sponsor_reward') {
     const grantId = Number(p.gid);
@@ -427,7 +508,8 @@ export function checkEntitlement({ token, deviceId }) {
     const resolvedPlan = p.plan === 'sponsor_reward' ? 'sponsor_reward' : 'reward1h';
     return {
       ok: true,
-      kind: p.kind,
+      kind: 'reward',
+      tier: 'reward',
       grantId: grant.id,
       active: true,
       plan: resolvedPlan,
@@ -477,6 +559,54 @@ export function checkEntitlement({ token, deviceId }) {
 
 export function getEntitlementStatus({ token, deviceId }) {
   return checkEntitlement({ token, deviceId });
+}
+
+/**
+ * Resolves the authoritative 4-tier state ('vip' | 'reward' | 'daily' | 'none') from verified tokens.
+ * Tokens must match the provided deviceId hash and remain unexpired/unrevoked in SQLite.
+ */
+export function resolveRequestTier({ vipToken = '', dailyToken = '', deviceId = '' }) {
+  const cleanVip = String(vipToken || '').trim();
+  const cleanDaily = String(dailyToken || '').trim();
+  let vipResult = null;
+  let dailyResult = null;
+
+  if (cleanVip) {
+    vipResult = checkEntitlement({ token: cleanVip, deviceId });
+    if (vipResult?.ok) {
+      return {
+        tier: vipResult.tier || (vipResult.kind === 'reward' ? 'reward' : vipResult.kind === 'daily' ? 'daily' : 'vip'),
+        active: Boolean(vipResult.active),
+        expiresAt: vipResult.expiresAt || null,
+        entitlement: vipResult,
+        vipFailure: null,
+        dailyFailure: null,
+      };
+    }
+  }
+
+  if (cleanDaily) {
+    dailyResult = checkEntitlement({ token: cleanDaily, deviceId });
+    if (dailyResult?.ok && dailyResult.tier === 'daily') {
+      return {
+        tier: 'daily',
+        active: false,
+        expiresAt: dailyResult.expiresAt || null,
+        entitlement: dailyResult,
+        vipFailure: vipResult && !vipResult.ok ? vipResult : null,
+        dailyFailure: null,
+      };
+    }
+  }
+
+  return {
+    tier: 'none',
+    active: false,
+    expiresAt: null,
+    entitlement: null,
+    vipFailure: vipResult && !vipResult.ok ? vipResult : null,
+    dailyFailure: dailyResult && !dailyResult.ok ? dailyResult : null,
+  };
 }
 
 export function removeRegisteredDevice({ token, deviceHash, deviceId }) {

@@ -49,6 +49,13 @@ import { setBackendDetectedCountry } from './lib/geoChannelNumbering';
 import { useRemoteConfig } from './hooks/useRemoteConfig';
 import { useBroadcastTheme } from './lib/themeSystem';
 import { useAdGate, getAdGateState, getAdRuntimeConfig } from './lib/useAdGate';
+import { DailyAdGateModal } from './components/DailyAdGateModal';
+import {
+  useDailyAdGate,
+  evaluateDailyGateNeed,
+  DailyGateTrigger,
+  DailyPassState,
+} from './lib/dailyAdGate';
 
 
 const VideoPlayer = lazy(() => import('./components/VideoPlayer'));
@@ -65,6 +72,7 @@ export default function App() {
     dismissRewardExpiredNotice,
     adConfig,
   } = useAdGate();
+  const { dailyStatus, refreshDailyStatus } = useDailyAdGate();
   const [channels, setChannels] = useState<Channel[]>(() => {
     try {
       const cached = localStorage.getItem('shahintv_channels_cache');
@@ -232,15 +240,35 @@ export default function App() {
     setSearchHistory([]);
   }, []);
 
-  // Ad System States - Option 1: Rewarded User-Initiated Sponsor Gateway
-  const [channelPlayCount, setChannelPlayCount] = useState(0);
+  // Friendly Daily Ad Gate & Optional Interstitial State
+  const [isDailyGateOpen, setIsDailyGateOpen] = useState(false);
+  const [dailyGateTargetChannel, setDailyGateTargetChannel] = useState<Channel | null>(null);
+  const [dailyGateTrigger, setDailyGateTrigger] = useState<DailyGateTrigger>('first_play');
+  const [dailyGateAdNumber, setDailyGateAdNumber] = useState(1);
+  const [dailyGateAdsRequired, setDailyGateAdsRequired] = useState(1);
   const [isRewardedAdOpen, setIsRewardedAdOpen] = useState(false);
-  const [rewardedAdTitle, setRewardedAdTitle] = useState("Preparing Your Live Stream");
+  const [rewardedAdTitle] = useState("Preparing Your Live Stream");
   const [pendingPlayAction, setPendingPlayAction] = useState<(() => void) | null>(null);
+
+  const handleDailyGateUnlocked = useCallback((_updatedDaily?: DailyPassState) => {
+    setIsDailyGateOpen(false);
+    setDailyGateTargetChannel(null);
+    if (pendingPlayAction) {
+      const action = pendingPlayAction;
+      setPendingPlayAction(null);
+      action();
+    }
+    refreshDailyStatus().catch(() => {});
+  }, [pendingPlayAction, refreshDailyStatus]);
+
+  const handleDailyGateCancel = useCallback(() => {
+    setIsDailyGateOpen(false);
+    setDailyGateTargetChannel(null);
+    setPendingPlayAction(null);
+  }, []);
 
   const handleProceedAfterAd = useCallback(() => {
     setIsRewardedAdOpen(false);
-    setChannelPlayCount(0);
     if (pendingPlayAction) {
       const action = pendingPlayAction;
       setPendingPlayAction(null);
@@ -248,13 +276,18 @@ export default function App() {
     }
   }, [pendingPlayAction]);
 
-  // Live Channel Ad Check Helper (Remote Config + Ad Gate driven; never interrupts VIP or protected views)
-  const triggerChannelAdCheckAndExecute = useCallback((onSuccessPlay: () => void) => {
-    if (!isFreeMode || !adConfig.formats.interstitial || !remoteConfig.adsConfig.enabled) {
+  // Friendly Daily TV Ad Check (1 ad/day by default, configurable to 2; never interrupts VIP, 1h Reward VIP, or already-unlocked daily pass users)
+  const triggerChannelAdCheckAndExecute = useCallback((channel: Channel, onSuccessPlay: () => void) => {
+    if (!isFreeMode) {
       onSuccessPlay();
       return;
     }
-    if (document.documentElement.dataset.mrsModalOpen === '1' || isAccountModalOpen || isLegalModalOpen || activeView === 'admin') {
+    if (
+      document.documentElement.dataset.mrsModalOpen === '1' ||
+      isAccountModalOpen ||
+      isLegalModalOpen ||
+      activeView === 'admin'
+    ) {
       onSuccessPlay();
       return;
     }
@@ -264,18 +297,19 @@ export default function App() {
       return;
     }
 
-    const threshold = Math.max(remoteConfig.adsConfig.channelPlayThreshold || 2, 2);
-    if (channelPlayCount >= threshold && canTriggerInterstitialAd()) {
-      setChannelPlayCount(0);
+    const gateCheck = evaluateDailyGateNeed(dailyStatus);
+    if (gateCheck.needed) {
+      setDailyGateTargetChannel(channel);
+      setDailyGateTrigger(gateCheck.trigger);
+      setDailyGateAdNumber(gateCheck.adNumber);
+      setDailyGateAdsRequired(gateCheck.adsRequired);
       setPendingPlayAction(() => onSuccessPlay);
-      setRewardedAdTitle("Unlocking Live Stream Channel");
-      setIsRewardedAdOpen(true);
+      setIsDailyGateOpen(true);
       return;
     }
 
-    setChannelPlayCount(prev => prev + 1);
     onSuccessPlay();
-  }, [channelPlayCount, remoteConfig.adsConfig, isFreeMode, adConfig.formats.interstitial, isAccountModalOpen, isLegalModalOpen, activeView]);
+  }, [dailyStatus, isFreeMode, isAccountModalOpen, isLegalModalOpen, activeView]);
 
   useEffect(() => {
     try {
@@ -746,8 +780,12 @@ export default function App() {
       const isPlayerActive = root.dataset.mrsPlayerActive === '1';
       const isModalOpen = root.dataset.mrsModalOpen === '1';
       const currentView = root.dataset.mrsView || '';
+      const dailyCleared = dailyStatus.adsDone >= dailyStatus.adsRequired;
       if (
         gate === 'free' &&
+        !cfg.testMode &&
+        !dailyCleared &&
+        !isDailyGateOpen &&
         cfg.formats.interstitial &&
         !current.isActive &&
         !current.isAdFree &&
@@ -761,7 +799,7 @@ export default function App() {
     }, 5 * 60 * 1000);
 
     return () => clearTimeout(timer);
-  }, []);
+  }, [dailyStatus.adsDone, dailyStatus.adsRequired, isDailyGateOpen]);
 
   // Sync player, modal, and active view markers onto <html> for the central ad-manager.js gate
   useEffect(() => {
@@ -769,6 +807,7 @@ export default function App() {
       const root = document.documentElement;
       root.dataset.mrsPlayerActive = selectedChannel ? '1' : '0';
       const anyProtectedModal = Boolean(
+        isDailyGateOpen ||
         isPremiumModalOpen ||
         isAccountModalOpen ||
         isLegalModalOpen ||
@@ -783,6 +822,7 @@ export default function App() {
     } catch {}
   }, [
     selectedChannel,
+    isDailyGateOpen,
     isPremiumModalOpen,
     isAccountModalOpen,
     isLegalModalOpen,
@@ -838,7 +878,7 @@ export default function App() {
 
     setActivePlaylistContext(context);
 
-    triggerChannelAdCheckAndExecute(() => {
+    triggerChannelAdCheckAndExecute(channel, () => {
       setIsAppPip(false);
       setSelectedChannel(channel);
     });
@@ -1387,8 +1427,24 @@ export default function App() {
         onClose={() => setIsMonthlyReportOpen(false)}
       />
 
-      {/* Automated 5-Minute VIP Pass Promotion Ad Overlay (Free Mode Only) */}
+      {/* Friendly Daily Free TV Ad Gate (1 ad/day default, configurable to 2; Free Mode Only) */}
       {isFreeMode && (
+        <DailyAdGateModal
+          isOpen={isDailyGateOpen}
+          trigger={dailyGateTrigger}
+          adNumber={dailyGateAdNumber}
+          adsRequired={dailyGateAdsRequired}
+          targetChannel={dailyGateTargetChannel}
+          adFreeState={adFreeState}
+          onUnlocked={handleDailyGateUnlocked}
+          onCancel={handleDailyGateCancel}
+          onOpenVipModal={() => setIsPremiumModalOpen(true)}
+          onRewardedGranted={(newState) => setAdFreeState(newState)}
+        />
+      )}
+
+      {/* Automated 5-Minute VIP Pass Promotion Ad Overlay (Only before Daily Pass is earned, Free Mode Only) */}
+      {isFreeMode && !isDailyGateOpen && dailyStatus.adsDone < dailyStatus.adsRequired && (
         <ModernAdModal
           isOpen={isFiveMinAdVisible}
           onClose={() => setIsFiveMinAdVisible(false)}
@@ -1401,8 +1457,8 @@ export default function App() {
         />
       )}
 
-      {/* 1-Hour Localized Visual Image Ad Reminder (5-Second Auto-Dismiss, Free Mode Only) */}
-      {isFreeMode && (
+      {/* Non-intrusive 1-Hour Visual Ad Reminder (Suppressed once Daily Pass is active, Free Mode Only) */}
+      {isFreeMode && !isDailyGateOpen && dailyStatus.adsDone < dailyStatus.adsRequired && (
         <HourlyAdReminderOverlay
           adFreeState={adFreeState}
           onRewardedGranted={(newState) => setAdFreeState(newState)}

@@ -10,7 +10,7 @@
 
   win.MRS_ADS_CONFIG = {
     apiBaseUrl: '',
-    testMode: false,
+    testMode: true,
 
     excludedViews: ['checkout', 'activate', 'account', 'support', 'legal', 'admin'],
     excludedPages: ['/checkout', '/activate', '/account', '/support', '/legal', '/admin'],
@@ -65,12 +65,23 @@
       }
     },
 
+    daily: {
+      requiredAdsPerDay: 1,
+      dayTimezone: 'Asia/Dhaka',
+      dayStartHour: 4,
+      minWatchMs: 10000,
+      preloadTimeoutMs: 4000,
+      secondAdMinViewMinutes: 30,
+      adFailureMode: 'allowOnce'
+    },
+
     rewards: {
       durationMinutes: 60,
       minWatchMs: 15000,
       cooldownMinutes: 180,
       maxPerDevicePerDay: 3,
-      unlocksVipChannels: true
+      unlocksVipChannels: true,
+      countsTowardDailyPass: true
     },
 
     caps: {

@@ -1,7 +1,14 @@
 import crypto from 'node:crypto';
 import express, { Request, Response } from 'express';
 import { db, get, all, run, nowIso, tx } from './mrs-iptv-backend/src/db.js';
-import { getEntitlementStatus, hashDevice, sanitizeDeviceId, signToken } from './mrs-iptv-backend/src/redeem.js';
+import {
+  getDhakaDayWindow,
+  hashDevice,
+  issueDailyPassToken,
+  resolveRequestTier,
+  sanitizeDeviceId,
+  signToken,
+} from './mrs-iptv-backend/src/redeem.js';
 import { config as backendConfig } from './mrs-iptv-backend/src/config.js';
 import { requireAdmin } from '../src/middleware/auth.js';
 import { getTrustedClientIp } from './clientIp.js';
@@ -45,6 +52,19 @@ export const MONETAG_ZONES: MonetagZoneEntry[] = MONETAG_CANONICAL_ZONES.map((z)
 
 export type { MonetagAdCapsPolicy };
 
+export interface DailyAdPolicy {
+  requiredAdsPerDay: number;
+  dayTimezone: 'Asia/Dhaka';
+  dayStartHour: number;
+  minWatchMs: number;
+  preloadTimeoutMs: number;
+  secondAdMinViewMinutes: number;
+  adFailureMode: 'allowOnce' | 'requireVip';
+  failAllowOnceDays: number;
+  maxStartsPerDevicePerDay: number;
+  maxStartsPerIpPerDay: number;
+}
+
 export interface AdSettings {
   formats: {
     banner: boolean;
@@ -54,6 +74,7 @@ export interface AdSettings {
     push: boolean;
   };
   testMode: boolean;
+  daily: DailyAdPolicy;
   monetag: {
     verificationId: string;
     vignetteZoneId: string;
@@ -68,6 +89,18 @@ export interface AdSettings {
       zoneId: string | null;
     };
   };
+}
+
+export class AdPolicyValidationError extends Error {
+  status: number;
+  code: string;
+  field?: string;
+  constructor(status: number, code: string, message: string, field?: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.field = field;
+  }
 }
 
 export function sanitizeShowFn(raw: unknown): string | null {
@@ -208,6 +241,24 @@ function validateCapInput(raw: unknown, key: CapKey): number {
   return n === 0 ? 0 : n;
 }
 
+function validateIntRange(raw: unknown, min: number, max: number, fieldName: string): number {
+  let n = NaN;
+  if (typeof raw === 'number') {
+    n = raw;
+  } else if (typeof raw === 'string' && /^-?\d+$/.test(raw.trim())) {
+    n = Number(raw.trim());
+  }
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < min || n > max) {
+    throw new AdPolicyValidationError(
+      400,
+      'invalid_ad_config',
+      `${fieldName} must be an integer between ${min} and ${max}.`,
+      fieldName
+    );
+  }
+  return n;
+}
+
 function getDefaultCapsFromEnv(): MonetagAdCapsPolicy {
   const r = backendConfig.rewards || ({} as any);
   return {
@@ -222,6 +273,22 @@ function getDefaultCapsFromEnv(): MonetagAdCapsPolicy {
   };
 }
 
+function getDefaultDailyFromEnv(): DailyAdPolicy {
+  const d = (backendConfig as any).daily || {};
+  return {
+    requiredAdsPerDay: Math.min(2, Math.max(1, Number(d.requiredAdsPerDay ?? 1) || 1)),
+    dayTimezone: 'Asia/Dhaka',
+    dayStartHour: Math.min(23, Math.max(0, Number(d.dayStartHour ?? 4))),
+    minWatchMs: Math.min(120000, Math.max(1000, Number(d.minWatchMs ?? 10000))),
+    preloadTimeoutMs: Math.min(15000, Math.max(1000, Number(d.preloadTimeoutMs ?? 4000))),
+    secondAdMinViewMinutes: Math.min(720, Math.max(1, Number(d.secondAdMinViewMinutes ?? 30))),
+    adFailureMode: d.adFailureMode === 'requireVip' ? 'requireVip' : 'allowOnce',
+    failAllowOnceDays: Math.min(90, Math.max(1, Number(d.failAllowOnceDays ?? 7))),
+    maxStartsPerDevicePerDay: Math.min(50, Math.max(1, Number(d.maxStartsPerDevicePerDay ?? 4))),
+    maxStartsPerIpPerDay: Math.min(500, Math.max(1, Number(d.maxStartsPerIpPerDay ?? 30))),
+  };
+}
+
 const DEFAULT_AD_SETTINGS: AdSettings = {
   formats: {
     banner: typeof backendConfig.rewards?.monetagBannerEnabled === 'boolean' ? backendConfig.rewards.monetagBannerEnabled : true,
@@ -230,7 +297,8 @@ const DEFAULT_AD_SETTINGS: AdSettings = {
     interstitial: typeof backendConfig.rewards?.monetagInterstitialEnabled === 'boolean' ? backendConfig.rewards.monetagInterstitialEnabled : true,
     push: Boolean(backendConfig.rewards?.monetagPushEnabled),
   },
-  testMode: typeof backendConfig.rewards?.adsTestMode === 'boolean' ? backendConfig.rewards.adsTestMode : false,
+  testMode: typeof backendConfig.rewards?.adsTestMode === 'boolean' ? backendConfig.rewards.adsTestMode : true,
+  daily: getDefaultDailyFromEnv(),
   monetag: {
     verificationId:
       sanitizeMonetagVerificationIdStrict(backendConfig.rewards?.monetagVerificationId) ||
@@ -261,6 +329,7 @@ export function getAdSettings(): AdSettings {
     if (row?.value_json) {
       const parsed = JSON.parse(row.value_json);
       const parsedCaps = parsed.monetag?.caps || {};
+      const parsedDaily = parsed.daily || {};
       const parsedVerId = sanitizeMonetagVerificationIdStrict(parsed.monetag?.verificationId);
       const parsedVigZone = sanitizeZoneId(parsed.monetag?.vignetteZoneId);
       const parsedIntZone = sanitizeZoneId(parsed.monetag?.interstitialZoneId);
@@ -282,6 +351,42 @@ export function getAdSettings(): AdSettings {
           push: typeof parsed.formats?.push === 'boolean' ? parsed.formats.push : DEFAULT_AD_SETTINGS.formats.push,
         },
         testMode: typeof parsed.testMode === 'boolean' ? parsed.testMode : DEFAULT_AD_SETTINGS.testMode,
+        daily: {
+          requiredAdsPerDay:
+            parsedDaily.requiredAdsPerDay !== undefined
+              ? Math.min(2, Math.max(1, Math.trunc(Number(parsedDaily.requiredAdsPerDay) || 1)))
+              : DEFAULT_AD_SETTINGS.daily.requiredAdsPerDay,
+          dayTimezone: 'Asia/Dhaka',
+          dayStartHour:
+            parsedDaily.dayStartHour !== undefined
+              ? Math.min(23, Math.max(0, Math.trunc(Number(parsedDaily.dayStartHour))))
+              : DEFAULT_AD_SETTINGS.daily.dayStartHour,
+          minWatchMs:
+            parsedDaily.minWatchMs !== undefined
+              ? Math.min(120000, Math.max(1000, Math.trunc(Number(parsedDaily.minWatchMs))))
+              : DEFAULT_AD_SETTINGS.daily.minWatchMs,
+          preloadTimeoutMs:
+            parsedDaily.preloadTimeoutMs !== undefined
+              ? Math.min(15000, Math.max(1000, Math.trunc(Number(parsedDaily.preloadTimeoutMs))))
+              : DEFAULT_AD_SETTINGS.daily.preloadTimeoutMs,
+          secondAdMinViewMinutes:
+            parsedDaily.secondAdMinViewMinutes !== undefined
+              ? Math.min(720, Math.max(1, Math.trunc(Number(parsedDaily.secondAdMinViewMinutes))))
+              : DEFAULT_AD_SETTINGS.daily.secondAdMinViewMinutes,
+          adFailureMode: parsedDaily.adFailureMode === 'requireVip' ? 'requireVip' : 'allowOnce',
+          failAllowOnceDays:
+            parsedDaily.failAllowOnceDays !== undefined
+              ? Math.min(90, Math.max(1, Math.trunc(Number(parsedDaily.failAllowOnceDays))))
+              : DEFAULT_AD_SETTINGS.daily.failAllowOnceDays,
+          maxStartsPerDevicePerDay:
+            parsedDaily.maxStartsPerDevicePerDay !== undefined
+              ? Math.min(50, Math.max(1, Math.trunc(Number(parsedDaily.maxStartsPerDevicePerDay))))
+              : DEFAULT_AD_SETTINGS.daily.maxStartsPerDevicePerDay,
+          maxStartsPerIpPerDay:
+            parsedDaily.maxStartsPerIpPerDay !== undefined
+              ? Math.min(500, Math.max(1, Math.trunc(Number(parsedDaily.maxStartsPerIpPerDay))))
+              : DEFAULT_AD_SETTINGS.daily.maxStartsPerIpPerDay,
+        },
         monetag: {
           verificationId: parsedVerId || DEFAULT_AD_SETTINGS.monetag.verificationId,
           vignetteZoneId: parsedVigZone || DEFAULT_AD_SETTINGS.monetag.vignetteZoneId,
@@ -340,18 +445,6 @@ export function getAdSettings(): AdSettings {
   return JSON.parse(JSON.stringify(DEFAULT_AD_SETTINGS));
 }
 
-export class AdPolicyValidationError extends Error {
-  status: number;
-  code: string;
-  field?: string;
-  constructor(status: number, code: string, message: string, field?: string) {
-    super(message);
-    this.status = status;
-    this.code = code;
-    this.field = field;
-  }
-}
-
 function validateBooleanField(raw: unknown, fallback: boolean, fieldName: string): boolean {
   if (raw === undefined) return fallback;
   if (typeof raw !== 'boolean') {
@@ -360,8 +453,27 @@ function validateBooleanField(raw: unknown, fallback: boolean, fieldName: string
   return raw;
 }
 
-const ALLOWED_ROOT_CONFIG_KEYS = new Set(['formats', 'testMode', 'monetag']);
+const ALLOWED_ROOT_CONFIG_KEYS = new Set([
+  'formats',
+  'testMode',
+  'daily',
+  'requiredAdsPerDay',
+  'REQUIRED_ADS_PER_DAY',
+  'adFailureMode',
+  'monetag',
+]);
 const ALLOWED_FORMATS_KEYS = new Set(['banner', 'sticky', 'popunder', 'interstitial', 'push']);
+const ALLOWED_DAILY_KEYS = new Set([
+  'requiredAdsPerDay',
+  'dayStartHour',
+  'minWatchMs',
+  'preloadTimeoutMs',
+  'secondAdMinViewMinutes',
+  'adFailureMode',
+  'failAllowOnceDays',
+  'maxStartsPerDevicePerDay',
+  'maxStartsPerIpPerDay',
+]);
 const ALLOWED_MONETAG_KEYS = new Set([
   'verificationId',
   'vignetteZoneId',
@@ -425,6 +537,10 @@ function assertAllowedKeys(obj: Record<string, any>, allowed: Set<string>, field
 export function saveAdSettings(partial: {
   formats?: Partial<AdSettings['formats']>;
   testMode?: boolean;
+  requiredAdsPerDay?: number;
+  REQUIRED_ADS_PER_DAY?: number;
+  adFailureMode?: 'allowOnce' | 'requireVip';
+  daily?: Partial<DailyAdPolicy>;
   monetag?: {
     verificationId?: string;
     vignetteZoneId?: string;
@@ -446,6 +562,9 @@ export function saveAdSettings(partial: {
   const inFormats = assertNonEmptyPlainObjectIfDefined(rootObj.formats, 'formats');
   if (inFormats) assertAllowedKeys(inFormats, ALLOWED_FORMATS_KEYS, 'formats');
 
+  const inDaily = assertNonEmptyPlainObjectIfDefined(rootObj.daily, 'daily');
+  if (inDaily) assertAllowedKeys(inDaily, ALLOWED_DAILY_KEYS, 'daily');
+
   const inMonetag = assertNonEmptyPlainObjectIfDefined(rootObj.monetag, 'monetag');
   if (inMonetag) assertAllowedKeys(inMonetag, ALLOWED_MONETAG_KEYS, 'monetag');
 
@@ -461,6 +580,32 @@ export function saveAdSettings(partial: {
     ? assertNonEmptyPlainObjectIfDefined(inMonetag.rewarded, 'monetag.rewarded')
     : undefined;
   if (inRewarded) assertAllowedKeys(inRewarded, ALLOWED_REWARDED_KEYS, 'monetag.rewarded');
+
+  const rawReqAds =
+    inDaily?.requiredAdsPerDay !== undefined
+      ? inDaily.requiredAdsPerDay
+      : rootObj.requiredAdsPerDay !== undefined
+        ? rootObj.requiredAdsPerDay
+        : rootObj.REQUIRED_ADS_PER_DAY;
+  const nextRequiredAdsPerDay =
+    rawReqAds !== undefined
+      ? validateIntRange(rawReqAds, 1, 2, 'daily.requiredAdsPerDay')
+      : current.daily.requiredAdsPerDay;
+
+  const rawFailMode =
+    inDaily?.adFailureMode !== undefined ? inDaily.adFailureMode : rootObj.adFailureMode;
+  let nextAdFailureMode = current.daily.adFailureMode;
+  if (rawFailMode !== undefined) {
+    if (rawFailMode !== 'allowOnce' && rawFailMode !== 'requireVip') {
+      throw new AdPolicyValidationError(
+        400,
+        'invalid_ad_config',
+        'daily.adFailureMode must be "allowOnce" or "requireVip".',
+        'daily.adFailureMode'
+      );
+    }
+    nextAdFailureMode = rawFailMode;
+  }
 
   const hasFlatInterstitial = Boolean(
     inMonetag && 'interstitialZoneId' in inMonetag && inMonetag.interstitialZoneId !== undefined
@@ -510,6 +655,39 @@ export function saveAdSettings(partial: {
       push: validateBooleanField(inFormats?.push, current.formats.push, 'formats.push'),
     },
     testMode: validateBooleanField(partial.testMode, current.testMode, 'testMode'),
+    daily: {
+      requiredAdsPerDay: nextRequiredAdsPerDay,
+      dayTimezone: 'Asia/Dhaka',
+      dayStartHour:
+        inDaily && 'dayStartHour' in inDaily && inDaily.dayStartHour !== undefined
+          ? validateIntRange(inDaily.dayStartHour, 0, 23, 'daily.dayStartHour')
+          : current.daily.dayStartHour,
+      minWatchMs:
+        inDaily && 'minWatchMs' in inDaily && inDaily.minWatchMs !== undefined
+          ? validateIntRange(inDaily.minWatchMs, 1000, 120000, 'daily.minWatchMs')
+          : current.daily.minWatchMs,
+      preloadTimeoutMs:
+        inDaily && 'preloadTimeoutMs' in inDaily && inDaily.preloadTimeoutMs !== undefined
+          ? validateIntRange(inDaily.preloadTimeoutMs, 1000, 15000, 'daily.preloadTimeoutMs')
+          : current.daily.preloadTimeoutMs,
+      secondAdMinViewMinutes:
+        inDaily && 'secondAdMinViewMinutes' in inDaily && inDaily.secondAdMinViewMinutes !== undefined
+          ? validateIntRange(inDaily.secondAdMinViewMinutes, 1, 720, 'daily.secondAdMinViewMinutes')
+          : current.daily.secondAdMinViewMinutes,
+      adFailureMode: nextAdFailureMode,
+      failAllowOnceDays:
+        inDaily && 'failAllowOnceDays' in inDaily && inDaily.failAllowOnceDays !== undefined
+          ? validateIntRange(inDaily.failAllowOnceDays, 1, 90, 'daily.failAllowOnceDays')
+          : current.daily.failAllowOnceDays,
+      maxStartsPerDevicePerDay:
+        inDaily && 'maxStartsPerDevicePerDay' in inDaily && inDaily.maxStartsPerDevicePerDay !== undefined
+          ? validateIntRange(inDaily.maxStartsPerDevicePerDay, 1, 50, 'daily.maxStartsPerDevicePerDay')
+          : current.daily.maxStartsPerDevicePerDay,
+      maxStartsPerIpPerDay:
+        inDaily && 'maxStartsPerIpPerDay' in inDaily && inDaily.maxStartsPerIpPerDay !== undefined
+          ? validateIntRange(inDaily.maxStartsPerIpPerDay, 1, 500, 'daily.maxStartsPerIpPerDay')
+          : current.daily.maxStartsPerIpPerDay,
+    },
     monetag: {
       verificationId:
         inMonetag && 'verificationId' in inMonetag && inMonetag.verificationId !== undefined
@@ -602,7 +780,7 @@ export function saveAdSettings(partial: {
 }
 
 function hashClientIp(ip: string): string {
-  const secret = backendConfig.signingSecret || 'mrs-iptv-ad-ip-hmac';
+  const secret = backendConfig.tokenSecret || backendConfig.securitySecret || 'mrs-iptv-ad-ip-hmac';
   return crypto.createHmac('sha256', secret).update(String(ip || 'unknown')).digest('hex').slice(0, 32);
 }
 
@@ -614,26 +792,133 @@ function safeTimingEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+export function extractTokensAndDevice(req: Request): {
+  vipToken: string;
+  dailyToken: string;
+  deviceId: string;
+} {
+  const auth = req.get('authorization') || '';
+  const bearer = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
+  const headerVip = String(req.get('x-vip-token') || '').trim();
+  const queryTok = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+  const vipToken = bearer || headerVip || queryTok;
+
+  const headerDaily = String(req.get('x-daily-token') || '').trim();
+  const queryDaily = typeof req.query.dailyToken === 'string' ? req.query.dailyToken.trim() : '';
+  const dailyToken = headerDaily || queryDaily;
+
+  const rawDeviceId =
+    req.get('x-device-id') ||
+    (typeof req.query.deviceId === 'string' ? req.query.deviceId : '') ||
+    (req.body && typeof req.body.deviceId === 'string' ? req.body.deviceId : '');
+  const deviceId = String(rawDeviceId || '').trim();
+
+  return { vipToken, dailyToken, deviceId };
+}
+
+export function resolveRequestTierFromRequest(req: Request) {
+  const { vipToken, dailyToken, deviceId } = extractTokensAndDevice(req);
+  return resolveRequestTier({ vipToken, dailyToken, deviceId });
+}
+
 export function isVipRequest(req: Request): boolean {
   try {
-    const auth = req.get('authorization') || '';
-    const bearer = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
-    const token = bearer || String(req.get('x-vip-token') || '');
-    if (!token) return false;
-    const rawDeviceId = req.get('x-device-id') || (typeof req.query.deviceId === 'string' ? req.query.deviceId : '');
-    const deviceId = sanitizeDeviceId(rawDeviceId);
-    if (!deviceId) return false;
-    const r = getEntitlementStatus({ token, deviceId });
-    return Boolean(r?.ok && r?.active);
+    const resolved = resolveRequestTierFromRequest(req);
+    return resolved.tier === 'vip' || resolved.tier === 'reward';
   } catch {
     return false;
   }
 }
 
+function computeNextGateAt(params: {
+  tier: string;
+  adsDone: number;
+  adsRequired: number;
+  stage1At: number | null;
+  secondAdMinViewMinutes: number;
+  nowMs: number;
+}): string | null {
+  const { tier, adsDone, adsRequired, stage1At, secondAdMinViewMinutes, nowMs } = params;
+  if (tier === 'vip' || tier === 'reward') return null;
+  if (adsDone >= adsRequired) return null;
+  if (adsDone >= 1 && adsRequired >= 2 && stage1At) {
+    return new Date(stage1At + secondAdMinViewMinutes * 60_000).toISOString();
+  }
+  return new Date(nowMs).toISOString();
+}
+
+export function getDailyStatusSnapshot(params: {
+  deviceId: string | null;
+  resolvedTier: 'vip' | 'reward' | 'daily' | 'none';
+  resolvedExpiresAt: string | null;
+  settings?: AdSettings;
+}) {
+  const settings = params.settings || getAdSettings();
+  const nowMs = Date.now();
+  const win = getDhakaDayWindow(settings.daily.dayStartHour, nowMs);
+  const adsRequired = settings.daily.requiredAdsPerDay;
+  let adsDone = 0;
+  let stage1At: number | null = null;
+  let passExpiresAt: string | null = params.resolvedExpiresAt;
+  let failAllowUsedRecently = false;
+
+  if (params.deviceId) {
+    const devHash = hashDevice(params.deviceId);
+    const passRow = get(
+      `SELECT ads_done, stage1_at, pass_expires_at, fail_grants_used
+       FROM daily_passes WHERE device_hash = ? AND day = ?`,
+      devHash,
+      win.day
+    ) as { ads_done?: number; stage1_at?: number | null; pass_expires_at?: number | null; fail_grants_used?: number } | undefined;
+    if (passRow) {
+      adsDone = Number(passRow.ads_done || 0);
+      stage1At = passRow.stage1_at ? Number(passRow.stage1_at) : null;
+      if (!passExpiresAt && passRow.pass_expires_at && Number(passRow.pass_expires_at) > nowMs) {
+        passExpiresAt = new Date(Number(passRow.pass_expires_at)).toISOString();
+      }
+    }
+    const failCutoffMs = nowMs - settings.daily.failAllowOnceDays * 86_400_000;
+    const recentFail = get(
+      `SELECT last_fail_grant_at FROM daily_passes
+       WHERE device_hash = ? AND last_fail_grant_at IS NOT NULL AND last_fail_grant_at >= ?
+       ORDER BY last_fail_grant_at DESC LIMIT 1`,
+      devHash,
+      failCutoffMs
+    ) as { last_fail_grant_at?: number } | undefined;
+    failAllowUsedRecently = Boolean(recentFail?.last_fail_grant_at);
+  }
+
+  if (params.resolvedTier === 'vip' || params.resolvedTier === 'reward') {
+    adsDone = Math.max(adsDone, adsRequired);
+  }
+
+  const nextGateAt = computeNextGateAt({
+    tier: params.resolvedTier,
+    adsDone,
+    adsRequired,
+    stage1At,
+    secondAdMinViewMinutes: settings.daily.secondAdMinViewMinutes,
+    nowMs,
+  });
+
+  return {
+    adsDone,
+    adsRequired,
+    tier: params.resolvedTier,
+    expiresAt: passExpiresAt,
+    nextGateAt,
+    day: win.day,
+    dayEndAt: win.dayEndIso,
+    dayStartHour: settings.daily.dayStartHour,
+    adFailureMode: settings.daily.adFailureMode,
+    failAllowAvailable: settings.daily.adFailureMode === 'allowOnce' && !failAllowUsedRecently,
+  };
+}
+
 export function createAdsRouter() {
   const router = express.Router();
 
-  // Simple in-memory rate limiter for /api/ads/event (max 60 requests per minute per IP)
+  // Simple in-memory rate limiter for /api/ads/event and /api/ads/funnel (max 60 requests per minute per IP)
   const eventBuckets = new Map<string, { count: number; resetAt: number }>();
   const rateLimitEvents = (req: Request, res: Response, next: express.NextFunction) => {
     const ip = getTrustedClientIp(req);
@@ -654,6 +939,27 @@ export function createAdsRouter() {
     return next();
   };
 
+  // Dedicated rate limiter for daily gate endpoints (max 40 requests per minute per IP)
+  const dailyBuckets = new Map<string, { count: number; resetAt: number }>();
+  const rateLimitDaily = (req: Request, res: Response, next: express.NextFunction) => {
+    const ip = getTrustedClientIp(req);
+    const now = Date.now();
+    const bucket = dailyBuckets.get(ip);
+    if (!bucket || bucket.resetAt <= now) {
+      dailyBuckets.set(ip, { count: 1, resetAt: now + 60_000 });
+      return next();
+    }
+    if (bucket.count >= 40) {
+      return res.status(429).json({
+        ok: false,
+        data: null,
+        error: { code: 'rate_limited', message: 'Too many daily gate requests. Please wait a moment.' },
+      });
+    }
+    bucket.count += 1;
+    return next();
+  };
+
   // 1. Public Monetag Ad Gate Runtime Config: GET /api/ads/config
   router.get('/api/ads/config', (_req: Request, res: Response) => {
     const settings = getAdSettings();
@@ -665,12 +971,14 @@ export function createAdsRouter() {
       maxPerIpPerDay: 6,
       maxStartsPerIpPerHour: 20,
       unlocksVipChannels: true,
+      countsTowardDailyPass: true,
     };
     const safeShowFn = trySanitizeShowFnEnv(settings.monetag.rewarded.showFn);
     const monetagRewardedEnabled = Boolean(
       settings.monetag.rewarded.enabled &&
       (settings.testMode || settings.monetag.rewarded.snippet || safeShowFn)
     );
+    const rewardAvailableForUsers = Boolean(settings.testMode || monetagRewardedEnabled);
     const verificationId =
       sanitizeMonetagVerificationIdStrict(settings.monetag.verificationId) || MONETAG_DEFAULT_VERIFICATION_ID;
     const vignetteZoneId = sanitizeZoneId(settings.monetag.vignetteZoneId) || MONETAG_DEFAULT_VIGNETTE_ZONE_ID;
@@ -684,6 +992,7 @@ export function createAdsRouter() {
       data: {
         formats: settings.formats,
         testMode: settings.testMode,
+        daily: settings.daily,
         monetag: {
           verificationId,
           vignetteZoneId,
@@ -721,14 +1030,469 @@ export function createAdsRouter() {
           cooldownMinutes: rewardsCfg.cooldownMinutes,
           maxPerDevicePerDay: rewardsCfg.maxPerDevicePerDay,
           unlocksVipChannels: Boolean(rewardsCfg.unlocksVipChannels),
-          anyRewardedAvailable: monetagRewardedEnabled,
+          countsTowardDailyPass: Boolean((rewardsCfg as any).countsTowardDailyPass ?? true),
+          requirePostback: Boolean(rewardsCfg.requirePostback),
+          anyRewardedAvailable: rewardAvailableForUsers,
         },
       },
       error: null,
     });
   });
 
-  // 2. Batched Free-User Monetag Ad Event Collector: POST /api/ads/event
+  // 2. Daily Free TV Gate Endpoints (/api/daily/*)
+  router.get('/api/daily/status', rateLimitDaily, (req: Request, res: Response) => {
+    const { deviceId } = extractTokensAndDevice(req);
+    const cleanDevice = sanitizeDeviceId(deviceId);
+    const resolved = resolveRequestTierFromRequest(req);
+    const snap = getDailyStatusSnapshot({
+      deviceId: cleanDevice,
+      resolvedTier: resolved.tier,
+      resolvedExpiresAt: resolved.expiresAt,
+    });
+    return res.json({
+      ok: true,
+      ...snap,
+      data: snap,
+      error: null,
+    });
+  });
+
+  router.post('/api/daily/start', rateLimitDaily, (req: Request, res: Response) => {
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+      return res.status(400).json({
+        ok: false,
+        data: null,
+        error: { code: 'invalid_payload', message: 'Request body must be a JSON object.' },
+      });
+    }
+    const deviceId = sanitizeDeviceId(req.body.deviceId || req.get('x-device-id'));
+    if (!deviceId) {
+      return res.status(400).json({
+        ok: false,
+        data: null,
+        error: { code: 'invalid_device', message: 'Valid device identifier is required.' },
+      });
+    }
+
+    const trigger = typeof req.body.trigger === 'string'
+      ? req.body.trigger.trim().toLowerCase().slice(0, 32)
+      : 'first_play';
+    if (!['first_play', 'app_open', 'channel_switch', 'viewing_timer'].includes(trigger)) {
+      return res.status(400).json({
+        ok: false,
+        data: null,
+        error: { code: 'invalid_trigger', message: 'Invalid gate trigger.' },
+      });
+    }
+
+    const resolved = resolveRequestTierFromRequest(req);
+    if (resolved.tier === 'vip' || resolved.tier === 'reward') {
+      return res.status(409).json({
+        ok: false,
+        data: null,
+        error: { code: 'already_vip', message: 'Your VIP access is already active.' },
+      });
+    }
+
+    const settings = getAdSettings();
+    const nowMs = Date.now();
+    const win = getDhakaDayWindow(settings.daily.dayStartHour, nowMs);
+    const devHash = hashDevice(deviceId);
+    const ipHash = hashClientIp(getTrustedClientIp(req));
+    const adsRequired = settings.daily.requiredAdsPerDay;
+
+    const passRow = get(
+      `SELECT ads_done, stage1_at, pass_expires_at FROM daily_passes WHERE device_hash = ? AND day = ?`,
+      devHash,
+      win.day
+    ) as { ads_done?: number; stage1_at?: number | null; pass_expires_at?: number | null } | undefined;
+
+    const adsDone = Number(passRow?.ads_done || 0);
+    if (adsDone >= adsRequired) {
+      return res.status(409).json({
+        ok: false,
+        data: null,
+        error: { code: 'already_unlocked', message: "Today's free TV pass is already active." },
+      });
+    }
+
+    // If REQUIRED_ADS_PER_DAY=2 and 1 ad was already done today, require a different natural moment
+    // (fresh app_open OR >= secondAdMinViewMinutes elapsed since ad 1) — never back-to-back.
+    if (adsDone === 1 && adsRequired === 2 && trigger !== 'app_open') {
+      const stage1At = Number(passRow?.stage1_at || 0);
+      const minGapMs = settings.daily.secondAdMinViewMinutes * 60_000;
+      if (stage1At > 0 && nowMs - stage1At < minGapMs) {
+        const nextGateAt = new Date(stage1At + minGapMs).toISOString();
+        return res.status(429).json({
+          ok: false,
+          data: null,
+          error: {
+            code: 'second_ad_cooldown',
+            message: 'Your first ad already unlocked free TV. The optional second ad waits until your next visit or 30+ minutes of viewing.',
+            nextGateAt,
+          },
+        });
+      }
+    }
+
+    const devStartsRow = get(
+      `SELECT COUNT(*) AS cnt FROM daily_ad_sessions WHERE device_hash = ? AND day = ?`,
+      devHash,
+      win.day
+    ) as { cnt: number };
+    if (Number(devStartsRow?.cnt || 0) >= settings.daily.maxStartsPerDevicePerDay) {
+      return res.status(429).json({
+        ok: false,
+        data: null,
+        error: {
+          code: 'device_daily_start_cap',
+          message: 'Daily ad check limit reached for this device. Try again later or go VIP.',
+        },
+      });
+    }
+
+    const ipStartsRow = get(
+      `SELECT COUNT(*) AS cnt FROM daily_ad_sessions WHERE ip_hash = ? AND day = ?`,
+      ipHash,
+      win.day
+    ) as { cnt: number };
+    if (Number(ipStartsRow?.cnt || 0) >= settings.daily.maxStartsPerIpPerDay) {
+      return res.status(429).json({
+        ok: false,
+        data: null,
+        error: {
+          code: 'ip_daily_start_cap',
+          message: 'Daily limit reached for this network. Please try again later.',
+        },
+      });
+    }
+
+    const nonce = crypto.randomBytes(24).toString('hex');
+    const minWatchMs = settings.daily.minWatchMs;
+
+    tx(() => {
+      run(
+        `INSERT INTO daily_ad_sessions(nonce, device_hash, ip_hash, day, trigger_type, created_at, min_watch_ms, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'started')`,
+        nonce,
+        devHash,
+        ipHash,
+        win.day,
+        trigger,
+        nowMs,
+        minWatchMs
+      );
+      run(
+        `INSERT INTO daily_passes(device_hash, ip_hash, day, ads_done, started_at, updated_at)
+         VALUES (?, ?, ?, 0, ?, ?)
+         ON CONFLICT(device_hash, day) DO UPDATE SET
+           ip_hash = excluded.ip_hash,
+           started_at = COALESCE(daily_passes.started_at, excluded.started_at),
+           updated_at = excluded.updated_at`,
+        devHash,
+        ipHash,
+        win.day,
+        nowMs,
+        nowMs
+      );
+    });
+
+    const payload = {
+      nonce,
+      minWatchMs,
+      adNumber: adsDone + 1,
+      adsRequired,
+      day: win.day,
+      dayEndAt: win.dayEndIso,
+      testMode: settings.testMode,
+      preloadTimeoutMs: settings.daily.preloadTimeoutMs,
+      expiresInSec: 600,
+    };
+
+    return res.json({
+      ok: true,
+      nonce,
+      minWatchMs,
+      data: payload,
+      error: null,
+    });
+  });
+
+  router.post('/api/daily/complete', rateLimitDaily, (req: Request, res: Response) => {
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+      return res.status(400).json({
+        ok: false,
+        data: null,
+        error: { code: 'invalid_payload', message: 'Request body must be a JSON object.' },
+      });
+    }
+    const nonce = typeof req.body.nonce === 'string' ? req.body.nonce.trim() : '';
+    const deviceId = sanitizeDeviceId(req.body.deviceId || req.get('x-device-id'));
+
+    if (!/^[a-f0-9]{16,128}$/i.test(nonce)) {
+      return res.status(400).json({
+        ok: false,
+        data: null,
+        error: { code: 'invalid_nonce', message: 'Invalid daily session nonce.' },
+      });
+    }
+    if (!deviceId) {
+      return res.status(400).json({
+        ok: false,
+        data: null,
+        error: { code: 'invalid_device', message: 'Valid device identifier is required.' },
+      });
+    }
+
+    const settings = getAdSettings();
+    const devHash = hashDevice(deviceId);
+    const ipHash = hashClientIp(getTrustedClientIp(req));
+    const adsRequired = settings.daily.requiredAdsPerDay;
+
+    try {
+      const result = tx(() => {
+        const session = get('SELECT * FROM daily_ad_sessions WHERE nonce = ?', nonce) as any;
+        if (!session) {
+          throw new AdPolicyValidationError(404, 'session_not_found', 'Daily ad session not found.');
+        }
+        if (session.device_hash !== devHash) {
+          throw new AdPolicyValidationError(403, 'device_mismatch', 'Device mismatch for daily ad session.');
+        }
+        if (session.status === 'completed') {
+          throw new AdPolicyValidationError(409, 'nonce_already_used', 'This daily ad session has already been completed.');
+        }
+        if (session.status === 'expired') {
+          throw new AdPolicyValidationError(410, 'session_expired', 'Daily ad session has expired.');
+        }
+
+        const nowMs = Date.now();
+        const createdMs = Number(session.created_at || 0);
+        if (!Number.isFinite(createdMs) || nowMs - createdMs > 10 * 60_000) {
+          run("UPDATE daily_ad_sessions SET status='expired' WHERE id = ?", session.id);
+          throw new AdPolicyValidationError(410, 'session_expired', 'Daily ad session expired (older than 10 minutes).');
+        }
+
+        const elapsedMs = nowMs - createdMs;
+        const requiredWatchMs = Number(session.min_watch_ms || settings.daily.minWatchMs);
+        if (elapsedMs < requiredWatchMs) {
+          const remainingSec = Math.max(1, Math.ceil((requiredWatchMs - elapsedMs) / 1000));
+          throw new AdPolicyValidationError(
+            400,
+            'too_early',
+            `Please finish watching the short ad (${remainingSec}s remaining).`
+          );
+        }
+
+        run(
+          "UPDATE daily_ad_sessions SET status='completed', completed_at=? WHERE id=?",
+          nowMs,
+          session.id
+        );
+
+        const win = getDhakaDayWindow(settings.daily.dayStartHour, nowMs);
+        const existingPass = get(
+          `SELECT ads_done, stage1_at, pass_expires_at FROM daily_passes WHERE device_hash = ? AND day = ?`,
+          devHash,
+          session.day
+        ) as { ads_done?: number; stage1_at?: number | null; pass_expires_at?: number | null } | undefined;
+
+        const prevDone = Number(existingPass?.ads_done || 0);
+        const newAdsDone = Math.min(adsRequired, prevDone + 1);
+        const stage1At = existingPass?.stage1_at ? Number(existingPass.stage1_at) : nowMs;
+        const passExpiresMs = win.dayEndMs;
+        const passExpiresIso = new Date(passExpiresMs).toISOString();
+
+        run(
+          `INSERT INTO daily_passes(device_hash, ip_hash, day, ads_done, started_at, stage1_at, pass_expires_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(device_hash, day) DO UPDATE SET
+             ip_hash = excluded.ip_hash,
+             ads_done = MAX(daily_passes.ads_done, excluded.ads_done),
+             stage1_at = COALESCE(daily_passes.stage1_at, excluded.stage1_at),
+             pass_expires_at = excluded.pass_expires_at,
+             updated_at = excluded.updated_at`,
+          devHash,
+          ipHash,
+          session.day,
+          newAdsDone,
+          createdMs,
+          stage1At,
+          passExpiresMs,
+          nowMs
+        );
+
+        const passToken = issueDailyPassToken({
+          deviceHash: devHash,
+          day: session.day,
+          adsDone: newAdsDone,
+          adsRequired,
+          expiresAtMs: passExpiresMs,
+        });
+
+        const nextGateAt = computeNextGateAt({
+          tier: 'daily',
+          adsDone: newAdsDone,
+          adsRequired,
+          stage1At,
+          secondAdMinViewMinutes: settings.daily.secondAdMinViewMinutes,
+          nowMs,
+        });
+
+        return {
+          passToken,
+          token: passToken,
+          tier: 'daily' as const,
+          expiresAt: passExpiresIso,
+          adsDone: newAdsDone,
+          adsRequired,
+          day: session.day,
+          nextGateAt,
+          fullyUnlocked: newAdsDone >= adsRequired,
+        };
+      });
+
+      return res.json({
+        ok: true,
+        passToken: result.passToken,
+        expiresAt: result.expiresAt,
+        adsDone: result.adsDone,
+        adsRequired: result.adsRequired,
+        tier: result.tier,
+        nextGateAt: result.nextGateAt,
+        data: result,
+        error: null,
+      });
+    } catch (err: any) {
+      if (err instanceof AdPolicyValidationError) {
+        return res.status(err.status).json({
+          ok: false,
+          data: null,
+          error: { code: err.code, message: err.message },
+        });
+      }
+      return res.status(500).json({
+        ok: false,
+        data: null,
+        error: { code: 'daily_complete_failed', message: err?.message || 'Failed to complete daily ad.' },
+      });
+    }
+  });
+
+  // Friendly ad-blocker / preload-timeout allowance (once per device per 7 days when adFailureMode === 'allowOnce')
+  router.post('/api/daily/fail-allow', rateLimitDaily, (req: Request, res: Response) => {
+    const deviceId = sanitizeDeviceId(req.body?.deviceId || req.get('x-device-id'));
+    if (!deviceId) {
+      return res.status(400).json({
+        ok: false,
+        data: null,
+        error: { code: 'invalid_device', message: 'Valid device identifier is required.' },
+      });
+    }
+    const settings = getAdSettings();
+    if (settings.daily.adFailureMode !== 'allowOnce') {
+      return res.status(403).json({
+        ok: false,
+        data: null,
+        error: {
+          code: 'require_vip',
+          adFailureMode: 'requireVip',
+          message: 'Please allow ads to support free TV, watch a rewarded ad for 1 hour VIP, or choose Go VIP.',
+        },
+      });
+    }
+
+    const devHash = hashDevice(deviceId);
+    const ipHash = hashClientIp(getTrustedClientIp(req));
+    const nowMs = Date.now();
+    const win = getDhakaDayWindow(settings.daily.dayStartHour, nowMs);
+    const cutoffMs = nowMs - settings.daily.failAllowOnceDays * 86_400_000;
+
+    const recentFail = get(
+      `SELECT last_fail_grant_at FROM daily_passes
+       WHERE device_hash = ? AND last_fail_grant_at IS NOT NULL AND last_fail_grant_at >= ?
+       ORDER BY last_fail_grant_at DESC LIMIT 1`,
+      devHash,
+      cutoffMs
+    ) as { last_fail_grant_at?: number } | undefined;
+
+    if (recentFail?.last_fail_grant_at) {
+      return res.status(403).json({
+        ok: false,
+        data: null,
+        error: {
+          code: 'fail_allow_exhausted',
+          adFailureMode: 'requireVip',
+          message: "Your 7-day ad-block grace pass was already used. Please allow ads to keep M R S TV free, or unlock VIP.",
+        },
+      });
+    }
+
+    const passExpiresMs = win.dayEndMs;
+    const passExpiresIso = new Date(passExpiresMs).toISOString();
+    const adsRequired = settings.daily.requiredAdsPerDay;
+
+    tx(() => {
+      run(
+        `INSERT INTO daily_passes(
+           device_hash, ip_hash, day, ads_done, started_at, stage1_at, pass_expires_at,
+           fail_grants_used, last_fail_grant_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+         ON CONFLICT(device_hash, day) DO UPDATE SET
+           ip_hash = excluded.ip_hash,
+           ads_done = MAX(daily_passes.ads_done, excluded.ads_done),
+           stage1_at = COALESCE(daily_passes.stage1_at, excluded.stage1_at),
+           pass_expires_at = excluded.pass_expires_at,
+           fail_grants_used = daily_passes.fail_grants_used + 1,
+           last_fail_grant_at = excluded.last_fail_grant_at,
+           updated_at = excluded.updated_at`,
+        devHash,
+        ipHash,
+        win.day,
+        adsRequired,
+        nowMs,
+        nowMs,
+        passExpiresMs,
+        nowMs,
+        nowMs
+      );
+      run(
+        `INSERT INTO ad_funnel_events(event, tier, day, channel_id, reason, device_hash, ip_hash, created_at)
+         VALUES ('blocked_failed', 'daily', ?, NULL, ?, ?, ?, ?)`,
+        win.day,
+        typeof req.body?.reason === 'string' ? req.body.reason.slice(0, 80) : 'allowOnce_fallback',
+        devHash,
+        ipHash,
+        nowIso()
+      );
+    });
+
+    const passToken = issueDailyPassToken({
+      deviceHash: devHash,
+      day: win.day,
+      adsDone: adsRequired,
+      adsRequired,
+      expiresAtMs: passExpiresMs,
+    });
+
+    return res.json({
+      ok: true,
+      passToken,
+      expiresAt: passExpiresIso,
+      tier: 'daily',
+      message: "We couldn't show the ad. Please allow ads to support us, or try VIP.",
+      data: {
+        passToken,
+        expiresAt: passExpiresIso,
+        tier: 'daily',
+        adsDone: adsRequired,
+        adsRequired,
+        message: "We couldn't show the ad. Please allow ads to support us, or try VIP.",
+      },
+      error: null,
+    });
+  });
+
+  // 3. Batched Free-User Monetag Ad Event Collector: POST /api/ads/event
   router.post('/api/ads/event', rateLimitEvents, (req: Request, res: Response) => {
     if (isVipRequest(req)) {
       return res.json({ ok: true, data: { accepted: 0, ignored: 'vip' }, error: null });
@@ -813,8 +1577,67 @@ export function createAdsRouter() {
     return res.json({ ok: true, data: { accepted: inserted }, error: null });
   });
 
-  // 3. Admin Monetag Ads Views/Clicks Report: GET /api/admin/ads/report
-  router.get('/api/admin/ads/report', requireAdmin, (req: Request, res: Response) => {
+  // 3b. Internal Ad Funnel Telemetry Collector: POST /api/ads/funnel
+  const ALLOWED_FUNNEL_EVENTS = new Set([
+    'gate_shown',
+    'ad_started',
+    'ad_completed',
+    'closed_early',
+    'blocked_failed',
+    'continued_to_channel',
+    'reward_claimed',
+    'vip_clicked_from_gate',
+    'left_at_gate',
+  ]);
+  router.post('/api/ads/funnel', rateLimitEvents, (req: Request, res: Response) => {
+    if (isVipRequest(req)) {
+      return res.json({ ok: true, data: { accepted: 0, ignored: 'vip' }, error: null });
+    }
+    const rawList = Array.isArray(req.body?.events)
+      ? req.body.events
+      : req.body && typeof req.body === 'object' && req.body.event !== undefined
+        ? [req.body]
+        : null;
+
+    if (!rawList || rawList.length === 0) {
+      return res.status(400).json({
+        ok: false,
+        data: null,
+        error: { code: 'invalid_payload', message: 'event or events array is required.' },
+      });
+    }
+
+    const settings = getAdSettings();
+    const win = getDhakaDayWindow(settings.daily.dayStartHour);
+    const ipHash = hashClientIp(getTrustedClientIp(req));
+    const cleanDev = sanitizeDeviceId(req.body?.deviceId || req.get('x-device-id'));
+    const devHash = cleanDev ? hashDevice(cleanDev) : null;
+    const ts = nowIso();
+    let accepted = 0;
+
+    tx(() => {
+      const stmt = db.prepare(
+        `INSERT INTO ad_funnel_events(event, tier, day, channel_id, reason, device_hash, ip_hash, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const ev of rawList.slice(0, 20)) {
+        const name = typeof ev?.event === 'string' ? ev.event.trim().toLowerCase() : '';
+        if (!ALLOWED_FUNNEL_EVENTS.has(name)) continue;
+        const tier = ['none', 'daily', 'reward', 'vip'].includes(String(ev?.tier || '').toLowerCase())
+          ? String(ev.tier).toLowerCase()
+          : 'none';
+        const channelId = typeof ev?.channelId === 'string' ? ev.channelId.replace(/[^\w:-]/g, '').slice(0, 64) : null;
+        const reason = typeof ev?.reason === 'string' ? ev.reason.replace(/[\r\n]/g, ' ').slice(0, 80) : null;
+        stmt.run(name, tier, win.day, channelId, reason, devHash, ipHash, ts);
+        accepted += 1;
+      }
+    });
+
+    return res.json({ ok: true, data: { accepted }, error: null });
+  });
+
+  // 4. Admin Monetag Ads Views, Funnel & Reward Report: GET /admin/ads/report & /api/admin/ads/report
+  const adsReportHandler = (req: Request, res: Response) => {
     let days: number;
     try {
       days = parseReportDaysParam(req.query.days);
@@ -826,6 +1649,8 @@ export function createAdsRouter() {
       });
     }
     const sinceIso = new Date(Date.now() - days * 86400_000).toISOString();
+    const settings = getAdSettings();
+    const currentWin = getDhakaDayWindow(settings.daily.dayStartHour);
 
     const totalsRow = get(
       `SELECT
@@ -882,6 +1707,84 @@ export function createAdsRouter() {
       sinceIso
     );
 
+    // Internal Gate Funnel Metrics (never fabricates USD earnings)
+    const funnelRows = all(
+      `SELECT event, COUNT(*) AS cnt
+       FROM ad_funnel_events
+       WHERE created_at >= ?
+       GROUP BY event`,
+      sinceIso
+    ) as Array<{ event: string; cnt: number }>;
+    const funnelMap = Object.fromEntries(funnelRows.map((r) => [r.event, Number(r.cnt || 0)]));
+
+    const gateShown = funnelMap.gate_shown || 0;
+    const adStarted = funnelMap.ad_started || 0;
+    const adCompleted = funnelMap.ad_completed || 0;
+    const closedEarly = funnelMap.closed_early || 0;
+    const blockedFailed = funnelMap.blocked_failed || 0;
+    const continuedToChannel = funnelMap.continued_to_channel || 0;
+    const rewardClaimed = funnelMap.reward_claimed || 0;
+    const vipClickedFromGate = funnelMap.vip_clicked_from_gate || 0;
+    const leftAtGate = funnelMap.left_at_gate || 0;
+
+    const completionRatePercent =
+      adStarted > 0 ? Number(Math.min(100, (adCompleted / adStarted) * 100).toFixed(1)) : 0;
+    const dropOffNumerator = leftAtGate + closedEarly;
+    const dropOffPercent =
+      gateShown > 0
+        ? Number(Math.min(100, (dropOffNumerator / gateShown) * 100).toFixed(1))
+        : adStarted > 0
+          ? Number(Math.min(100, (Math.max(0, adStarted - adCompleted) / adStarted) * 100).toFixed(1))
+          : 0;
+    const recommendation =
+      dropOffPercent > 25
+        ? 'Gate drop-off exceeds 25%: consider setting REQUIRED_ADS_PER_DAY=1, using Monetag shortest format, or triggering at a smoother natural moment.'
+        : null;
+
+    const dailyPassesToday = get(
+      `SELECT COUNT(*) AS passes,
+              SUM(CASE WHEN fail_grants_used > 0 THEN 1 ELSE 0 END) AS failGrants
+       FROM daily_passes WHERE day = ? AND (ads_done > 0 OR fail_grants_used > 0)`,
+      currentWin.day
+    ) as { passes?: number; failGrants?: number } | undefined;
+
+    const rewardsPerDay = all(
+      `SELECT substr(granted_at, 1, 10) AS day, network, COUNT(*) AS grants
+       FROM reward_grants WHERE granted_at >= ?
+       GROUP BY substr(granted_at, 1, 10), network
+       ORDER BY day DESC LIMIT 90`,
+      sinceIso
+    );
+
+    const grantsByDevice = all(
+      `SELECT device_hash AS deviceHash, COUNT(*) AS grants
+       FROM reward_grants WHERE granted_at >= ?
+       GROUP BY device_hash
+       ORDER BY grants DESC LIMIT 25`,
+      sinceIso
+    );
+
+    const grantsByIp = all(
+      `SELECT ip_hash AS ipHash, COUNT(*) AS grants
+       FROM reward_grants WHERE granted_at >= ?
+       GROUP BY ip_hash
+       ORDER BY grants DESC LIMIT 25`,
+      sinceIso
+    );
+
+    const suspiciousDevices = all(
+      `SELECT device_hash AS deviceHash,
+              COUNT(*) AS starts,
+              SUM(CASE WHEN status = 'claimed' THEN 1 ELSE 0 END) AS claims,
+              SUM(CASE WHEN status = 'claimed' THEN 1 ELSE 0 END) AS grants
+       FROM reward_sessions
+       WHERE created_at >= ?
+       GROUP BY device_hash
+       HAVING starts >= 5 OR claims >= 3
+       ORDER BY starts DESC LIMIT 25`,
+      sinceIso
+    );
+
     return res.json({
       ok: true,
       data: {
@@ -890,17 +1793,44 @@ export function createAdsRouter() {
           views: Number(totalsRow?.views || 0),
           clicks: Number(totalsRow?.clicks || 0),
         },
+        funnel: {
+          gateShown,
+          adStarted,
+          adCompleted,
+          closedEarly,
+          blockedFailed,
+          continuedToChannel,
+          rewardClaimed,
+          vipClickedFromGate,
+          leftAtGate,
+          completionRatePercent,
+          dropOffPercent,
+          recommendation,
+        },
+        daily: {
+          day: currentWin.day,
+          passesToday: Number(dailyPassesToday?.passes || 0),
+          failGrantsToday: Number(dailyPassesToday?.failGrants || 0),
+        },
+        rewards: {
+          rewardsPerDay,
+          grantsByDevice,
+          grantsByIp,
+          suspiciousDevices,
+        },
         byDay,
         byFormat,
         byPlacement,
         byZone,
-        settings: getAdSettings(),
+        settings,
       },
       error: null,
     });
-  });
+  };
+  router.get('/admin/ads/report', requireAdmin, adsReportHandler);
+  router.get('/api/admin/ads/report', requireAdmin, adsReportHandler);
 
-  // 5. Admin Per-Format & Network Toggles: PUT & POST /api/admin/ads/config
+  // 5. Admin Per-Format, Daily Policy & Network Toggles: PUT & POST /admin/ads/config & /api/admin/ads/config
   const updateConfigHandler = (req: Request, res: Response) => {
     try {
       const updated = saveAdSettings(req.body);
@@ -924,6 +1854,8 @@ export function createAdsRouter() {
       });
     }
   };
+  router.put('/admin/ads/config', requireAdmin, updateConfigHandler);
+  router.post('/admin/ads/config', requireAdmin, updateConfigHandler);
   router.put('/api/admin/ads/config', requireAdmin, updateConfigHandler);
   router.post('/api/admin/ads/config', requireAdmin, updateConfigHandler);
 
@@ -942,12 +1874,14 @@ export function createAdsRouter() {
       maxPerIpPerDay: 6,
       maxStartsPerIpPerHour: 20,
       unlocksVipChannels: true,
+      countsTowardDailyPass: true,
     };
 
-    const rewardEnabled = Boolean(
+    const monetagRewardEnabled = Boolean(
       settings.monetag.rewarded.enabled &&
-      (settings.testMode || settings.monetag.rewarded.snippet || settings.monetag.rewarded.showFn)
+      (settings.monetag.rewarded.snippet || settings.monetag.rewarded.showFn)
     );
+    const rewardEnabled = Boolean(settings.testMode || monetagRewardEnabled);
 
     if (!deviceId) {
       return res.status(400).json({
@@ -1043,6 +1977,7 @@ export function createAdsRouter() {
         durationMinutes: Number(rewardsCfg.durationMinutes || 60),
         minWatchMs: Math.max(1000, Number(rewardsCfg.minWatchMs ?? 15000)),
         unlocksVipChannels: Boolean(rewardsCfg.unlocksVipChannels ?? true),
+        countsTowardDailyPass: Boolean((rewardsCfg as any).countsTowardDailyPass ?? true),
         rewardEnabled,
         testMode: settings.testMode,
       },
@@ -1058,7 +1993,7 @@ export function createAdsRouter() {
         error: { code: 'invalid_payload', message: 'Request body must be a JSON object.' },
       });
     }
-    const deviceId = sanitizeDeviceId(req.body.deviceId);
+    const deviceId = sanitizeDeviceId(req.body.deviceId || req.get('x-device-id'));
     if (!deviceId) {
       return res.status(400).json({
         ok: false,
@@ -1112,7 +2047,6 @@ export function createAdsRouter() {
       }
     }
 
-    // Reject if caller already has an active paid VIP or active reward pass
     if (isVipRequest(req)) {
       return res.status(409).json({
         ok: false,
@@ -1146,7 +2080,6 @@ export function createAdsRouter() {
       });
     }
 
-    // Cooldown after expiry (default 180 min)
     const latestGrant = get(
       `SELECT expires_at, revoked_at FROM reward_grants
        WHERE device_hash = ? ORDER BY id DESC LIMIT 1`,
@@ -1247,6 +2180,8 @@ export function createAdsRouter() {
 
     return res.json({
       ok: true,
+      nonce,
+      minWatchMs,
       data: {
         nonce,
         network: requestedNetwork,
@@ -1267,7 +2202,7 @@ export function createAdsRouter() {
       });
     }
     const nonce = typeof req.body.nonce === 'string' ? req.body.nonce.trim() : '';
-    const deviceId = sanitizeDeviceId(req.body.deviceId);
+    const deviceId = sanitizeDeviceId(req.body.deviceId || req.get('x-device-id'));
 
     if (!/^[a-f0-9]{16,128}$/i.test(nonce)) {
       return res.status(400).json({
@@ -1300,12 +2235,14 @@ export function createAdsRouter() {
       maxPerDevicePerDay: 3,
       maxPerIpPerDay: 6,
       requirePostback: false,
+      countsTowardDailyPass: true,
     };
 
     const devHash = hashDevice(deviceId);
     const ipHash = hashClientIp(getTrustedClientIp(req));
     const minWatchMs = Math.max(1000, Number(rewardsCfg.minWatchMs ?? 15000));
     const durationMinutes = Math.max(1, Number(rewardsCfg.durationMinutes ?? 60));
+    const countsTowardDaily = Boolean((rewardsCfg as any).countsTowardDailyPass ?? true);
 
     try {
       const claimResult = tx(() => {
@@ -1399,17 +2336,63 @@ export function createAdsRouter() {
           exp: expSec,
         });
 
+        let dailyToken: string | null = null;
+        let dailyExpiresAt: string | null = null;
+        if (countsTowardDaily) {
+          const win = getDhakaDayWindow(settings.daily.dayStartHour, nowMs);
+          const adsRequired = settings.daily.requiredAdsPerDay;
+          run(
+            `INSERT INTO daily_passes(device_hash, ip_hash, day, ads_done, started_at, stage1_at, pass_expires_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(device_hash, day) DO UPDATE SET
+               ip_hash = excluded.ip_hash,
+               ads_done = MAX(daily_passes.ads_done, excluded.ads_done),
+               stage1_at = COALESCE(daily_passes.stage1_at, excluded.stage1_at),
+               pass_expires_at = excluded.pass_expires_at,
+               updated_at = excluded.updated_at`,
+            devHash,
+            ipHash,
+            win.day,
+            adsRequired,
+            nowMs,
+            nowMs,
+            win.dayEndMs,
+            nowMs
+          );
+          dailyToken = issueDailyPassToken({
+            deviceHash: devHash,
+            day: win.day,
+            adsDone: adsRequired,
+            adsRequired,
+            expiresAtMs: win.dayEndMs,
+          });
+          dailyExpiresAt = win.dayEndIso;
+        }
+
         return {
           token,
+          tier: 'reward' as const,
           plan: 'reward1h',
           network: session.network,
           grantedAt: nowStr,
           expiresAt,
           durationMinutes,
+          countedTowardDailyPass: countsTowardDaily,
+          dailyToken,
+          dailyExpiresAt,
         };
       });
 
-      return res.json({ ok: true, data: claimResult, error: null });
+      return res.json({
+        ok: true,
+        token: claimResult.token,
+        expiresAt: claimResult.expiresAt,
+        tier: claimResult.tier,
+        dailyToken: claimResult.dailyToken,
+        dailyExpiresAt: claimResult.dailyExpiresAt,
+        data: claimResult,
+        error: null,
+      });
     } catch (err: any) {
       if (err instanceof AdPolicyValidationError) {
         return res.status(err.status).json({

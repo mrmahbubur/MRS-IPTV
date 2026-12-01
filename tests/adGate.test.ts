@@ -345,7 +345,8 @@ test('6. /go/:offerId is completely unmounted (404), MONETAG_ZONES preserves all
   assert.equal(cfgJson.data.offers, undefined);
   assert.equal(cfgJson.data.formats.affiliate, undefined);
   assert.equal(cfgJson.data.monetag.verificationId, 'fa9656182dbc7301dcd9a2326441dcf3');
-  assert.equal(cfgJson.data.testMode, false);
+  assert.equal(cfgJson.data.testMode, true);
+  assert.equal(cfgJson.data.daily.requiredAdsPerDay, 1);
   assert.equal(cfgJson.data.monetag.showRegularAds, true);
   assert.equal(cfgJson.data.formats.banner, true);
   assert.equal(cfgJson.data.formats.sticky, true);
@@ -358,7 +359,8 @@ test('6. /go/:offerId is completely unmounted (404), MONETAG_ZONES preserves all
   assert.equal(cfgJson.data.monetag.caps.pushDeclineDays, 30);
   assert.equal(cfgJson.data.monetag.caps.emptySlotCollapseMs, 4000);
   assert.equal(cfgJson.data.monetag.rewardedEnabled, false);
-  assert.equal(cfgJson.data.rewards.anyRewardedAvailable, false);
+  assert.equal(cfgJson.data.rewards.countsTowardDailyPass, true);
+  assert.equal(cfgJson.data.rewards.anyRewardedAvailable, true);
 });
 
 test('7. POST /api/ads/event records free events and ignores active VIP Bearer requests', async () => {
@@ -2923,9 +2925,54 @@ test('34. Structured zone/verification validation errors, dangerous scheme URL b
   assert.equal(badPostbackNetwork.status, 400);
 });
 
-test('35. Stored Monetag smartlinks are active by default in Free Mode, rotate across zones, and stay blocked in VIP Mode', async () => {
-  // Restore live defaults on server & verify GET /api/ads/config
-  const restoreRes = await fetch(`${baseUrl}/api/admin/ads/config`, {
+test('35. System starts in testMode=true across all layers, and live Monetag smartlinks rotate cleanly when switched to live mode while staying blocked in VIP Mode', async () => {
+  // 1. Verify fresh testMode=true defaults across static configs, env blueprints, backend & admin UI
+  const adsConfigSource = fs.readFileSync(path.join(process.cwd(), 'public', 'ads.config.js'), 'utf8');
+  const cfgSandbox: any = { window: null as any };
+  cfgSandbox.window = cfgSandbox;
+  vm.runInNewContext(adsConfigSource, cfgSandbox, { filename: 'ads.config.js' });
+  assert.equal(cfgSandbox.MRS_ADS_CONFIG.testMode, true);
+  assert.equal(cfgSandbox.MRS_ADS_CONFIG.monetag.showRegularAds, true);
+  assert.equal(cfgSandbox.MRS_ADS_CONFIG.monetag.directZones.length, 10);
+  assert.equal(cfgSandbox.MRS_ADS_CONFIG.daily.requiredAdsPerDay, 1);
+
+  const renderYaml = fs.readFileSync(path.join(process.cwd(), 'render.yaml'), 'utf8');
+  assert.match(renderYaml, /key:\s*ADS_TEST_MODE\s+value:\s*"true"/);
+  assert.match(renderYaml, /key:\s*REQUIRED_ADS_PER_DAY\s+value:\s*"1"/);
+  assert.match(renderYaml, /key:\s*MONETAG_SHOW_REGULAR_ADS\s+value:\s*"true"/);
+  assert.match(renderYaml, /key:\s*MONETAG_INTERSTITIAL_ENABLED\s+value:\s*"true"/);
+  const envExample = fs.readFileSync(path.join(process.cwd(), '.env.example'), 'utf8');
+  assert.match(envExample, /^ADS_TEST_MODE=true$/m);
+  assert.match(envExample, /^REQUIRED_ADS_PER_DAY=1$/m);
+  assert.match(envExample, /^MONETAG_SHOW_REGULAR_ADS=true$/m);
+  assert.match(envExample, /^MONETAG_INTERSTITIAL_ENABLED=true$/m);
+  const useAdGateSource = fs.readFileSync(path.join(process.cwd(), 'src', 'lib', 'useAdGate.ts'), 'utf8');
+  assert.match(useAdGateSource, /interstitial:\s*true/);
+  assert.match(useAdGateSource, /testMode:\s*true/);
+  assert.match(useAdGateSource, /showRegularAds:\s*true/);
+  assert.match(adManagerSource, /interstitial:\s*true/);
+  assert.match(adManagerSource, /testMode:\s*true/);
+  assert.match(adManagerSource, /showRegularAds:\s*true/);
+  const cleanCfgMod = await import(`../server/mrs-iptv-backend/src/config.js?sync=${Date.now()}`);
+  assert.equal(cleanCfgMod.config.rewards.adsTestMode, true);
+  assert.equal(cleanCfgMod.config.daily.requiredAdsPerDay, 1);
+  assert.equal(cleanCfgMod.config.rewards.monetagShowRegularAds, true);
+  assert.equal(cleanCfgMod.config.rewards.monetagInterstitialEnabled, true);
+  const adminDashSource = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'AdminDashboardView.tsx'), 'utf8');
+  assert.match(adminDashSource, /formats:\s*\{\s*banner:\s*true,\s*sticky:\s*true,\s*popunder:\s*false,\s*interstitial:\s*true,\s*push:\s*false\s*\}/);
+  assert.match(adminDashSource, /testMode:\s*true,/);
+  assert.match(adminDashSource, /showRegularAds:\s*true,/);
+  const securitySource = fs.readFileSync(path.join(process.cwd(), 'server', 'security.ts'), 'utf8');
+  assert.ok(securitySource.includes('https://*.uplcm.com') && securitySource.includes('https://*.monetag.com'));
+  assert.equal(/mitgo|admitad|adsterra|rzekl|highperformanceformat|pemsrv|realsrv/i.test(securitySource), false);
+  const { buildContentSecurityPolicy } = await import('../server/security.js');
+  const cspHeader = buildContentSecurityPolicy();
+  assert.match(cspHeader, /script-src[^;]*https:\/\/\*\.uplcm\.com/);
+  assert.match(cspHeader, /connect-src[^;]*https:\/\/\*\.uplcm\.com/);
+  assert.match(cspHeader, /frame-src[^;]*https:\/\/\*\.uplcm\.com/);
+
+  // 2. Switch server explicitly to live mode to verify Monetag smartlink rendering & zone rotation
+  const liveRes = await fetch(`${baseUrl}/api/admin/ads/config`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', 'x-admin-token': 'test-admin-secret-123' },
     body: JSON.stringify({
@@ -2934,7 +2981,7 @@ test('35. Stored Monetag smartlinks are active by default in Free Mode, rotate a
       monetag: { showRegularAds: true },
     }),
   });
-  assert.equal(restoreRes.status, 200);
+  assert.equal(liveRes.status, 200);
 
   const liveCfgRes = await fetch(`${baseUrl}/api/ads/config`);
   assert.equal(liveCfgRes.status, 200);
@@ -2948,48 +2995,6 @@ test('35. Stored Monetag smartlinks are active by default in Free Mode, rotate a
   for (const z of liveCfg.data.monetag.zones) {
     assert.ok(z.url.startsWith('https://uplcm.com/4/'), `Expected stored Monetag URL, got ${z.url}`);
   }
-
-  // Load public/ads.config.js directly and verify stored links are enabled out of the box
-  const adsConfigSource = fs.readFileSync(path.join(process.cwd(), 'public', 'ads.config.js'), 'utf8');
-  const cfgSandbox: any = { window: null as any };
-  cfgSandbox.window = cfgSandbox;
-  vm.runInNewContext(adsConfigSource, cfgSandbox, { filename: 'ads.config.js' });
-  assert.equal(cfgSandbox.MRS_ADS_CONFIG.testMode, false);
-  assert.equal(cfgSandbox.MRS_ADS_CONFIG.monetag.showRegularAds, true);
-  assert.equal(cfgSandbox.MRS_ADS_CONFIG.monetag.directZones.length, 10);
-
-  // Verify production deployment blueprint & env defaults match live ad mode across all layers
-  const renderYaml = fs.readFileSync(path.join(process.cwd(), 'render.yaml'), 'utf8');
-  assert.match(renderYaml, /key:\s*ADS_TEST_MODE\s+value:\s*"false"/);
-  assert.match(renderYaml, /key:\s*MONETAG_SHOW_REGULAR_ADS\s+value:\s*"true"/);
-  assert.match(renderYaml, /key:\s*MONETAG_INTERSTITIAL_ENABLED\s+value:\s*"true"/);
-  const envExample = fs.readFileSync(path.join(process.cwd(), '.env.example'), 'utf8');
-  assert.match(envExample, /^ADS_TEST_MODE=false$/m);
-  assert.match(envExample, /^MONETAG_SHOW_REGULAR_ADS=true$/m);
-  assert.match(envExample, /^MONETAG_INTERSTITIAL_ENABLED=true$/m);
-  const useAdGateSource = fs.readFileSync(path.join(process.cwd(), 'src', 'lib', 'useAdGate.ts'), 'utf8');
-  assert.match(useAdGateSource, /interstitial:\s*true/);
-  assert.match(useAdGateSource, /testMode:\s*false/);
-  assert.match(useAdGateSource, /showRegularAds:\s*true/);
-  assert.match(adManagerSource, /interstitial:\s*true/);
-  assert.match(adManagerSource, /testMode:\s*false/);
-  assert.match(adManagerSource, /showRegularAds:\s*true/);
-  const cleanCfgMod = await import(`../server/mrs-iptv-backend/src/config.js?sync=${Date.now()}`);
-  assert.equal(cleanCfgMod.config.rewards.adsTestMode, false);
-  assert.equal(cleanCfgMod.config.rewards.monetagShowRegularAds, true);
-  assert.equal(cleanCfgMod.config.rewards.monetagInterstitialEnabled, true);
-  const adminDashSource = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'AdminDashboardView.tsx'), 'utf8');
-  assert.match(adminDashSource, /formats:\s*\{\s*banner:\s*true,\s*sticky:\s*true,\s*popunder:\s*false,\s*interstitial:\s*true,\s*push:\s*false\s*\}/);
-  assert.match(adminDashSource, /testMode:\s*false,/);
-  assert.match(adminDashSource, /showRegularAds:\s*true,/);
-  const securitySource = fs.readFileSync(path.join(process.cwd(), 'server', 'security.ts'), 'utf8');
-  assert.ok(securitySource.includes('https://*.uplcm.com') && securitySource.includes('https://*.monetag.com'));
-  assert.equal(/mitgo|admitad|adsterra|rzekl|highperformanceformat|pemsrv|realsrv/i.test(securitySource), false);
-  const { buildContentSecurityPolicy } = await import('../server/security.js');
-  const cspHeader = buildContentSecurityPolicy();
-  assert.match(cspHeader, /script-src[^;]*https:\/\/\*\.uplcm\.com/);
-  assert.match(cspHeader, /connect-src[^;]*https:\/\/\*\.uplcm\.com/);
-  assert.match(cspHeader, /frame-src[^;]*https:\/\/\*\.uplcm\.com/);
 
   // Run ad-manager.js twice in Free Mode and verify sticky mobile banner renders real stored Monetag links and rotates zones
   const sharedLs = new Map<string, string>();
@@ -3010,6 +3015,8 @@ test('35. Stored Monetag smartlinks are active by default in Free Mode, rotate a
       addEventListener: () => {},
       querySelector: () => null,
     });
+    const liveStaticCfg = JSON.parse(JSON.stringify(cfgSandbox.MRS_ADS_CONFIG));
+    liveStaticCfg.testMode = false;
     const sb: any = {
       console, Date, Math, JSON, Promise, Error, parseInt, URL, Blob,
       setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 2, clearInterval: () => {},
@@ -3018,7 +3025,7 @@ test('35. Stored Monetag smartlinks are active by default in Free Mode, rotate a
       dispatchEvent: () => true,
       MRS_AD_STATE: adState,
       MRS_ADS: { state: () => adState, _trackLoadedScript: () => {} },
-      MRS_ADS_CONFIG: JSON.parse(JSON.stringify(cfgSandbox.MRS_ADS_CONFIG)),
+      MRS_ADS_CONFIG: liveStaticCfg,
       navigator: { language: 'en-US', userAgent: 'Mozilla/5.0' },
       location: { pathname: '/', hash: '' },
       innerWidth: 390,
@@ -3062,7 +3069,252 @@ test('35. Stored Monetag smartlinks are active by default in Free Mode, rotate a
 
   const vipSticky = await runStickyRender('vip');
   assert.equal(vipSticky, null, 'VIP Mode must render zero Monetag sticky banners');
+
+  // Restore server back to testMode: true default
+  await fetch(`${baseUrl}/api/admin/ads/config`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', 'x-admin-token': 'test-admin-secret-123' },
+    body: JSON.stringify({ testMode: true }),
+  });
 });
+
+test('36. Daily Free TV Gate 1 ad/day flow enforces watch duration, issues signed daily token, and persists pass status', async () => {
+  const dailyDevice = 'daily_dev_one_001';
+
+  const statusBeforeRes = await fetch(`${baseUrl}/api/daily/status?deviceId=${encodeURIComponent(dailyDevice)}`);
+  assert.equal(statusBeforeRes.status, 200);
+  const statusBefore = (await statusBeforeRes.json()) as any;
+  assert.equal(statusBefore.ok, true);
+  assert.equal(statusBefore.adsDone, 0);
+  assert.equal(statusBefore.adsRequired, 1);
+  assert.equal(statusBefore.tier, 'none');
+
+  const startRes = await fetch(`${baseUrl}/api/daily/start`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: dailyDevice, trigger: 'first_play' }),
+  });
+  assert.equal(startRes.status, 200);
+  const startJson = (await startRes.json()) as any;
+  assert.equal(startJson.ok, true);
+  assert.ok(startJson.nonce);
+  assert.equal(startJson.data.testMode, true);
+
+  // Too early completion must fail with 400 too_early
+  const earlyRes = await fetch(`${baseUrl}/api/daily/complete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: dailyDevice, nonce: startJson.nonce }),
+  });
+  assert.equal(earlyRes.status, 400);
+  const earlyJson = (await earlyRes.json()) as any;
+  assert.equal(earlyJson.error.code, 'too_early');
+
+  // Backdate created_at beyond minWatchMs to verify legitimate completion
+  run('UPDATE daily_ad_sessions SET created_at = ? WHERE nonce = ?', Date.now() - 25_000, startJson.nonce);
+
+  const completeRes = await fetch(`${baseUrl}/api/daily/complete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: dailyDevice, nonce: startJson.nonce }),
+  });
+  assert.equal(completeRes.status, 200);
+  const completeJson = (await completeRes.json()) as any;
+  assert.equal(completeJson.ok, true);
+  assert.ok(completeJson.passToken);
+  assert.equal(completeJson.adsDone, 1);
+  assert.equal(completeJson.adsRequired, 1);
+  assert.equal(completeJson.tier, 'daily');
+
+  // Sending x-daily-token resolves tier: 'daily'
+  const statusAfterRes = await fetch(`${baseUrl}/api/daily/status?deviceId=${encodeURIComponent(dailyDevice)}`, {
+    headers: { 'x-daily-token': completeJson.passToken },
+  });
+  assert.equal(statusAfterRes.status, 200);
+  const statusAfter = (await statusAfterRes.json()) as any;
+  assert.equal(statusAfter.tier, 'daily');
+  assert.equal(statusAfter.adsDone, 1);
+  assert.equal(statusAfter.nextGateAt, null);
+
+  // Starting another daily ad when already unlocked returns 409 already_unlocked
+  const repeatStartRes = await fetch(`${baseUrl}/api/daily/start`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: dailyDevice, trigger: 'channel_switch' }),
+  });
+  assert.equal(repeatStartRes.status, 409);
+  const repeatStartJson = (await repeatStartRes.json()) as any;
+  assert.equal(repeatStartJson.error.code, 'already_unlocked');
+});
+
+test('37. Configurable REQUIRED_ADS_PER_DAY=2 enforces second-ad cooldown against channel_switch while allowing fresh app_open', async () => {
+  const devTwo = 'daily_dev_two_002';
+
+  const setTwoRes = await fetch(`${baseUrl}/api/admin/ads/config`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', 'x-admin-token': 'test-admin-secret-123' },
+    body: JSON.stringify({
+      daily: { requiredAdsPerDay: 2, secondAdMinViewMinutes: 30 },
+    }),
+  });
+  assert.equal(setTwoRes.status, 200);
+
+  // Ad #1
+  const s1Res = await fetch(`${baseUrl}/api/daily/start`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: devTwo, trigger: 'first_play' }),
+  });
+  assert.equal(s1Res.status, 200);
+  const s1 = (await s1Res.json()) as any;
+  run('UPDATE daily_ad_sessions SET created_at = ? WHERE nonce = ?', Date.now() - 25_000, s1.nonce);
+
+  const c1Res = await fetch(`${baseUrl}/api/daily/complete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: devTwo, nonce: s1.nonce }),
+  });
+  assert.equal(c1Res.status, 200);
+  const c1 = (await c1Res.json()) as any;
+  assert.equal(c1.adsDone, 1);
+  assert.equal(c1.adsRequired, 2);
+  assert.ok(c1.nextGateAt);
+
+  // Immediate channel_switch trigger must be blocked (never back-to-back)
+  const backToBackRes = await fetch(`${baseUrl}/api/daily/start`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: devTwo, trigger: 'channel_switch' }),
+  });
+  assert.equal(backToBackRes.status, 429);
+  const backToBackJson = (await backToBackRes.json()) as any;
+  assert.equal(backToBackJson.error.code, 'second_ad_cooldown');
+
+  // Fresh app_open trigger is allowed cleanly and completes Ad #2
+  const s2Res = await fetch(`${baseUrl}/api/daily/start`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: devTwo, trigger: 'app_open' }),
+  });
+  assert.equal(s2Res.status, 200);
+  const s2 = (await s2Res.json()) as any;
+  assert.equal(s2.data.adNumber, 2);
+  run('UPDATE daily_ad_sessions SET created_at = ? WHERE nonce = ?', Date.now() - 25_000, s2.nonce);
+
+  const c2Res = await fetch(`${baseUrl}/api/daily/complete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: devTwo, nonce: s2.nonce }),
+  });
+  assert.equal(c2Res.status, 200);
+  const c2 = (await c2Res.json()) as any;
+  assert.equal(c2.adsDone, 2);
+  assert.equal(c2.adsRequired, 2);
+  assert.equal(c2.nextGateAt, null);
+
+  // Restore requiredAdsPerDay back to 1
+  const restoreOneRes = await fetch(`${baseUrl}/api/admin/ads/config`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', 'x-admin-token': 'test-admin-secret-123' },
+    body: JSON.stringify({ daily: { requiredAdsPerDay: 1 } }),
+  });
+  assert.equal(restoreOneRes.status, 200);
+});
+
+test('38. /api/daily/fail-allow, funnel telemetry report, VIP gate bypass, and 1h reward-to-daily credit all enforce policy', async () => {
+  const failDev = 'daily_fail_dev_003';
+
+  // 1. First fail-allow succeeds once per 7 days
+  const fail1Res = await fetch(`${baseUrl}/api/daily/fail-allow`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: failDev, reason: 'adblock_detected' }),
+  });
+  assert.equal(fail1Res.status, 200);
+  const fail1 = (await fail1Res.json()) as any;
+  assert.equal(fail1.ok, true);
+  assert.equal(fail1.tier, 'daily');
+  assert.ok(fail1.passToken);
+
+  // Second fail-allow inside 7 days is rejected
+  const fail2Res = await fetch(`${baseUrl}/api/daily/fail-allow`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: failDev, reason: 'adblock_detected' }),
+  });
+  assert.equal(fail2Res.status, 403);
+  const fail2 = (await fail2Res.json()) as any;
+  assert.equal(fail2.error.code, 'fail_allow_exhausted');
+
+  // 2. Funnel telemetry collects free user events & exposes metrics in /api/admin/ads/report
+  const funnelRes = await fetch(`${baseUrl}/api/ads/funnel`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      deviceId: 'funnel_dev_004',
+      events: [
+        { event: 'gate_shown', tier: 'none', channelId: 'ch-1' },
+        { event: 'ad_started', tier: 'none', channelId: 'ch-1' },
+        { event: 'ad_completed', tier: 'daily', channelId: 'ch-1' },
+      ],
+    }),
+  });
+  assert.equal(funnelRes.status, 200);
+  const funnelJson = (await funnelRes.json()) as any;
+  assert.equal(funnelJson.data.accepted, 3);
+
+  const reportRes = await fetch(`${baseUrl}/api/admin/ads/report?days=7`, {
+    headers: { 'x-admin-token': 'test-admin-secret-123' },
+  });
+  assert.equal(reportRes.status, 200);
+  const reportJson = (await reportRes.json()) as any;
+  assert.ok(reportJson.data.funnel.gateShown >= 1);
+  assert.ok(reportJson.data.funnel.adCompleted >= 1);
+  assert.ok(reportJson.data.daily.passesToday >= 1);
+  assert.ok(reportJson.data.daily.failGrantsToday >= 1);
+
+  // 3. Paid VIP Bearer is rejected from /api/daily/start with 409 already_vip (zero ads)
+  const vipStartRes = await fetch(`${baseUrl}/api/daily/start`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${activeVipToken}`,
+      'x-device-id': TEST_DEVICE,
+    },
+    body: JSON.stringify({ deviceId: TEST_DEVICE, trigger: 'first_play' }),
+  });
+  assert.equal(vipStartRes.status, 409);
+  const vipStartJson = (await vipStartRes.json()) as any;
+  assert.equal(vipStartJson.error.code, 'already_vip');
+
+  // 4. 1-hour Reward VIP in testMode grants VIP token AND credits today's daily pass
+  const rewardDev = 'reward_daily_credit_005';
+  const rStartRes = await fetch(`${baseUrl}/api/rewards/start`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: rewardDev, network: 'monetag' }),
+  });
+  assert.equal(rStartRes.status, 200);
+  const rStart = (await rStartRes.json()) as any;
+  run(
+    'UPDATE reward_sessions SET created_at = ? WHERE nonce = ?',
+    new Date(Date.now() - 25_000).toISOString(),
+    rStart.data.nonce
+  );
+
+  const rClaimRes = await fetch(`${baseUrl}/api/rewards/claim`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: rewardDev, nonce: rStart.data.nonce, network: 'monetag' }),
+  });
+  assert.equal(rClaimRes.status, 200);
+  const rClaim = (await rClaimRes.json()) as any;
+  assert.equal(rClaim.ok, true);
+  assert.equal(rClaim.data.tier, 'reward');
+  assert.ok(rClaim.data.token);
+  assert.ok(rClaim.data.dailyToken);
+});
+
 
 
 
