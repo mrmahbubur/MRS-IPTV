@@ -363,9 +363,9 @@
           : resolvedServerFn;
 
     var monetagAvailable = !vipActive && Boolean(
-      (serverCfg.monetag && serverCfg.monetag.rewardedEnabled) ||
+      (serverCfg.monetag && (serverCfg.monetag.rewardedEnabled || serverCfg.monetag.rewardedUrl)) ||
       (serverCfg.rewards && serverCfg.rewards.anyRewardedAvailable) ||
-      (monetagCfg.enabled && (resolvedShowFn || monetagCfg.snippet || monetagCfg.url || (staticCfg.monetag && staticCfg.monetag.directZones && staticCfg.monetag.directZones.length > 0)))
+      (monetagCfg.enabled && (resolvedShowFn || monetagCfg.snippet || monetagCfg.url || monetagCfg.directZoneUrl || (staticCfg.monetag && staticCfg.monetag.directZones && staticCfg.monetag.directZones.length > 0)))
     );
 
     return {

@@ -24,8 +24,10 @@ import {
   toRuntimeCaps,
   sanitizeMonetagZoneIdStrict,
   sanitizeMonetagVerificationIdStrict,
+  sanitizeMonetagRewardedUrlStrict,
   validateMonetagZoneId,
   validateMonetagVerificationId,
+  validateMonetagRewardedUrl,
   MonetagConfigValidationError,
   isValidShowFnIdentifier,
   validateRewardedSnippetStrict,
@@ -87,6 +89,7 @@ export interface AdSettings {
       snippet: string | null;
       showFn: string | null;
       zoneId: string | null;
+      url: string | null;
     };
   };
 }
@@ -214,6 +217,28 @@ function validateZoneIdInput(
   }
 }
 
+function validateRewardedUrlInput(
+  raw: unknown,
+  fallback: string | null,
+  allowEmpty: boolean,
+  field = 'monetag.rewarded.url'
+): string | null {
+  if (raw === undefined) return fallback;
+  try {
+    return validateMonetagRewardedUrl(raw, { field, allowEmpty });
+  } catch (err: any) {
+    if (err instanceof MonetagConfigValidationError) {
+      throw new AdPolicyValidationError(400, err.code, err.message, err.field);
+    }
+    throw new AdPolicyValidationError(
+      400,
+      'invalid_rewarded_url',
+      err?.message || 'Invalid Monetag rewarded URL.',
+      field
+    );
+  }
+}
+
 type CapKey = keyof typeof MONETAG_CAP_BOUNDS;
 
 function clampCapEnv(raw: unknown, key: CapKey): number {
@@ -319,6 +344,7 @@ const DEFAULT_AD_SETTINGS: AdSettings = {
       snippet: trySanitizeSnippetEnv(backendConfig.rewards?.monetagRewardedSnippet),
       showFn: trySanitizeShowFnEnv(backendConfig.rewards?.monetagRewardedShowFn),
       zoneId: sanitizeZoneId(backendConfig.rewards?.monetagRewardedZoneId),
+      url: sanitizeMonetagRewardedUrlStrict(backendConfig.rewards?.monetagRewardedUrl),
     },
   },
 };
@@ -435,6 +461,10 @@ export function getAdSettings(): AdSettings {
               parsed.monetag?.rewarded && 'zoneId' in parsed.monetag.rewarded
                 ? sanitizeZoneId(parsed.monetag.rewarded.zoneId)
                 : DEFAULT_AD_SETTINGS.monetag.rewarded.zoneId,
+            url:
+              parsed.monetag?.rewarded && 'url' in parsed.monetag.rewarded
+                ? sanitizeMonetagRewardedUrlStrict(parsed.monetag.rewarded.url)
+                : DEFAULT_AD_SETTINGS.monetag.rewarded.url,
           },
         },
       };
@@ -486,8 +516,16 @@ const ALLOWED_MONETAG_KEYS = new Set([
 ]);
 const ALLOWED_INTERSTITIAL_KEYS = new Set(['zoneId']);
 const ALLOWED_CAPS_KEYS = new Set(Object.keys(MONETAG_CAP_BOUNDS));
-const ALLOWED_REWARDED_KEYS = new Set(['enabled', 'snippet', 'showFn', 'zoneId']);
-const ALLOWED_REWARD_TOGGLE_KEYS = new Set(['network', 'enabled', 'showRegularAds', 'showFn', 'zoneId']);
+const ALLOWED_REWARDED_KEYS = new Set(['enabled', 'snippet', 'showFn', 'zoneId', 'url']);
+const ALLOWED_REWARD_TOGGLE_KEYS = new Set([
+  'network',
+  'enabled',
+  'showRegularAds',
+  'showFn',
+  'zoneId',
+  'url',
+  'rewardedUrl',
+]);
 
 function assertPlainObjectIfDefined(raw: unknown, fieldName: string): Record<string, any> | undefined {
   if (raw === undefined) return undefined;
@@ -765,6 +803,10 @@ export function saveAdSettings(partial: {
           inRewarded && 'zoneId' in inRewarded
             ? validateZoneIdInput(inRewarded.zoneId, null, true, 'monetag.rewarded.zoneId')
             : current.monetag.rewarded.zoneId,
+        url:
+          inRewarded && 'url' in inRewarded
+            ? validateRewardedUrlInput(inRewarded.url, null, true, 'monetag.rewarded.url')
+            : current.monetag.rewarded.url,
       },
     },
   };
@@ -974,9 +1016,15 @@ export function createAdsRouter() {
       countsTowardDailyPass: true,
     };
     const safeShowFn = trySanitizeShowFnEnv(settings.monetag.rewarded.showFn);
+    const safeRewardedUrl = sanitizeMonetagRewardedUrlStrict(settings.monetag.rewarded.url);
     const monetagRewardedEnabled = Boolean(
       settings.monetag.rewarded.enabled &&
-      (settings.testMode || settings.monetag.rewarded.snippet || safeShowFn || settings.monetag.rewarded.zoneId || MONETAG_CANONICAL_ZONES.length > 0)
+      (settings.testMode ||
+        settings.monetag.rewarded.snippet ||
+        safeShowFn ||
+        settings.monetag.rewarded.zoneId ||
+        safeRewardedUrl ||
+        MONETAG_CANONICAL_ZONES.length > 0)
     );
     const rewardAvailableForUsers = Boolean(settings.testMode || monetagRewardedEnabled);
     const verificationId =
@@ -986,7 +1034,7 @@ export function createAdsRouter() {
     const popunderZoneId = sanitizeZoneId(settings.monetag.popunderZoneId) || MONETAG_DEFAULT_POPUNDER_ZONE_ID;
     const rewardedZoneId = sanitizeZoneId(settings.monetag.rewarded.zoneId);
     const resolvedRewardZone = rewardedZoneId || MONETAG_CANONICAL_ZONES[0]?.zoneId || interstitialZoneId;
-    const rewardedUrl = rewardAvailableForUsers ? buildMonetagZoneUrl(resolvedRewardZone) : null;
+    const rewardedUrl = rewardAvailableForUsers ? (safeRewardedUrl || buildMonetagZoneUrl(resolvedRewardZone)) : null;
 
     res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=45');
     return res.json({
@@ -1887,9 +1935,14 @@ export function createAdsRouter() {
       countsTowardDailyPass: true,
     };
 
+    const safeRewardedUrl = sanitizeMonetagRewardedUrlStrict(settings.monetag.rewarded.url);
     const monetagRewardEnabled = Boolean(
       settings.monetag.rewarded.enabled &&
-      (settings.monetag.rewarded.snippet || settings.monetag.rewarded.showFn || settings.monetag.rewarded.zoneId || MONETAG_CANONICAL_ZONES.length > 0)
+      (settings.monetag.rewarded.snippet ||
+        settings.monetag.rewarded.showFn ||
+        settings.monetag.rewarded.zoneId ||
+        safeRewardedUrl ||
+        MONETAG_CANONICAL_ZONES.length > 0)
     );
     const rewardEnabled = Boolean(settings.testMode || monetagRewardEnabled);
 
@@ -2043,7 +2096,11 @@ export function createAdsRouter() {
     if (!settings.testMode && requestedNetwork === 'monetag') {
       const hasConfig = Boolean(
         settings.monetag.rewarded.enabled &&
-        (settings.monetag.rewarded.snippet || settings.monetag.rewarded.showFn || settings.monetag.rewarded.zoneId || MONETAG_CANONICAL_ZONES.length > 0)
+        (settings.monetag.rewarded.snippet ||
+          settings.monetag.rewarded.showFn ||
+          settings.monetag.rewarded.zoneId ||
+          sanitizeMonetagRewardedUrlStrict(settings.monetag.rewarded.url) ||
+          MONETAG_CANONICAL_ZONES.length > 0)
       );
       if (!hasConfig) {
         return res.status(403).json({
@@ -2182,7 +2239,9 @@ export function createAdsRouter() {
       MONETAG_CANONICAL_ZONES[0]?.zoneId ||
       sanitizeZoneId(settings.monetag.interstitialZoneId) ||
       MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID;
-    const rewardUrl = buildMonetagZoneUrl(rewardZoneId);
+    const rewardUrl =
+      sanitizeMonetagRewardedUrlStrict(settings.monetag.rewarded.url) ||
+      buildMonetagZoneUrl(rewardZoneId);
 
     run(
       `INSERT INTO reward_sessions(nonce, device_hash, ip_hash, network, created_at, status)
@@ -2675,6 +2734,7 @@ export function createAdsRouter() {
       const showRegularAds = body.showRegularAds;
       const hasShowFn = 'showFn' in body;
       const hasZoneId = 'zoneId' in body;
+      const hasUrl = 'url' in body || 'rewardedUrl' in body;
 
       if (network !== 'monetag') {
         return res.status(400).json({
@@ -2684,12 +2744,31 @@ export function createAdsRouter() {
         });
       }
 
-      if (enabled === undefined && showRegularAds === undefined && !hasShowFn && !hasZoneId) {
+      if (enabled === undefined && showRegularAds === undefined && !hasShowFn && !hasZoneId && !hasUrl) {
         throw new AdPolicyValidationError(
           400,
           'invalid_ad_config',
-          'At least one toggle field (enabled, showRegularAds, showFn, or zoneId) is required.'
+          'At least one toggle field (enabled, showRegularAds, showFn, zoneId, or url) is required.'
         );
+      }
+
+      let nextRewardedUrlInput: unknown = undefined;
+      if ('url' in body && 'rewardedUrl' in body) {
+        const u1 = validateRewardedUrlInput(body.url, null, true, 'url');
+        const u2 = validateRewardedUrlInput(body.rewardedUrl, null, true, 'rewardedUrl');
+        if (u1 !== u2) {
+          throw new AdPolicyValidationError(
+            400,
+            'invalid_rewarded_url',
+            'url and rewardedUrl must match when both are provided.',
+            'url'
+          );
+        }
+        nextRewardedUrlInput = u1;
+      } else if ('url' in body) {
+        nextRewardedUrlInput = body.url;
+      } else if ('rewardedUrl' in body) {
+        nextRewardedUrlInput = body.rewardedUrl;
       }
 
       const current = getAdSettings();
@@ -2701,6 +2780,7 @@ export function createAdsRouter() {
             ...(enabled !== undefined ? { enabled } : {}),
             ...(hasShowFn ? { showFn: body.showFn } : {}),
             ...(hasZoneId ? { zoneId: body.zoneId } : {}),
+            ...(hasUrl ? { url: nextRewardedUrlInput as string | null } : {}),
           },
         },
       });

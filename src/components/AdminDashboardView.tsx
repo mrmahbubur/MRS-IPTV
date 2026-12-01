@@ -70,7 +70,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
       popunderZoneId?: string;
       showRegularAds: boolean;
       caps?: MonetagAdCapsPolicy;
-      rewarded?: { enabled: boolean; showFn?: string | null; zoneId?: string | null };
+      rewarded?: { enabled: boolean; showFn?: string | null; zoneId?: string | null; url?: string | null };
     };
   }>({
     formats: { banner: true, sticky: true, popunder: false, interstitial: true, push: false },
@@ -101,7 +101,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
         pushDeclineDays: MONETAG_CAP_BOUNDS.pushDeclineDays.defaultVal,
         emptySlotCollapseMs: MONETAG_CAP_BOUNDS.emptySlotCollapseMs.defaultVal,
       },
-      rewarded: { enabled: false, showFn: null, zoneId: null },
+      rewarded: { enabled: false, showFn: null, zoneId: null, url: null },
     },
   });
   const [dailyDraft, setDailyDraft] = useState<{
@@ -120,6 +120,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
     interstitialZoneId: MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID,
     popunderZoneId: MONETAG_DEFAULT_POPUNDER_ZONE_ID,
     rewardedZoneId: '',
+    rewardedUrl: '',
   });
   const [monetagCapsDraft, setMonetagCapsDraft] = useState<MonetagAdCapsPolicy>({
     popunderCooldownMinutes: MONETAG_CAP_BOUNDS.popunderCooldownMinutes.defaultVal,
@@ -303,6 +304,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
             interstitialZoneId: String(s.monetag?.interstitialZoneId || MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID),
             popunderZoneId: String(s.monetag?.popunderZoneId || MONETAG_DEFAULT_POPUNDER_ZONE_ID),
             rewardedZoneId: String(s.monetag?.rewarded?.zoneId || ''),
+            rewardedUrl: String(s.monetag?.rewarded?.url || ''),
           });
           if (s.monetag?.caps) {
             setMonetagCapsDraft({
@@ -2165,6 +2167,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                               caps: monetagCapsDraft,
                               rewarded: {
                                 zoneId: monetagIdsDraft.rewardedZoneId.trim() || null,
+                                url: monetagIdsDraft.rewardedUrl.trim() || null,
                               },
                             },
                           }),
@@ -2179,6 +2182,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                             interstitialZoneId: String(j.data.monetag?.interstitialZoneId || MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID),
                             popunderZoneId: String(j.data.monetag?.popunderZoneId || MONETAG_DEFAULT_POPUNDER_ZONE_ID),
                             rewardedZoneId: String(j.data.monetag?.rewarded?.zoneId || ''),
+                            rewardedUrl: String(j.data.monetag?.rewarded?.url || ''),
                           });
                           if (j.data.monetag?.caps) setMonetagCapsDraft(j.data.monetag.caps);
                         }
@@ -2216,6 +2220,18 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                       value={monetagIdsDraft.rewardedZoneId}
                       onChange={(e) => setMonetagIdsDraft((p) => ({ ...p, rewardedZoneId: e.target.value }))}
                       placeholder="Optional Zone ID"
+                      className="w-full min-h-[36px] px-2.5 py-1 rounded-lg bg-[#0B132B] border border-white/15 focus:border-[#00D9FF] text-[11px] font-mono text-white placeholder-[#64748B] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-mono uppercase text-[#94A3B8] mb-1">
+                      Rewarded Sponsor URL
+                    </label>
+                    <input
+                      type="url"
+                      value={monetagIdsDraft.rewardedUrl}
+                      onChange={(e) => setMonetagIdsDraft((p) => ({ ...p, rewardedUrl: e.target.value }))}
+                      placeholder="https://uplcm.com/4/11226634"
                       className="w-full min-h-[36px] px-2.5 py-1 rounded-lg bg-[#0B132B] border border-white/15 focus:border-[#00D9FF] text-[11px] font-mono text-white placeholder-[#64748B] focus:outline-none"
                     />
                   </div>

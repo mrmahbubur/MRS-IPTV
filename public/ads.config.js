@@ -24,9 +24,10 @@
       showRegularAds: true,
       rewarded: {
         enabled: false,
-        // Owner pastes official rewarded snippet / completion function from Monetag dashboard here.
+        // Owner pastes official rewarded snippet / completion function / sponsor URL from Monetag dashboard here.
         snippet: null,
-        showFn: null
+        showFn: null,
+        url: null
       },
       // 10 Owner Verified Monetag Direct Smartlink Zones (unchanged)
       directZones: [

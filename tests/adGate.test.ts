@@ -3431,6 +3431,179 @@ test('38. /api/daily/fail-allow, funnel telemetry report, VIP gate bypass, and 1
   assert.equal(crossDeviceCheck.status, 401);
 });
 
+test('30. Monetag rewarded.url configuration validates approved HTTPS URLs, propagates via /api/ads/config + /api/rewards/start, and drives dynamic ad triggers', async () => {
+  const adminHeaders = {
+    'Content-Type': 'application/json',
+    'x-admin-token': 'test-admin-secret-123',
+  };
+
+  // Reject unsafe or non-Monetag rewarded URLs across both PUT /api/admin/ads/config and POST /api/admin/rewards/toggle
+  const invalidUrls = [
+    'javascript:alert(1)',
+    'http://uplcm.com/4/9912130',
+    'https://evil.example/4/9912130',
+    'https://user:pass@uplcm.com/4/9912130',
+    'https://uplcm.com:8443/4/9912130',
+  ];
+  for (const badUrl of invalidUrls) {
+    const putBad = await fetch(`${baseUrl}/api/admin/ads/config`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({ monetag: { rewarded: { enabled: true, url: badUrl } } }),
+    });
+    assert.equal(putBad.status, 400, `PUT should reject ${badUrl}`);
+    const putBadJson = (await putBad.json()) as any;
+    assert.equal(putBadJson.error?.code, 'invalid_rewarded_url');
+
+    const toggleBad = await fetch(`${baseUrl}/api/admin/rewards/toggle`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ network: 'monetag', rewardedUrl: badUrl }),
+    });
+    assert.equal(toggleBad.status, 400, `Toggle should reject ${badUrl}`);
+    const toggleBadJson = (await toggleBad.json()) as any;
+    assert.equal(toggleBadJson.error?.code, 'invalid_rewarded_url');
+  }
+
+  // Reject mismatched url and rewardedUrl on toggle
+  const mismatchRes = await fetch(`${baseUrl}/api/admin/rewards/toggle`, {
+    method: 'POST',
+    headers: adminHeaders,
+    body: JSON.stringify({
+      network: 'monetag',
+      url: 'https://uplcm.com/4/9912130',
+      rewardedUrl: 'https://uplcm.com/4/11226634',
+    }),
+  });
+  assert.equal(mismatchRes.status, 400);
+  const mismatchJson = (await mismatchRes.json()) as any;
+  assert.equal(mismatchJson.error?.code, 'invalid_rewarded_url');
+
+  try {
+    // Configure live mode with ONLY monetag.rewarded.url (no showFn, no custom zoneId)
+    const saveRes = await fetch(`${baseUrl}/api/admin/ads/config`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        testMode: false,
+        monetag: {
+          rewarded: {
+            enabled: true,
+            showFn: null,
+            zoneId: null,
+            url: 'https://uplcm.com/4/9912130',
+          },
+        },
+      }),
+    });
+    assert.equal(saveRes.status, 200);
+    const saveJson = (await saveRes.json()) as any;
+    assert.equal(saveJson.data.monetag.rewarded.url, 'https://uplcm.com/4/9912130');
+
+    const pubCfgRes = await fetch(`${baseUrl}/api/ads/config`);
+    assert.equal(pubCfgRes.status, 200);
+    const pubCfgJson = (await pubCfgRes.json()) as any;
+    assert.equal(pubCfgJson.data.monetag.rewardedEnabled, true);
+    assert.equal(pubCfgJson.data.monetag.rewardedUrl, 'https://uplcm.com/4/9912130');
+    assert.equal(pubCfgJson.data.rewards.anyRewardedAvailable, true);
+
+    const startRes = await fetch(`${baseUrl}/api/rewards/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: 'reward-url-device-12345', network: 'monetag' }),
+    });
+    assert.equal(startRes.status, 200);
+    const startJson = (await startRes.json()) as any;
+    assert.equal(startJson.data.rewardUrl, 'https://uplcm.com/4/9912130');
+
+    // Also confirm toggle updates monetag.rewarded.url and clears with null
+    const toggleOk = await fetch(`${baseUrl}/api/admin/rewards/toggle`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ network: 'monetag', rewardedUrl: 'https://monetag.com/rewarded/line1' }),
+    });
+    assert.equal(toggleOk.status, 200);
+    const toggleOkJson = (await toggleOk.json()) as any;
+    assert.equal(toggleOkJson.data.monetag.rewarded.url, 'https://monetag.com/rewarded/line1');
+
+    // Verify rewardAds.js recognizes dynamic URL-based trigger when enabled + url is set (even without server rewardedEnabled)
+    const openedUrls: string[] = [];
+    const createdEls: Record<string, any> = {};
+    let intervalCb: any = null;
+    const makeEl = (tag: string, id = '') => {
+      const el: any = { tagName: tag.toUpperCase(), id, style: {}, textContent: '', _innerHTML: '', parentNode: { removeChild: () => {} }, setAttribute: () => {}, onclick: null };
+      Object.defineProperty(el, 'innerHTML', {
+        get: () => el._innerHTML,
+        set: (val: string) => {
+          el._innerHTML = val;
+          if (val.includes('mrs-reward-cancel')) createdEls['mrs-reward-cancel'] = { onclick: null };
+          if (val.includes('mrs-reward-timer')) createdEls['mrs-reward-timer'] = { textContent: '' };
+          if (val.includes('mrs-reward-open-link')) {
+            const linkEl: any = { attrs: {}, onclick: null, setAttribute: (k: string, v: string) => { linkEl.attrs[k] = v; } };
+            createdEls['mrs-reward-open-link'] = linkEl;
+          }
+        },
+      });
+      if (id) createdEls[id] = el;
+      return el;
+    };
+    const urlSandbox: any = {
+      console, Date, Math, JSON, Promise, Error, parseInt, URL,
+      setTimeout: () => 1, clearTimeout: () => {},
+      setInterval: (fn: any) => { intervalCb = fn; return 2; }, clearInterval: () => {},
+      open: (u: string) => { openedUrls.push(String(u)); return { closed: false }; },
+      CustomEvent: class CustomEvent { type: string; detail: any; constructor(t: string, o?: any) { this.type = t; this.detail = o?.detail; } },
+      addEventListener: () => {}, dispatchEvent: () => true,
+      MRS_AD_STATE: 'free',
+      MRS_ADS_CONFIG: {
+        apiBaseUrl: '',
+        testMode: false,
+        monetag: { rewarded: { enabled: true, snippet: null, showFn: null, url: 'https://uplcm.com/4/9912130' } },
+      },
+      __MRS_ADS_SERVER_CONFIG: { testMode: false, monetag: { rewardedEnabled: false, rewardedUrl: 'https://uplcm.com/4/9912130' }, rewards: { cooldownMinutes: 180 } },
+      MRS_ADS: { state: () => urlSandbox.MRS_AD_STATE, enterVipMode: () => { urlSandbox.MRS_AD_STATE = 'vip'; }, refresh: async () => 'vip' },
+      localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      document: {
+        readyState: 'complete',
+        body: { appendChild: (el: any) => { if (el.id) createdEls[el.id] = el; } },
+        createElement: (tag: string) => makeEl(tag),
+        getElementById: (id: string) => createdEls[id] || null,
+        addEventListener: () => {},
+      },
+      fetch: async (u: string) => {
+        if (u.includes('/api/rewards/start')) {
+          return { ok: true, status: 200, json: async () => ({ ok: true, data: { nonce: 'b'.repeat(48), network: 'monetag', minWatchMs: 2000 } }) };
+        }
+        if (u.includes('/api/rewards/claim')) {
+          return { ok: true, status: 200, json: async () => ({ ok: true, data: { token: 'signed-url-reward', plan: 'reward1h', expiresAt: new Date(Date.now() + 3600_000).toISOString() } }) };
+        }
+        return { ok: false, status: 404, json: async () => ({ ok: false }) };
+      },
+    };
+    urlSandbox.window = urlSandbox;
+    vm.runInNewContext(rewardAdsSource, urlSandbox, { filename: 'rewardAds.js' });
+    assert.equal(urlSandbox.MRS_REWARD_ADS.isAvailable().available, true);
+    const p = urlSandbox.MRS_REWARD_ADS.startAndWatch('monetag');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(openedUrls[0], 'https://uplcm.com/4/9912130');
+    assert.equal(createdEls['mrs-reward-open-link']?.attrs?.href, 'https://uplcm.com/4/9912130');
+    intervalCb();
+    intervalCb();
+    const resEnt = await p;
+    assert.equal(resEnt.plan, 'reward1h');
+  } finally {
+    await fetch(`${baseUrl}/api/admin/ads/config`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        testMode: true,
+        monetag: { rewarded: { enabled: false, showFn: null, zoneId: null, url: null } },
+      }),
+    });
+  }
+});
+
+
 
 
 

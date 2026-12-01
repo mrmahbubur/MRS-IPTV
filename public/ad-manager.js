@@ -955,6 +955,7 @@
         if (m.rewardedUrl) {
           if (isSafeHttpsAdUrl(m.rewardedUrl)) {
             if (win.MRS_ADS_CONFIG.monetag.rewarded) {
+              win.MRS_ADS_CONFIG.monetag.rewarded.url = m.rewardedUrl;
               win.MRS_ADS_CONFIG.monetag.rewarded.directZoneUrl = m.rewardedUrl;
             }
           } else {
@@ -962,7 +963,7 @@
           }
         }
         if (m.rewardedZoneId) {
-          if (/^[0-9]{1,20}$/.test(String(m.rewardedZoneId))) {
+          if (/^[A-Za-z0-9_-]{1,32}$/.test(String(m.rewardedZoneId))) {
             if (win.MRS_ADS_CONFIG.monetag.rewarded) {
               win.MRS_ADS_CONFIG.monetag.rewarded.zoneId = String(m.rewardedZoneId);
             }

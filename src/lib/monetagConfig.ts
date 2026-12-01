@@ -348,9 +348,13 @@ export function toRuntimeCaps(caps: MonetagAdCapsPolicy): MonetagRuntimeCaps {
 }
 
 export class MonetagConfigValidationError extends Error {
-  code: 'invalid_zone_id' | 'invalid_verification_id';
+  code: 'invalid_zone_id' | 'invalid_verification_id' | 'invalid_rewarded_url';
   field: string;
-  constructor(code: 'invalid_zone_id' | 'invalid_verification_id', field: string, message: string) {
+  constructor(
+    code: 'invalid_zone_id' | 'invalid_verification_id' | 'invalid_rewarded_url',
+    field: string,
+    message: string
+  ) {
     super(message);
     this.name = 'MonetagConfigValidationError';
     this.code = code;
@@ -427,6 +431,39 @@ export function validateMonetagVerificationId(raw: unknown, opts: { field?: stri
     );
   }
   return trimmed;
+}
+
+export function validateMonetagRewardedUrl(raw: unknown, opts: ValidateIdOptions = {}): string | null {
+  const field = opts.field || 'monetag.rewarded.url';
+  const allowEmpty = opts.allowEmpty !== false;
+  if (raw === null || raw === undefined) {
+    if (allowEmpty) return null;
+    throw new MonetagConfigValidationError('invalid_rewarded_url', field, `${field} is required.`);
+  }
+  if (typeof raw !== 'string') {
+    throw new MonetagConfigValidationError('invalid_rewarded_url', field, `${field} must be a string URL.`);
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    if (allowEmpty) return null;
+    throw new MonetagConfigValidationError('invalid_rewarded_url', field, `${field} cannot be empty.`);
+  }
+  if (!isSafeMonetagZoneUrl(trimmed)) {
+    throw new MonetagConfigValidationError(
+      'invalid_rewarded_url',
+      field,
+      `${field} must be a valid HTTPS URL on an approved Monetag domain (uplcm.com or monetag.com).`
+    );
+  }
+  return new URL(trimmed).href;
+}
+
+export function sanitizeMonetagRewardedUrlStrict(raw: unknown): string | null {
+  try {
+    return validateMonetagRewardedUrl(raw, { allowEmpty: true });
+  } catch {
+    return null;
+  }
 }
 
 export function sanitizeMonetagZoneIdStrict(raw: unknown): string | null {

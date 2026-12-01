@@ -22,6 +22,29 @@ const validId = (v, re, fallback, label) => {
   console.warn(`[Config] Ignoring invalid ${label}; falling back to default.`);
   return fallback;
 };
+const validMonetagUrl = (v, label) => {
+  const s = String(v || '').trim();
+  if (!s) return '';
+  if (s.length > 512 || /[\s\\\u0000-\u001F\u007F]/.test(s)) {
+    console.warn(`[Config] Ignoring invalid ${label}; falling back to empty.`);
+    return '';
+  }
+  try {
+    const parsed = new URL(s);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      parsed.protocol === 'https:' &&
+      !parsed.username &&
+      !parsed.password &&
+      !parsed.port &&
+      (host === 'uplcm.com' || host.endsWith('.uplcm.com') || host === 'monetag.com' || host.endsWith('.monetag.com'))
+    ) {
+      return parsed.href;
+    }
+  } catch {}
+  console.warn(`[Config] Ignoring invalid ${label}; falling back to empty.`);
+  return '';
+};
 
 // ---------------------------------------------------------------------------
 // Plans. Prices are the ones shown in the VIP Pass modal.
@@ -316,6 +339,7 @@ export const config = {
     monetagRewardedSnippet: String(env.MONETAG_REWARDED_SNIPPET || '').trim(),
     monetagRewardedShowFn: validId(env.MONETAG_REWARDED_SHOW_FN, /^[A-Za-z_$][A-Za-z0-9_$]{0,31}(\.[A-Za-z_$][A-Za-z0-9_$]{0,31}){0,3}$/, '', 'MONETAG_REWARDED_SHOW_FN'),
     monetagRewardedZoneId: validId(env.MONETAG_REWARDED_ZONE_ID, /^[A-Za-z0-9_-]{1,32}$/, '', 'MONETAG_REWARDED_ZONE_ID'),
+    monetagRewardedUrl: validMonetagUrl(env.MONETAG_REWARDED_URL, 'MONETAG_REWARDED_URL'),
   },
 
   // Daily free TV ad requirement (Asia/Dhaka 04:00 -> 04:00 day window)
