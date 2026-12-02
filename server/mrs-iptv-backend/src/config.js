@@ -39,13 +39,16 @@ const isApprovedMonetagHost = (rawHost) => {
 const hasUnsafePathSegments = (rawPath) => {
   if (!rawPath) return false;
   if (rawPath.startsWith('//') || rawPath.includes('//') || rawPath.includes('\\')) return true;
-  if (/%2e|%2f|%5c/i.test(rawPath)) return true;
+  if (/[;@?#]/.test(rawPath)) return true;
+  if (/%2e|%2f|%5c|%25|%3b|%40/i.test(rawPath)) return true;
   for (const seg of rawPath.split('/')) {
     if (seg === '.' || seg === '..') return true;
+    if (!/^[A-Za-z0-9._~-]{0,128}$/.test(seg)) return true;
     try {
       const decoded = decodeURIComponent(seg);
       if (decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\')) return true;
-      if (/[\u0000-\u001F\u007F-\u009F<>`'"\s]/.test(decoded)) return true;
+      if (!/^[A-Za-z0-9._~-]{0,128}$/.test(decoded)) return true;
+      if (/[\u0000-\u001F\u007F-\u009F<>`'"\s;@?#]/.test(decoded)) return true;
     } catch {
       return true;
     }
@@ -57,9 +60,9 @@ const validMonetagUrl = (v, label) => {
   if (!s) return '';
   if (
     s.length > 512 ||
-    /[\s\\<>`'"\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/.test(s) ||
+    /[\s\\<>`'"@#;\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/.test(s) ||
     /[^\x21-\x7E]/.test(s) ||
-    /%(?:0[0-9a-f]|1[0-9a-f]|7f|22|27|2e|3c|3e|5c|60)/i.test(s) ||
+    /%(?:0[0-9a-f]|1[0-9a-f]|7f|20|22|23|25|27|2e|2f|3a|3b|3c|3e|3f|40|5c|60)/i.test(s) ||
     !/^https:\/\//i.test(s)
   ) {
     console.warn(`[Config] Ignoring invalid ${label}; falling back to empty.`);
@@ -69,7 +72,14 @@ const validMonetagUrl = (v, label) => {
   const boundaryIdx = afterScheme.search(/[/?#]/);
   const rawAuthority = boundaryIdx === -1 ? afterScheme : afterScheme.slice(0, boundaryIdx);
   const rawPathOnly = (boundaryIdx === -1 ? '' : afterScheme.slice(boundaryIdx)).split(/[?#]/)[0];
-  if (!rawAuthority || /[@:\\/%]/.test(rawAuthority) || !isApprovedMonetagHost(rawAuthority) || hasUnsafePathSegments(rawPathOnly)) {
+  if (
+    !rawAuthority ||
+    /[@:\\/%;]/.test(rawAuthority) ||
+    !isApprovedMonetagHost(rawAuthority) ||
+    !rawPathOnly ||
+    rawPathOnly === '/' ||
+    hasUnsafePathSegments(rawPathOnly)
+  ) {
     console.warn(`[Config] Ignoring invalid ${label}; falling back to empty.`);
     return '';
   }
@@ -80,8 +90,12 @@ const validMonetagUrl = (v, label) => {
       !parsed.username &&
       !parsed.password &&
       !parsed.port &&
+      !parsed.hash &&
       isApprovedMonetagHost(parsed.hostname) &&
-      !hasUnsafePathSegments(parsed.pathname)
+      parsed.pathname &&
+      parsed.pathname !== '/' &&
+      !hasUnsafePathSegments(parsed.pathname) &&
+      (!parsed.search || /^\?[A-Za-z0-9._~=&-]{1,128}$/.test(parsed.search))
     ) {
       return parsed.href;
     }

@@ -50,7 +50,9 @@ import {
   MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID,
   MONETAG_DEFAULT_VIGNETTE_ZONE_ID,
   buildMonetagZoneUrl,
+  isApprovedSiteHostHeader,
   isSafeMonetagZoneUrl,
+  parseSafeHttpHostHeader,
   resolveMonetagCoreZoneIds,
   sanitizeMonetagZoneIdStrict,
   toRuntimeCaps,
@@ -369,6 +371,23 @@ async function startServer() {
         return res.status(400).json({ error: `Invalid ${hName} header` });
       }
     }
+    const rawHostHeader = req.get('host');
+    if (
+      rawHostHeader !== undefined &&
+      rawHostHeader.trim() !== '' &&
+      !parseSafeHttpHostHeader(rawHostHeader) &&
+      !/^\[::1\](?::\d{1,5})?$/.test(rawHostHeader.trim())
+    ) {
+      return res.status(400).json({ error: 'Invalid Host header format' });
+    }
+    const rawForwardedHostHeader = req.get('x-forwarded-host');
+    if (
+      rawForwardedHostHeader !== undefined &&
+      rawForwardedHostHeader.trim() !== '' &&
+      !parseSafeHttpHostHeader(rawForwardedHostHeader.split(',')[0])
+    ) {
+      return res.status(400).json({ error: 'Invalid X-Forwarded-Host header format' });
+    }
     // Reject cross-site state changes that rely solely on ambient VIP cookies without a Bearer/admin token
     if (
       ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) &&
@@ -400,9 +419,13 @@ async function startServer() {
     if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') {
       return callback(new Error('Invalid cross-origin protocol'));
     }
-    const reqHost = String(req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim().toLowerCase();
+    const trustProxyEnabled = Boolean(req.app?.get('trust proxy'));
+    const candidateHostRaw = trustProxyEnabled
+      ? (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0]
+      : (req.get('host') || '');
+    const parsedReqHost = parseSafeHttpHostHeader(candidateHostRaw);
     const originHost = parsedOrigin.host.toLowerCase();
-    const isSameHost = Boolean(reqHost && originHost === reqHost);
+    const isSameHost = Boolean(parsedReqHost && originHost === parsedReqHost.host);
     const isConfiguredOrigin = backendConfig.siteOrigins.some((allowed) => allowed.toLowerCase() === origin.toLowerCase());
     const isDevLocal = !backendConfig.production && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
     if (isSameHost || isConfiguredOrigin || isDevLocal) {
@@ -6637,10 +6660,23 @@ M R S IPTV Team
 
   // Helper to determine the canonical public base site address for referral links
   function getPublicSiteAddress(req: express.Request): string {
-    const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'https';
-    const host = (req.headers['x-forwarded-host'] as string) || req.headers.host || '';
-    if (host && !host.includes('localhost') && !host.includes('127.0.0.1') && !host.includes(':3000')) {
-      return `${proto}://${host}`;
+    const trustProxyEnabled = Boolean(req.app?.get('trust proxy'));
+    const rawProto = trustProxyEnabled
+      ? String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim().toLowerCase()
+      : String(req.protocol || 'https').trim().toLowerCase();
+    const proto = rawProto === 'http' ? 'http' : 'https';
+    const rawHost = trustProxyEnabled
+      ? String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0]
+      : String(req.headers.host || '');
+    const parsedHost = parseSafeHttpHostHeader(rawHost);
+    if (
+      parsedHost &&
+      parsedHost.hostname !== 'localhost' &&
+      parsedHost.hostname !== '127.0.0.1' &&
+      parsedHost.port !== 3000 &&
+      isApprovedSiteHostHeader(parsedHost.host, backendConfig.siteOrigins)
+    ) {
+      return `${proto}://${parsedHost.host}`;
     }
     // Default production cloud address for M R S IPTV
     return 'https://ais-pre-5jyezfwcybgi7odkwqvxt6-640543945523.asia-east1.run.app';

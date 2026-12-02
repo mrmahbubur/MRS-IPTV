@@ -4379,6 +4379,139 @@ test('41. Hardened Monetag sanitization blocks host/path traversal, punycode, sc
   }
 });
 
+test('42. Host header schema validation, matrix/double-encoded/fragment URL blocking, and sanitizeMonetagCoreSchema', async () => {
+  const {
+    parseSafeHttpHostHeader,
+    isApprovedMonetagHostHeader,
+    isApprovedSiteHostHeader,
+    hasUnsafePathSegments,
+    sanitizeMonetagCoreSchema,
+  } = await import('../src/lib/monetagConfig.js');
+
+  const origEnvRewardUrl = process.env.MONETAG_REWARDED_URL;
+
+  try {
+    // 1. parseSafeHttpHostHeader rejects spoofed, malformed, multi-value, punycode, and invalid port hosts
+    const badHostHeaders = [
+      '',
+      'evil.com, uplcm.com',
+      'uplcm.com@evil.com',
+      'uplcm.com/path',
+      'uplcm.com\\evil',
+      'uplcm.com?x=1',
+      'uplcm.com#frag',
+      'uplcm.com;foo',
+      'uplcm.com%0d%0a',
+      'uplcm.com:0',
+      'uplcm.com:080',
+      'uplcm.com:65536',
+      'uplcm.com:80:443',
+      'xn--uplcm-abc.com',
+      'sub..uplcm.com',
+      '.uplcm.com',
+      'uplcm.com.',
+      'bad host.com',
+    ];
+    for (const h of badHostHeaders) {
+      assert.equal(parseSafeHttpHostHeader(h), null, `Host header should be rejected: ${JSON.stringify(h)}`);
+      assert.equal(isApprovedMonetagHostHeader(h), false);
+      assert.equal(isApprovedSiteHostHeader(h, ['https://shahin-iptv.ai.studio']), false);
+    }
+
+    assert.deepEqual(parseSafeHttpHostHeader('UPLCM.COM'), { host: 'uplcm.com', hostname: 'uplcm.com', port: null });
+    assert.deepEqual(parseSafeHttpHostHeader('localhost:3000'), { host: 'localhost:3000', hostname: 'localhost', port: 3000 });
+    assert.equal(isApprovedMonetagHostHeader('uplcm.com'), true);
+    assert.equal(isApprovedMonetagHostHeader('cdn.monetag.com'), true);
+    assert.equal(isApprovedMonetagHostHeader('uplcm.com:8443'), false);
+    assert.equal(isApprovedMonetagHostHeader('evil.com'), false);
+
+    assert.equal(isApprovedSiteHostHeader('shahin-iptv.ai.studio', ['https://shahin-iptv.ai.studio']), true);
+    assert.equal(isApprovedSiteHostHeader('ais-pre-abc.asia-east1.run.app', ['https://shahin-iptv.ai.studio']), true);
+    assert.equal(isApprovedSiteHostHeader('evil-site.example', ['https://shahin-iptv.ai.studio']), false);
+    assert.equal(isApprovedSiteHostHeader('localhost:3000', ['https://shahin-iptv.ai.studio']), false);
+    assert.equal(isApprovedSiteHostHeader('localhost:3000', ['http://localhost:3000']), true);
+
+    // 2. Stricter path segment & ad URL checks reject matrix params, double encoding, fragments, bare root, and bad query strings
+    const injectedAdUrls = [
+      'https://uplcm.com',
+      'https://uplcm.com/',
+      'https://uplcm.com/4/;..;/evil',
+      'https://uplcm.com/4/11226634;jsessionid=xyz',
+      'https://uplcm.com/4/%252e%252e/evil',
+      'https://uplcm.com/4/11226634#<script>',
+      'https://uplcm.com/4/@evil',
+      'https://uplcm.com/4/11226634?cb=javascript:alert(1)',
+      'https://uplcm.com/4/11226634?q=%3Cscript%3E',
+    ];
+    for (const badUrl of injectedAdUrls) {
+      assert.equal(isSafeMonetagZoneUrl(badUrl), false, `isSafeMonetagZoneUrl should reject ${badUrl}`);
+
+      process.env.MONETAG_REWARDED_URL = badUrl;
+      const cfgMod: any = await import(`../server/mrs-iptv-backend/src/config.js?t=${Date.now()}-${Math.random()}`);
+      assert.equal(cfgMod.config.rewards.monetagRewardedUrl, '', `config.js should reject ${badUrl}`);
+    }
+
+    assert.equal(hasUnsafePathSegments('/4/;..;/evil'), true);
+    assert.equal(hasUnsafePathSegments('/4/%252e%252e/evil'), true);
+    assert.equal(hasUnsafePathSegments('/4/11226634'), false);
+    assert.equal(isSafeMonetagZoneUrl('https://uplcm.com/4/11226634?var=123&src=app'), true);
+
+    // 3. rewardAds.js & ad-manager.js reject matrix/fragment/double-encoded URLs too
+    for (const badUrl of ['https://uplcm.com/4/;..;/evil', 'https://uplcm.com/4/%252e%252e/evil', 'https://uplcm.com/4/11226634#frag']) {
+      const rSb: any = {
+        console, Date, Math, JSON, Promise, Error, parseInt, URL,
+        setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 2, clearInterval: () => {},
+        CustomEvent: class CustomEvent { type: string; detail: any; constructor(t: string, o?: any) { this.type = t; this.detail = o?.detail; } },
+        addEventListener: () => {}, dispatchEvent: () => true,
+        MRS_AD_STATE: 'free',
+        MRS_ADS_CONFIG: { apiBaseUrl: '', testMode: false, monetag: { rewarded: { enabled: false, snippet: null, showFn: null, zoneId: null, url: null } } },
+        __MRS_ADS_SERVER_CONFIG: { testMode: false, monetag: { rewardedEnabled: false, rewardedUrl: badUrl, rewardedZoneId: null }, rewards: {} },
+        MRS_ADS: { state: () => 'free', enterVipMode: () => {}, refresh: async () => 'free' },
+        localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+        document: { readyState: 'complete', body: { appendChild: () => {} }, createElement: () => ({ style: {}, setAttribute: () => {}, innerHTML: '' }), getElementById: () => null, addEventListener: () => {} },
+        fetch: async () => ({ ok: false, status: 404, json: async () => ({}) }),
+      };
+      rSb.window = rSb;
+      vm.runInNewContext(rewardAdsSource, rSb, { filename: 'rewardAds.js' });
+      assert.equal(rSb.MRS_REWARD_ADS.isAvailable().available, false, `rewardAds.js should reject ${badUrl}`);
+    }
+
+    // 4. Centralized sanitizeMonetagCoreSchema validates & reports invalid fields cleanly
+    const badSchema = sanitizeMonetagCoreSchema(
+      {
+        verificationId: 'bad ver id!',
+        vignetteZoneId: '../etc',
+        interstitialZoneId: '11683565',
+        popunderZoneId: 'bad;zone',
+        rewardedZoneId: '9912130',
+        rewardedUrl: 'https://uplcm.com/4/%252e%252e/evil',
+        zones: [
+          { zoneId: '11683565', url: 'https://uplcm.com/4/11683565', label: 'Good Zone' },
+          { zoneId: '11242067', url: 'https://uplcm.com/4/;..;/evil', label: 'Matrix Evil' },
+        ],
+      },
+      {
+        verificationId: MONETAG_DEFAULT_VERIFICATION_ID,
+        vignetteZoneId: '11242067',
+        interstitialZoneId: '11242067',
+        popunderZoneId: '11226634',
+      }
+    );
+    assert.equal(badSchema.hadInvalidFields, true);
+    assert.equal(badSchema.verificationId, MONETAG_DEFAULT_VERIFICATION_ID);
+    assert.equal(badSchema.vignetteZoneId, '11242067');
+    assert.equal(badSchema.interstitialZoneId, '11683565');
+    assert.equal(badSchema.popunderZoneId, '11226634');
+    assert.equal(badSchema.rewardedZoneId, '9912130');
+    assert.equal(badSchema.rewardedUrl, null);
+    assert.equal(badSchema.zones.length, 1);
+  } finally {
+    if (origEnvRewardUrl === undefined) delete process.env.MONETAG_REWARDED_URL;
+    else process.env.MONETAG_REWARDED_URL = origEnvRewardUrl;
+  }
+});
+
+
 
 
 

@@ -35,10 +35,12 @@ export interface CanonicalMonetagZone {
 }
 
 const SAFE_ZONE_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
-const UNSAFE_URL_CHARS_RE = /[\s\\<>`'"\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/;
+const UNSAFE_URL_CHARS_RE = /[\s\\<>`'"@#;\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/;
 const NON_PRINTABLE_ASCII_URL_RE = /[^\x21-\x7E]/;
-const ENCODED_UNSAFE_URL_SEQ_RE = /%(?:0[0-9a-f]|1[0-9a-f]|7f|22|27|2e|3c|3e|5c|60)/i;
+const ENCODED_UNSAFE_URL_SEQ_RE = /%(?:0[0-9a-f]|1[0-9a-f]|7f|20|22|23|25|27|2e|2f|3a|3b|3c|3e|3f|40|5c|60)/i;
 const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const SAFE_PATH_SEGMENT_RE = /^[A-Za-z0-9._~-]{0,128}$/;
+const SAFE_QUERY_STRING_RE = /^\?[A-Za-z0-9._~=&-]{1,128}$/;
 const INVISIBLE_CONTROL_CHARS_RE = /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 
 export function buildMonetagZoneUrlOrNull(zoneId: unknown): string | null {
@@ -52,7 +54,8 @@ export function buildMonetagZoneUrl(zoneId: string): string {
   return buildMonetagZoneUrlOrNull(zoneId) || `${MONETAG_DIRECT_BASE_URL}${MONETAG_DEFAULT_POPUNDER_ZONE_ID}`;
 }
 
-const APPROVED_MONETAG_HOSTS = ['uplcm.com', 'monetag.com'];
+export const APPROVED_MONETAG_HOSTS = ['uplcm.com', 'monetag.com'] as const;
+const APPROVED_PUBLIC_SITE_SUFFIXES = ['run.app', 'ai.studio', 'onrender.com'] as const;
 
 export function isApprovedMonetagHostname(rawHost: unknown): boolean {
   if (typeof rawHost !== 'string') return false;
@@ -69,19 +72,122 @@ export function isApprovedMonetagHostname(rawHost: unknown): boolean {
   return APPROVED_MONETAG_HOSTS.some((allowed) => host === allowed || host.endsWith(`.${allowed}`));
 }
 
-function hasUnsafePathSegments(rawPath: string): boolean {
+export interface ParsedHttpHostHeader {
+  host: string;
+  hostname: string;
+  port: number | null;
+}
+
+export function parseSafeHttpHostHeader(rawHostHeader: unknown): ParsedHttpHostHeader | null {
+  if (typeof rawHostHeader !== 'string') return null;
+  const trimmed = rawHostHeader.trim().toLowerCase();
+  if (!trimmed || trimmed.length > 259) return null;
+  if (/[\s,@/\\?#%;<>`'"\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/.test(trimmed)) {
+    return null;
+  }
+  if (/[^\x21-\x7E]/.test(trimmed)) return null;
+
+  const firstColon = trimmed.indexOf(':');
+  let hostname = trimmed;
+  let port: number | null = null;
+
+  if (firstColon !== -1) {
+    if (trimmed.indexOf(':', firstColon + 1) !== -1) return null; // Reject unbracketed IPv6 or extra colons
+    hostname = trimmed.slice(0, firstColon);
+    const portStr = trimmed.slice(firstColon + 1);
+    if (!/^[1-9][0-9]{0,4}$/.test(portStr)) return null;
+    const parsedPort = Number.parseInt(portStr, 10);
+    if (!Number.isFinite(parsedPort) || parsedPort < 1 || parsedPort > 65535) return null;
+    port = parsedPort;
+  }
+
+  if (!hostname || hostname.length > 253) return null;
+
+  if (hostname === 'localhost' || hostname === '127.0.0.1') {
+    return {
+      host: port !== null ? `${hostname}:${port}` : hostname,
+      hostname,
+      port,
+    };
+  }
+
+  if (hostname.startsWith('.') || hostname.endsWith('.') || hostname.includes('..')) return null;
+  if (/[^a-z0-9.-]/.test(hostname)) return null;
+  const labels = hostname.split('.');
+  if (labels.length < 2) return null;
+  for (const label of labels) {
+    if (!DNS_LABEL_RE.test(label)) return null;
+    if (label.startsWith('xn--')) return null;
+  }
+
+  return {
+    host: port !== null ? `${hostname}:${port}` : hostname,
+    hostname,
+    port,
+  };
+}
+
+export function isApprovedMonetagHostHeader(rawHostHeader: unknown): boolean {
+  const parsed = parseSafeHttpHostHeader(rawHostHeader);
+  if (!parsed || parsed.port !== null) return false;
+  return isApprovedMonetagHostname(parsed.hostname);
+}
+
+export function isApprovedSiteHostHeader(
+  rawHostHeader: unknown,
+  allowedOrigins: readonly string[] = []
+): boolean {
+  const parsed = parseSafeHttpHostHeader(rawHostHeader);
+  if (!parsed) return false;
+
+  for (const rawOrigin of allowedOrigins) {
+    if (typeof rawOrigin !== 'string' || !rawOrigin.trim()) continue;
+    try {
+      const originUrl = new URL(rawOrigin.trim());
+      if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') continue;
+      const parsedAllowed = parseSafeHttpHostHeader(originUrl.host);
+      if (parsedAllowed && parsedAllowed.host === parsed.host) {
+        return true;
+      }
+    } catch {
+      const parsedAllowed = parseSafeHttpHostHeader(rawOrigin);
+      if (parsedAllowed && parsedAllowed.host === parsed.host) {
+        return true;
+      }
+    }
+  }
+
+  if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') {
+    return false;
+  }
+
+  if (parsed.port !== null && parsed.port !== 443 && parsed.port !== 80) {
+    return false;
+  }
+
+  return APPROVED_PUBLIC_SITE_SUFFIXES.some(
+    (suffix) => parsed.hostname === suffix || parsed.hostname.endsWith(`.${suffix}`)
+  );
+}
+
+export function hasUnsafePathSegments(rawPath: string): boolean {
   if (!rawPath) return false;
   if (rawPath.startsWith('//') || rawPath.includes('//') || rawPath.includes('\\')) return true;
-  if (/%2e|%2f|%5c/i.test(rawPath)) return true;
+  if (/[;@?#]/.test(rawPath)) return true;
+  if (/%2e|%2f|%5c|%25|%3b|%40/i.test(rawPath)) return true;
   const segments = rawPath.split('/');
   for (const seg of segments) {
     if (seg === '.' || seg === '..') return true;
+    if (!SAFE_PATH_SEGMENT_RE.test(seg)) return true;
     try {
       const decoded = decodeURIComponent(seg);
       if (decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\')) {
         return true;
       }
-      if (/[\u0000-\u001F\u007F-\u009F<>`'"\s]/.test(decoded)) {
+      if (!SAFE_PATH_SEGMENT_RE.test(decoded)) {
+        return true;
+      }
+      if (/[\u0000-\u001F\u007F-\u009F<>`'"\s;@?#]/.test(decoded)) {
         return true;
       }
     } catch {
@@ -102,19 +208,21 @@ export function isSafeMonetagZoneUrl(rawUrl: unknown): boolean {
   const afterScheme = trimmed.slice(8);
   const boundaryIdx = afterScheme.search(/[/?#]/);
   const rawAuthority = boundaryIdx === -1 ? afterScheme : afterScheme.slice(0, boundaryIdx);
-  if (!rawAuthority || /[@:\\/%]/.test(rawAuthority)) return false;
+  if (!rawAuthority || /[@:\\/%;]/.test(rawAuthority)) return false;
   if (!isApprovedMonetagHostname(rawAuthority)) return false;
 
   const rawRemainder = boundaryIdx === -1 ? '' : afterScheme.slice(boundaryIdx);
   const rawPathOnly = rawRemainder.split(/[?#]/)[0];
-  if (hasUnsafePathSegments(rawPathOnly)) return false;
+  if (!rawPathOnly || rawPathOnly === '/' || hasUnsafePathSegments(rawPathOnly)) return false;
 
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:') return false;
     if (parsed.username || parsed.password || parsed.port) return false;
+    if (parsed.hash) return false;
     if (!isApprovedMonetagHostname(parsed.hostname)) return false;
-    if (hasUnsafePathSegments(parsed.pathname)) return false;
+    if (!parsed.pathname || parsed.pathname === '/' || hasUnsafePathSegments(parsed.pathname)) return false;
+    if (parsed.search && !SAFE_QUERY_STRING_RE.test(parsed.search)) return false;
     return true;
   } catch {
     return false;
@@ -739,6 +847,64 @@ export function resolveMonetagCoreZoneIds(
     interstitialUrl: interstitial.url,
     popunderZoneId,
     popunderUrl,
+  };
+}
+
+export interface SanitizedMonetagCoreSchema {
+  verificationId: string;
+  vignetteZoneId: string;
+  interstitialZoneId: string;
+  popunderZoneId: string;
+  vignetteUrl: string;
+  interstitialUrl: string;
+  popunderUrl: string;
+  rewardedZoneId: string | null;
+  rewardedUrl: string | null;
+  zones: DynamicMonetagZone[];
+  hadInvalidFields: boolean;
+}
+
+export function sanitizeMonetagCoreSchema(
+  rawMonetag: unknown,
+  fallbackMonetag?: unknown
+): SanitizedMonetagCoreSchema {
+  const input = isPlainRecord(rawMonetag) ? rawMonetag : {};
+  const core = resolveMonetagCoreZoneIds(input, fallbackMonetag);
+  const zones = sanitizeDynamicMonetagZones(input.zones);
+  const rewardedNested = isPlainRecord(input.rewarded) ? input.rewarded : {};
+
+  const rawVer = input.verificationId;
+  const rawVig = input.vignetteZoneId;
+  const rawInt = input.interstitialZoneId;
+  const rawPop = input.popunderZoneId;
+  const rawRewZone = input.rewardedZoneId !== undefined ? input.rewardedZoneId : rewardedNested.zoneId;
+  const rawRewUrl = input.rewardedUrl !== undefined ? input.rewardedUrl : rewardedNested.url;
+
+  const cleanRewZone = sanitizeMonetagZoneIdStrict(rawRewZone);
+  const cleanRewUrl = sanitizeMonetagRewardedUrlStrict(rawRewUrl);
+
+  const hadInvalidFields = Boolean(
+    (rawVer !== undefined && !sanitizeMonetagVerificationIdStrict(rawVer)) ||
+      (rawVig !== undefined && !sanitizeMonetagZoneIdStrict(rawVig)) ||
+      (rawInt !== undefined && !sanitizeMonetagZoneIdStrict(rawInt)) ||
+      (rawPop !== undefined && !sanitizeMonetagZoneIdStrict(rawPop)) ||
+      (rawRewZone !== undefined && rawRewZone !== null && String(rawRewZone).trim() !== '' && !cleanRewZone) ||
+      (rawRewUrl !== undefined && rawRewUrl !== null && String(rawRewUrl).trim() !== '' && !cleanRewUrl) ||
+      (Array.isArray(input.zones) && zones.length !== input.zones.length)
+  );
+
+  return {
+    verificationId: core.verificationId,
+    vignetteZoneId: core.vignetteZoneId,
+    interstitialZoneId: core.interstitialZoneId,
+    popunderZoneId: core.popunderZoneId,
+    vignetteUrl: core.vignetteUrl,
+    interstitialUrl: core.interstitialUrl,
+    popunderUrl: core.popunderUrl,
+    rewardedZoneId: cleanRewZone,
+    rewardedUrl: cleanRewUrl,
+    zones,
+    hadInvalidFields,
   };
 }
 

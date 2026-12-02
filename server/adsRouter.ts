@@ -33,6 +33,7 @@ import {
   validateRewardedSnippetStrict,
   resolveMonetagCoreZoneIds,
   resolveMonetagZoneTargetUrl,
+  sanitizeMonetagCoreSchema,
 } from '../src/lib/monetagConfig.js';
 
 export interface MonetagZoneEntry {
@@ -402,17 +403,9 @@ export function getAdSettings(): AdSettings {
       const parsed = JSON.parse(row.value_json);
       const parsedCaps = parsed.monetag?.caps || {};
       const parsedDaily = parsed.daily || {};
-      const parsedVerId = sanitizeMonetagVerificationIdStrict(parsed.monetag?.verificationId);
-      const parsedVigZone = sanitizeZoneId(parsed.monetag?.vignetteZoneId);
-      const parsedIntZone = sanitizeZoneId(parsed.monetag?.interstitialZoneId);
-      const parsedPopZone = sanitizeZoneId(parsed.monetag?.popunderZoneId);
-      if (
-        (parsed.monetag?.verificationId !== undefined && !parsedVerId) ||
-        (parsed.monetag?.vignetteZoneId !== undefined && !parsedVigZone) ||
-        (parsed.monetag?.interstitialZoneId !== undefined && !parsedIntZone) ||
-        (parsed.monetag?.popunderZoneId !== undefined && !parsedPopZone)
-      ) {
-        console.warn('[adsRouter] Stored ad_settings contained invalid Monetag ID(s); using defaults where invalid.');
+      const sanitizedMonetag = sanitizeMonetagCoreSchema(parsed.monetag, DEFAULT_AD_SETTINGS.monetag);
+      if (sanitizedMonetag.hadInvalidFields) {
+        console.warn('[adsRouter] Stored ad_settings contained invalid Monetag ID(s) or URL(s); using sanitized defaults where invalid.');
       }
       return {
         formats: {
@@ -460,10 +453,10 @@ export function getAdSettings(): AdSettings {
               : DEFAULT_AD_SETTINGS.daily.maxStartsPerIpPerDay,
         },
         monetag: {
-          verificationId: parsedVerId || DEFAULT_AD_SETTINGS.monetag.verificationId,
-          vignetteZoneId: parsedVigZone || DEFAULT_AD_SETTINGS.monetag.vignetteZoneId,
-          interstitialZoneId: parsedIntZone || DEFAULT_AD_SETTINGS.monetag.interstitialZoneId,
-          popunderZoneId: parsedPopZone || DEFAULT_AD_SETTINGS.monetag.popunderZoneId,
+          verificationId: sanitizedMonetag.verificationId,
+          vignetteZoneId: sanitizedMonetag.vignetteZoneId,
+          interstitialZoneId: sanitizedMonetag.interstitialZoneId,
+          popunderZoneId: sanitizedMonetag.popunderZoneId,
           showRegularAds: typeof parsed.monetag?.showRegularAds === 'boolean' ? parsed.monetag.showRegularAds : DEFAULT_AD_SETTINGS.monetag.showRegularAds,
           caps: {
             popunderCooldownMinutes:
@@ -505,11 +498,11 @@ export function getAdSettings(): AdSettings {
             showFn: trySanitizeShowFnEnv(parsed.monetag?.rewarded?.showFn),
             zoneId:
               parsed.monetag?.rewarded && 'zoneId' in parsed.monetag.rewarded
-                ? sanitizeZoneId(parsed.monetag.rewarded.zoneId)
+                ? sanitizedMonetag.rewardedZoneId
                 : DEFAULT_AD_SETTINGS.monetag.rewarded.zoneId,
             url:
               parsed.monetag?.rewarded && 'url' in parsed.monetag.rewarded
-                ? sanitizeMonetagRewardedUrlStrict(parsed.monetag.rewarded.url)
+                ? sanitizedMonetag.rewardedUrl
                 : DEFAULT_AD_SETTINGS.monetag.rewarded.url,
           },
         },

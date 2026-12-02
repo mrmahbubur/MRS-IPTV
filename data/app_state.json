@@ -1,13 +1,15 @@
 {
-  "activatedCodes": [
+  "activatedCodes": [],
+  "blacklistedCodes": [
     [
       "8349201561",
       {
         "code": "8349201561",
         "deviceId": "TEST_TV_DEVICE_001",
         "activatedAt": "2026-11-02T13:15:54.136Z",
-        "expiryDate": "2026-12-02T13:15:54.136Z",
-        "durationMonths": 1
+        "expiredAt": "2026-12-02T13:15:54.136Z",
+        "blacklistedAt": "2026-12-02T16:27:38.918Z",
+        "reason": "Validation limit expired (Daily AI Audit)"
       }
     ],
     [
@@ -16,12 +18,12 @@
         "code": "7293846511",
         "deviceId": "TV_DEVICE_A",
         "activatedAt": "2026-11-02T13:18:37.919Z",
-        "expiryDate": "2026-12-02T13:18:37.919Z",
-        "durationMonths": 1
+        "expiredAt": "2026-12-02T13:18:37.919Z",
+        "blacklistedAt": "2026-12-02T16:27:38.918Z",
+        "reason": "Validation limit expired (Daily AI Audit)"
       }
     ]
   ],
-  "blacklistedCodes": [],
   "paymentRequests": [
     {
       "id": "REQ_mvzabbqh_v1cu",
@@ -161,7 +163,7 @@
       "103.159.173.124_Mozilla/5.0 (Windows NT 10.0; ",
       "103.159.173.125_Mozilla/5.0 (Windows NT 10.0; "
     ],
-    "totalPageViews": 1779,
+    "totalPageViews": 1786,
     "totalStreamSessions": 172
   },
   "monthlyReportDispatch": {

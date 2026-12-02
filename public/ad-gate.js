@@ -178,9 +178,9 @@
     var lower = trimmed.toLowerCase();
     var host = '';
     try {
-      var candidate = lower;
+      var candidate = lower.replace(/\\/g, '/');
       if (candidate.indexOf('//') === 0) {
-        candidate = 'https:' + trimmed;
+        candidate = 'https:' + candidate;
       } else if (/^https?:(?!\/\/)/i.test(candidate)) {
         candidate = candidate.replace(/^(https?):/i, '$1://');
       }
