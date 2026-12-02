@@ -176,31 +176,80 @@
     return /^[A-Za-z0-9_-]{1,32}$/.test(trimmed) ? trimmed : null;
   }
 
+  function isApprovedMonetagHost(rawHost) {
+    if (typeof rawHost !== 'string') return false;
+    var host = rawHost.trim().toLowerCase();
+    if (!host || host.length > 253) return false;
+    if (host.charAt(0) === '.' || host.slice(-1) === '.' || host.indexOf('..') !== -1) return false;
+    if (/[^a-z0-9.-]/.test(host)) return false;
+    var labels = host.split('.');
+    if (labels.length < 2) return false;
+    for (var i = 0; i < labels.length; i++) {
+      var lbl = labels[i];
+      if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(lbl)) return false;
+      if (lbl.indexOf('xn--') === 0) return false;
+    }
+    return (
+      host === 'uplcm.com' ||
+      host.slice(-10) === '.uplcm.com' ||
+      host === 'monetag.com' ||
+      host.slice(-12) === '.monetag.com'
+    );
+  }
+
+  function hasUnsafePathSegments(rawPath) {
+    if (!rawPath) return false;
+    if (rawPath.indexOf('//') !== -1 || rawPath.indexOf('\\') !== -1) return true;
+    if (/%2e|%2f|%5c/i.test(rawPath)) return true;
+    var segments = rawPath.split('/');
+    for (var i = 0; i < segments.length; i++) {
+      var seg = segments[i];
+      if (seg === '.' || seg === '..') return true;
+      try {
+        var decoded = decodeURIComponent(seg);
+        if (decoded === '.' || decoded === '..' || decoded.indexOf('/') !== -1 || decoded.indexOf('\\') !== -1) {
+          return true;
+        }
+        if (/[\u0000-\u001F\u007F-\u009F<>`'"\s]/.test(decoded)) {
+          return true;
+        }
+      } catch (e) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function isSafeHttpsAdUrl(rawUrl) {
     if (typeof rawUrl !== 'string') return false;
     var trimmed = rawUrl.trim();
     if (!trimmed || trimmed.length > 512) return false;
-    if (/[\s\\<>`'"\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/.test(trimmed) || /%00/i.test(trimmed)) {
-      return false;
-    }
+    if (/[\s\\<>`'"\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/.test(trimmed)) return false;
+    if (/[^\x21-\x7E]/.test(trimmed)) return false;
+    if (/%(?:0[0-9a-f]|1[0-9a-f]|7f|22|27|2e|3c|3e|5c|60)/i.test(trimmed)) return false;
+    if (!/^https:\/\//i.test(trimmed)) return false;
+
+    var afterScheme = trimmed.slice(8);
+    var boundaryIdx = afterScheme.search(/[/?#]/);
+    var rawAuthority = boundaryIdx === -1 ? afterScheme : afterScheme.slice(0, boundaryIdx);
+    var rawPathOnly = (boundaryIdx === -1 ? '' : afterScheme.slice(boundaryIdx)).split(/[?#]/)[0];
+    if (!rawAuthority || /[@:\\/%]/.test(rawAuthority)) return false;
+    if (!isApprovedMonetagHost(rawAuthority)) return false;
+    if (hasUnsafePathSegments(rawPathOnly)) return false;
+
     if (typeof win.URL === 'function') {
       try {
         var parsed = new win.URL(trimmed);
         if (parsed.protocol !== 'https:') return false;
         if (parsed.username || parsed.password || parsed.port) return false;
-        var host = String(parsed.hostname || '').toLowerCase();
-        if (!host || host.slice(-1) === '.' || host.indexOf('..') !== -1) return false;
-        return (
-          host === 'uplcm.com' ||
-          host.slice(-10) === '.uplcm.com' ||
-          host === 'monetag.com' ||
-          host.slice(-12) === '.monetag.com'
-        );
+        if (!isApprovedMonetagHost(parsed.hostname)) return false;
+        if (hasUnsafePathSegments(parsed.pathname)) return false;
+        return true;
       } catch (e) {
         return false;
       }
     }
-    return /^https:\/\/([a-z0-9-]+\.)?(uplcm\.com|monetag\.com)(\/|$)/i.test(trimmed);
+    return true;
   }
 
   function normalizeSafeHttpsAdUrl(rawUrl) {
@@ -212,6 +261,32 @@
       } catch (e) {}
     }
     return trimmed;
+  }
+
+  function sanitizeAndDedupeMonetagZones(rawZones) {
+    if (!Array.isArray(rawZones)) return [];
+    var seenZoneIds = {};
+    var safeZones = [];
+    for (var i = 0; i < rawZones.length; i++) {
+      var z = rawZones[i];
+      if (!z || typeof z !== 'object') continue;
+      var zId = sanitizeZoneIdStr(z.zoneId);
+      var zUrl = normalizeSafeHttpsAdUrl(z.url);
+      if (!zId || !zUrl || Object.prototype.hasOwnProperty.call(seenZoneIds, zId)) continue;
+      seenZoneIds[zId] = true;
+      var cleanId = sanitizeZoneIdStr(z.id) || ('uplcm-' + zId);
+      var cleanLabel = typeof z.label === 'string'
+        ? z.label.replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '').trim().slice(0, 120)
+        : '';
+      safeZones.push({
+        id: cleanId,
+        zoneId: zId,
+        url: zUrl,
+        format: z.format === 'interstitial' ? 'interstitial' : 'banner',
+        label: cleanLabel || undefined
+      });
+    }
+    return safeZones;
   }
 
   function getEffectiveCaps() {
@@ -696,14 +771,12 @@
   function pickStickyMonetagZone() {
     var cfg = win.MRS_ADS_CONFIG || {};
     var serverZones = serverFormatConfig.monetag && Array.isArray(serverFormatConfig.monetag.zones)
-      ? serverFormatConfig.monetag.zones
-      : null;
-    var rawList = (serverZones && serverZones.length > 0)
-      ? serverZones
-      : (cfg.monetag && Array.isArray(cfg.monetag.directZones) ? cfg.monetag.directZones : []);
-    var zoneList = rawList.filter(function (item) {
-      return item && typeof item.zoneId === 'string' && isSafeHttpsAdUrl(item.url);
-    });
+      ? sanitizeAndDedupeMonetagZones(serverFormatConfig.monetag.zones)
+      : [];
+    var staticZones = cfg.monetag && Array.isArray(cfg.monetag.directZones)
+      ? sanitizeAndDedupeMonetagZones(cfg.monetag.directZones)
+      : [];
+    var zoneList = serverZones.length > 0 ? serverZones : staticZones;
     if (isMonetagRegularAllowed() && zoneList.length > 0) {
       var idx = 0;
       try {
@@ -1007,23 +1080,7 @@
           win.MRS_ADS_CONFIG.monetag.rewarded.enabled = Boolean(m.rewardedEnabled);
         }
         if (Array.isArray(m.zones)) {
-          var seenZoneIds = {};
-          var safeZones = [];
-          for (var i = 0; i < m.zones.length; i++) {
-            var z = m.zones[i];
-            if (!z || typeof z !== 'object') continue;
-            var zId = sanitizeZoneIdStr(z.zoneId);
-            var zUrl = normalizeSafeHttpsAdUrl(z.url);
-            if (!zId || !zUrl || Object.prototype.hasOwnProperty.call(seenZoneIds, zId)) continue;
-            seenZoneIds[zId] = true;
-            safeZones.push({
-              id: typeof z.id === 'string' && z.id.trim() ? z.id.trim() : 'uplcm-' + zId,
-              zoneId: zId,
-              url: zUrl,
-              format: z.format === 'interstitial' ? 'interstitial' : 'banner',
-              label: typeof z.label === 'string' && z.label.trim() ? z.label.trim() : undefined
-            });
-          }
+          var safeZones = sanitizeAndDedupeMonetagZones(m.zones);
           m.zones = safeZones;
           if (safeZones.length > 0) {
             win.MRS_ADS_CONFIG.monetag.directZones = safeZones;

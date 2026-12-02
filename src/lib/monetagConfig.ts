@@ -36,6 +36,10 @@ export interface CanonicalMonetagZone {
 
 const SAFE_ZONE_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
 const UNSAFE_URL_CHARS_RE = /[\s\\<>`'"\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/;
+const NON_PRINTABLE_ASCII_URL_RE = /[^\x21-\x7E]/;
+const ENCODED_UNSAFE_URL_SEQ_RE = /%(?:0[0-9a-f]|1[0-9a-f]|7f|22|27|2e|3c|3e|5c|60)/i;
+const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const INVISIBLE_CONTROL_CHARS_RE = /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 
 export function buildMonetagZoneUrlOrNull(zoneId: unknown): string | null {
   if (typeof zoneId !== 'string') return null;
@@ -50,18 +54,68 @@ export function buildMonetagZoneUrl(zoneId: string): string {
 
 const APPROVED_MONETAG_HOSTS = ['uplcm.com', 'monetag.com'];
 
+export function isApprovedMonetagHostname(rawHost: unknown): boolean {
+  if (typeof rawHost !== 'string') return false;
+  const host = rawHost.trim().toLowerCase();
+  if (!host || host.length > 253) return false;
+  if (host.startsWith('.') || host.endsWith('.') || host.includes('..')) return false;
+  if (/[^a-z0-9.-]/.test(host)) return false;
+  const labels = host.split('.');
+  if (labels.length < 2) return false;
+  for (const label of labels) {
+    if (!DNS_LABEL_RE.test(label)) return false;
+    if (label.startsWith('xn--')) return false;
+  }
+  return APPROVED_MONETAG_HOSTS.some((allowed) => host === allowed || host.endsWith(`.${allowed}`));
+}
+
+function hasUnsafePathSegments(rawPath: string): boolean {
+  if (!rawPath) return false;
+  if (rawPath.startsWith('//') || rawPath.includes('//') || rawPath.includes('\\')) return true;
+  if (/%2e|%2f|%5c/i.test(rawPath)) return true;
+  const segments = rawPath.split('/');
+  for (const seg of segments) {
+    if (seg === '.' || seg === '..') return true;
+    try {
+      const decoded = decodeURIComponent(seg);
+      if (decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\')) {
+        return true;
+      }
+      if (/[\u0000-\u001F\u007F-\u009F<>`'"\s]/.test(decoded)) {
+        return true;
+      }
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function isSafeMonetagZoneUrl(rawUrl: unknown): boolean {
   if (typeof rawUrl !== 'string') return false;
   const trimmed = rawUrl.trim();
   if (!trimmed || trimmed.length > 512) return false;
-  if (UNSAFE_URL_CHARS_RE.test(trimmed) || /%00/i.test(trimmed)) return false;
+  if (UNSAFE_URL_CHARS_RE.test(trimmed) || NON_PRINTABLE_ASCII_URL_RE.test(trimmed)) return false;
+  if (ENCODED_UNSAFE_URL_SEQ_RE.test(trimmed)) return false;
+  if (!/^https:\/\//i.test(trimmed)) return false;
+
+  const afterScheme = trimmed.slice(8);
+  const boundaryIdx = afterScheme.search(/[/?#]/);
+  const rawAuthority = boundaryIdx === -1 ? afterScheme : afterScheme.slice(0, boundaryIdx);
+  if (!rawAuthority || /[@:\\/%]/.test(rawAuthority)) return false;
+  if (!isApprovedMonetagHostname(rawAuthority)) return false;
+
+  const rawRemainder = boundaryIdx === -1 ? '' : afterScheme.slice(boundaryIdx);
+  const rawPathOnly = rawRemainder.split(/[?#]/)[0];
+  if (hasUnsafePathSegments(rawPathOnly)) return false;
+
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:') return false;
     if (parsed.username || parsed.password || parsed.port) return false;
-    const host = parsed.hostname.toLowerCase();
-    if (!host || host.endsWith('.') || host.includes('..')) return false;
-    return APPROVED_MONETAG_HOSTS.some((allowed) => host === allowed || host.endsWith(`.${allowed}`));
+    if (!isApprovedMonetagHostname(parsed.hostname)) return false;
+    if (hasUnsafePathSegments(parsed.pathname)) return false;
+    return true;
   } catch {
     return false;
   }
@@ -509,12 +563,16 @@ export function sanitizeDynamicMonetagZones(rawZones: unknown): DynamicMonetagZo
     if (!cleanZoneId || !cleanUrl || seen.has(cleanZoneId)) continue;
     seen.add(cleanZoneId);
     const format = rec.format === 'interstitial' ? 'interstitial' : rec.format === 'banner' ? 'banner' : undefined;
+    const cleanId = sanitizeMonetagZoneIdStrict(rec.id) || `uplcm-${cleanZoneId}`;
+    const rawLabel = typeof rec.label === 'string'
+      ? rec.label.replace(INVISIBLE_CONTROL_CHARS_RE, '').trim().slice(0, 120)
+      : '';
     cleanList.push({
-      id: typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : `uplcm-${cleanZoneId}`,
+      id: cleanId,
       zoneId: cleanZoneId,
       url: cleanUrl,
       ...(format ? { format } : {}),
-      ...(typeof rec.label === 'string' && rec.label.trim() ? { label: rec.label.trim() } : {}),
+      ...(rawLabel ? { label: rawLabel } : {}),
     });
   }
   return cleanList;
@@ -543,6 +601,145 @@ export function resolveMonetagZoneTargetUrl(options: ResolveMonetagZoneTargetOpt
   };
 
   return resolveById(options.zoneId) || resolveById(options.fallbackZoneId);
+}
+
+export function resolveMonetagInterstitialConfig(
+  serverMonetagRaw: unknown,
+  staticMonetagRaw: unknown,
+  zones?: unknown
+): { zoneId: string; url: string } {
+  const serverMonetag = isPlainRecord(serverMonetagRaw) ? serverMonetagRaw : {};
+  const staticMonetag = isPlainRecord(staticMonetagRaw) ? staticMonetagRaw : {};
+  const serverNested = isPlainRecord(serverMonetag.interstitial) ? serverMonetag.interstitial : {};
+  const staticNested = isPlainRecord(staticMonetag.interstitial) ? staticMonetag.interstitial : {};
+  const staticVignette = isPlainRecord(staticMonetag.vignette) ? staticMonetag.vignette : {};
+
+  const serverFlatIntId = sanitizeMonetagZoneIdStrict(serverMonetag.interstitialZoneId);
+  const serverNestedIntId = sanitizeMonetagZoneIdStrict(serverNested.zoneId);
+  const staticNestedIntId = sanitizeMonetagZoneIdStrict(staticNested.zoneId);
+  const serverVigId = sanitizeMonetagZoneIdStrict(serverMonetag.vignetteZoneId);
+  const staticVigId = sanitizeMonetagZoneIdStrict(staticVignette.zoneId);
+
+  const zoneId =
+    serverFlatIntId ||
+    serverNestedIntId ||
+    staticNestedIntId ||
+    serverVigId ||
+    staticVigId ||
+    MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID;
+
+  const serverExplicitUrl =
+    (!serverFlatIntId || serverFlatIntId === zoneId) &&
+    (!serverNestedIntId || serverNestedIntId === zoneId)
+      ? sanitizeMonetagRewardedUrlStrict(serverNested.url)
+      : null;
+
+  const staticExplicitUrl =
+    staticNestedIntId === zoneId
+      ? sanitizeMonetagRewardedUrlStrict(staticNested.url)
+      : null;
+
+  const zonePool =
+    zones !== undefined
+      ? zones
+      : Array.isArray(serverMonetag.zones) && serverMonetag.zones.length > 0
+        ? serverMonetag.zones
+        : staticMonetag.directZones;
+
+  const url =
+    resolveMonetagZoneTargetUrl({
+      zoneId,
+      explicitUrl: serverExplicitUrl || staticExplicitUrl,
+      zones: zonePool,
+      fallbackZoneId: MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID,
+    }) || buildMonetagZoneUrl(zoneId);
+
+  return { zoneId, url };
+}
+
+export function resolveMonetagCoreZoneIds(
+  serverMonetagRaw: unknown,
+  staticMonetagRaw: unknown,
+  zones?: unknown
+): {
+  verificationId: string;
+  vignetteZoneId: string;
+  vignetteUrl: string;
+  interstitial: { zoneId: string; url: string };
+  interstitialZoneId: string;
+  interstitialUrl: string;
+  popunderZoneId: string;
+  popunderUrl: string;
+} {
+  const serverMonetag = isPlainRecord(serverMonetagRaw) ? serverMonetagRaw : {};
+  const staticMonetag = isPlainRecord(staticMonetagRaw) ? staticMonetagRaw : {};
+  const serverVignette = isPlainRecord(serverMonetag.vignette) ? serverMonetag.vignette : {};
+  const staticVignette = isPlainRecord(staticMonetag.vignette) ? staticMonetag.vignette : {};
+  const serverPopunder = isPlainRecord(serverMonetag.popunder) ? serverMonetag.popunder : {};
+  const staticPopunder = isPlainRecord(staticMonetag.popunder) ? staticMonetag.popunder : {};
+
+  const verificationId =
+    sanitizeMonetagVerificationIdStrict(serverMonetag.verificationId) ||
+    sanitizeMonetagVerificationIdStrict(staticMonetag.verificationId) ||
+    MONETAG_DEFAULT_VERIFICATION_ID;
+
+  const interstitial = resolveMonetagInterstitialConfig(serverMonetag, staticMonetag, zones);
+
+  const serverVigId = sanitizeMonetagZoneIdStrict(serverMonetag.vignetteZoneId) || sanitizeMonetagZoneIdStrict(serverVignette.zoneId);
+  const staticVigId = sanitizeMonetagZoneIdStrict(staticVignette.zoneId);
+  const vignetteZoneId = serverVigId || staticVigId || MONETAG_DEFAULT_VIGNETTE_ZONE_ID;
+
+  const serverPopId = sanitizeMonetagZoneIdStrict(serverMonetag.popunderZoneId) || sanitizeMonetagZoneIdStrict(serverPopunder.zoneId);
+  const staticPopId = sanitizeMonetagZoneIdStrict(staticPopunder.zoneId);
+  const popunderZoneId = serverPopId || staticPopId || MONETAG_DEFAULT_POPUNDER_ZONE_ID;
+
+  const zonePool =
+    zones !== undefined
+      ? zones
+      : Array.isArray(serverMonetag.zones) && serverMonetag.zones.length > 0
+        ? serverMonetag.zones
+        : staticMonetag.directZones;
+
+  const vignetteExplicit =
+    (!serverVigId || serverVigId === vignetteZoneId)
+      ? sanitizeMonetagRewardedUrlStrict(serverVignette.url)
+      : staticVigId === vignetteZoneId
+        ? sanitizeMonetagRewardedUrlStrict(staticVignette.url)
+        : null;
+
+  const popunderExplicit =
+    (!serverPopId || serverPopId === popunderZoneId)
+      ? (sanitizeMonetagRewardedUrlStrict(serverPopunder.url) || sanitizeMonetagRewardedUrlStrict(serverPopunder.directZoneUrl))
+      : staticPopId === popunderZoneId
+        ? (sanitizeMonetagRewardedUrlStrict(staticPopunder.url) || sanitizeMonetagRewardedUrlStrict(staticPopunder.directZoneUrl))
+        : null;
+
+  const vignetteUrl =
+    resolveMonetagZoneTargetUrl({
+      zoneId: vignetteZoneId,
+      explicitUrl: vignetteExplicit,
+      zones: zonePool,
+      fallbackZoneId: MONETAG_DEFAULT_VIGNETTE_ZONE_ID,
+    }) || buildMonetagZoneUrl(vignetteZoneId);
+
+  const popunderUrl =
+    resolveMonetagZoneTargetUrl({
+      zoneId: popunderZoneId,
+      explicitUrl: popunderExplicit,
+      zones: zonePool,
+      fallbackZoneId: MONETAG_DEFAULT_POPUNDER_ZONE_ID,
+    }) || buildMonetagZoneUrl(popunderZoneId);
+
+  return {
+    verificationId,
+    vignetteZoneId,
+    vignetteUrl,
+    interstitial,
+    interstitialZoneId: interstitial.zoneId,
+    interstitialUrl: interstitial.url,
+    popunderZoneId,
+    popunderUrl,
+  };
 }
 
 export interface SynchronizedMonetagRewardedConfig {

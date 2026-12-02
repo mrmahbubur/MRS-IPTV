@@ -11,7 +11,8 @@ import {
   DynamicMonetagZone,
   buildMonetagZoneUrl,
   isSafeMonetagZoneUrl,
-  resolveMonetagZoneTargetUrl,
+  resolveMonetagCoreZoneIds,
+  resolveMonetagInterstitialConfig,
   sanitizeDynamicMonetagZones,
   sanitizeMonetagRewardedUrlStrict,
   sanitizeMonetagVerificationIdStrict,
@@ -147,37 +148,29 @@ export async function fetchDynamicAdConfig(force: boolean = false): Promise<any>
             win.MRS_ADS_CONFIG.monetag.directZones = validZones;
           }
         }
-        const cleanVerId = sanitizeMonetagVerificationIdStrict(m.verificationId);
-        if (cleanVerId) {
-          m.verificationId = cleanVerId;
-          win.MRS_ADS_CONFIG.monetag.verificationId = cleanVerId;
-          if (win.MRS_ADS_CONFIG.publisherMeta) {
-            win.MRS_ADS_CONFIG.publisherMeta.monetag = cleanVerId;
-          }
-          if (typeof document !== 'undefined') {
-            const meta = document.querySelector('meta[name="monetag"]');
-            if (meta && meta.getAttribute('content') !== cleanVerId) {
-              meta.setAttribute('content', cleanVerId);
-            }
+        const coreZones = resolveMonetagCoreZoneIds(m, win.MRS_ADS_CONFIG.monetag, m.zones);
+        m.verificationId = coreZones.verificationId;
+        win.MRS_ADS_CONFIG.monetag.verificationId = coreZones.verificationId;
+        if (win.MRS_ADS_CONFIG.publisherMeta) {
+          win.MRS_ADS_CONFIG.publisherMeta.monetag = coreZones.verificationId;
+        }
+        if (typeof document !== 'undefined') {
+          const meta = document.querySelector('meta[name="monetag"]');
+          if (meta && meta.getAttribute('content') !== coreZones.verificationId) {
+            meta.setAttribute('content', coreZones.verificationId);
           }
         }
-        const cleanIntId = sanitizeMonetagZoneIdStrict(m.interstitial?.zoneId);
-        const cleanIntUrl = sanitizeMonetagRewardedUrlStrict(m.interstitial?.url);
-        if (cleanIntId && cleanIntUrl && win.MRS_ADS_CONFIG.monetag.interstitial) {
-          win.MRS_ADS_CONFIG.monetag.interstitial.zoneId = cleanIntId;
-          win.MRS_ADS_CONFIG.monetag.interstitial.url = cleanIntUrl;
+        if (win.MRS_ADS_CONFIG.monetag.interstitial) {
+          win.MRS_ADS_CONFIG.monetag.interstitial.zoneId = coreZones.interstitialZoneId;
+          win.MRS_ADS_CONFIG.monetag.interstitial.url = coreZones.interstitialUrl;
         }
-        const cleanVigId = sanitizeMonetagZoneIdStrict(m.vignette?.zoneId);
-        const cleanVigUrl = sanitizeMonetagRewardedUrlStrict(m.vignette?.url);
-        if (cleanVigId && cleanVigUrl && win.MRS_ADS_CONFIG.monetag.vignette) {
-          win.MRS_ADS_CONFIG.monetag.vignette.zoneId = cleanVigId;
-          win.MRS_ADS_CONFIG.monetag.vignette.url = cleanVigUrl;
+        if (win.MRS_ADS_CONFIG.monetag.vignette) {
+          win.MRS_ADS_CONFIG.monetag.vignette.zoneId = coreZones.vignetteZoneId;
+          win.MRS_ADS_CONFIG.monetag.vignette.url = coreZones.vignetteUrl;
         }
-        const cleanPopId = sanitizeMonetagZoneIdStrict(m.popunder?.zoneId);
-        const cleanPopUrl = sanitizeMonetagRewardedUrlStrict(m.popunder?.url);
-        if (cleanPopId && cleanPopUrl && win.MRS_ADS_CONFIG.monetag.popunder) {
-          win.MRS_ADS_CONFIG.monetag.popunder.zoneId = cleanPopId;
-          win.MRS_ADS_CONFIG.monetag.popunder.directZoneUrl = cleanPopUrl;
+        if (win.MRS_ADS_CONFIG.monetag.popunder) {
+          win.MRS_ADS_CONFIG.monetag.popunder.zoneId = coreZones.popunderZoneId;
+          win.MRS_ADS_CONFIG.monetag.popunder.directZoneUrl = coreZones.popunderUrl;
         }
 
         const syncedRewarded = synchronizeMonetagRewardedConfig(m, win.MRS_ADS_CONFIG.monetag);
@@ -293,45 +286,16 @@ export function getInterstitialAdZone(): AdZoneConfig {
   const win = window as any;
   const serverMonetag = win.__MRS_ADS_SERVER_CONFIG?.monetag || {};
   const staticMonetag = win.MRS_ADS_CONFIG?.monetag || {};
+  const resolvedInterstitial = resolveMonetagInterstitialConfig(serverMonetag, staticMonetag, zones);
 
-  const serverFlatIntId = sanitizeMonetagZoneIdStrict(serverMonetag.interstitialZoneId);
-  const serverNestedIntId = sanitizeMonetagZoneIdStrict(serverMonetag.interstitial?.zoneId);
-  const staticNestedIntId = sanitizeMonetagZoneIdStrict(staticMonetag.interstitial?.zoneId);
-
-  const configuredZoneId =
-    serverFlatIntId ||
-    serverNestedIntId ||
-    staticNestedIntId ||
-    sanitizeMonetagZoneIdStrict(serverMonetag.vignetteZoneId) ||
-    sanitizeMonetagZoneIdStrict(staticMonetag.vignette?.zoneId) ||
-    MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID;
-
-  const matched = zones.find((z) => z.zoneId === configuredZoneId);
+  const matched = zones.find((z) => z.zoneId === resolvedInterstitial.zoneId);
   if (matched) return withSequenceMeta(matched, 0);
 
-  const serverExplicitMatches =
-    (!serverFlatIntId || serverFlatIntId === configuredZoneId) &&
-    (!serverNestedIntId || serverNestedIntId === configuredZoneId)
-      ? sanitizeMonetagRewardedUrlStrict(serverMonetag.interstitial?.url)
-      : null;
-  const staticExplicitMatches =
-    staticNestedIntId === configuredZoneId
-      ? sanitizeMonetagRewardedUrlStrict(staticMonetag.interstitial?.url)
-      : null;
-
-  const resolvedUrl =
-    resolveMonetagZoneTargetUrl({
-      zoneId: configuredZoneId,
-      explicitUrl: serverExplicitMatches || staticExplicitMatches,
-      zones,
-      fallbackZoneId: MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID,
-    }) || buildMonetagZoneUrl(MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID);
-
   return {
-    id: `uplcm-${configuredZoneId}`,
-    url: resolvedUrl,
+    id: `uplcm-${resolvedInterstitial.zoneId}`,
+    url: resolvedInterstitial.url,
     network: 'Monetag Direct',
-    zoneId: configuredZoneId,
+    zoneId: resolvedInterstitial.zoneId,
     estimatedCpmUsd: 5.5,
     label: '24/7 Exclusive HD Cinema & Live Broadcasts',
     subtitle: 'Official Monetag spotlight · Tap to enjoy 1 hour ad-free streaming',

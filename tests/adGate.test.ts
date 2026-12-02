@@ -4093,6 +4093,292 @@ test('40. Strict URL sanitization, null-aware server/static config sync, and Mon
   }
 });
 
+test('41. Hardened Monetag sanitization blocks host/path traversal, punycode, scheme differentials, and centralizes zone resolution', async () => {
+  const {
+    isApprovedMonetagHostname,
+    resolveMonetagInterstitialConfig,
+    resolveMonetagCoreZoneIds,
+    sanitizeDynamicMonetagZones,
+  } = await import('../src/lib/monetagConfig.js');
+  const { getAdRuntimeConfig } = await import('../src/lib/useAdGate.js');
+  const { getInterstitialAdZone } = await import('../src/lib/adSystem.js');
+
+  const origWindow = (globalThis as any).window;
+  const origDocument = (globalThis as any).document;
+  const origFetch = (globalThis as any).fetch;
+  const origEnvRewardUrl = process.env.MONETAG_REWARDED_URL;
+
+  try {
+    // 1. Hostname validator rejects punycode, trailing/double dots, non-DNS chars, and non-Monetag hosts
+    const badHosts = [
+      '',
+      'uplcm.com.',
+      '.uplcm.com',
+      'sub..uplcm.com',
+      'xn--uplcm-abc.com',
+      'xn--test.uplcm.com',
+      'uplcm.com@evil.example',
+      'uplcm.com:443',
+      'uplcm.com\\evil',
+      'evil-uplcm.com',
+      '127.0.0.1',
+    ];
+    for (const h of badHosts) {
+      assert.equal(isApprovedMonetagHostname(h), false, `Host should be rejected: ${JSON.stringify(h)}`);
+    }
+    assert.equal(isApprovedMonetagHostname('uplcm.com'), true);
+    assert.equal(isApprovedMonetagHostname('cdn.uplcm.com'), true);
+    assert.equal(isApprovedMonetagHostname('monetag.com'), true);
+    assert.equal(isApprovedMonetagHostname('edge.monetag.com'), true);
+
+    // 2. Malicious URLs (scheme differential, authority confusion, punycode, path traversal, encoded bytes, non-ASCII)
+    const maliciousUrls = [
+      'https:uplcm.com/4/11226634',
+      'https://uplcm.com\\@evil.example/4/11226634',
+      'https://uplcm.com%40evil.example/4/11226634',
+      'https://xn--uplcm-abc.com/4/11226634',
+      'https://xn--test.uplcm.com/4/11226634',
+      'https://uplcm.com/4/../evil',
+      'https://uplcm.com/4/%2e%2e/evil',
+      'https://uplcm.com//evil.example',
+      'https://uplcm.com/4/9912130%0a',
+      'https://uplcm.com/4/9912130%7f',
+      'https://uplcm.com/4/9912130%3cscript%3e',
+      'https://uplcm.com/4/9912130%22',
+      'https://uplcm.com/4/9912130%5c',
+      'https://uplcm.com/4/9912130é',
+    ];
+
+    for (const badUrl of maliciousUrls) {
+      assert.equal(isSafeMonetagZoneUrl(badUrl), false, `isSafeMonetagZoneUrl should reject ${JSON.stringify(badUrl)}`);
+
+      // Backend config.js must reject badUrl and fall back monetagRewardedUrl to ''
+      process.env.MONETAG_REWARDED_URL = badUrl;
+      const cfgMod: any = await import(`../server/mrs-iptv-backend/src/config.js?t=${Date.now()}-${Math.random()}`);
+      assert.equal(
+        cfgMod.config.rewards.monetagRewardedUrl,
+        '',
+        `config.js should reject MONETAG_REWARDED_URL=${badUrl}`
+      );
+    }
+
+    process.env.MONETAG_REWARDED_URL = 'https://uplcm.com/4/9912130';
+    const validCfgMod: any = await import(`../server/mrs-iptv-backend/src/config.js?t=${Date.now()}-valid`);
+    assert.equal(validCfgMod.config.rewards.monetagRewardedUrl, 'https://uplcm.com/4/9912130');
+
+    // 3. Express admin & public endpoints reject malicious URLs and keep centralized config intact
+    const app = express();
+    app.use(express.json());
+    app.use(createAdsRouter());
+    const server = app.listen(0);
+    const port = (server.address() as any).port;
+
+    try {
+      for (const badUrl of maliciousUrls.slice(0, 6)) {
+        const toggleRes = await fetch(`http://127.0.0.1:${port}/api/admin/rewards/toggle`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-admin-token': process.env.ADMIN_TOKEN! },
+          body: JSON.stringify({ enabled: true, monetagRewardedUrl: badUrl }),
+        });
+        assert.equal(toggleRes.status, 400, `toggle should reject ${badUrl}`);
+
+        const putRes = await fetch(`http://127.0.0.1:${port}/api/admin/ads/config`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', 'x-admin-token': process.env.ADMIN_TOKEN! },
+          body: JSON.stringify({ monetag: { rewardedUrl: badUrl } }),
+        });
+        assert.equal(putRes.status, 400, `PUT config should reject ${badUrl}`);
+      }
+
+      const cfgRes = await fetch(`http://127.0.0.1:${port}/api/ads/config`);
+      assert.equal(cfgRes.status, 200);
+      const cfgJson: any = await cfgRes.json();
+      assert.equal(cfgJson.ok, true);
+      assert.ok(isSafeMonetagZoneUrl(cfgJson.data.monetag.interstitial?.url));
+      assert.ok(isSafeMonetagZoneUrl(cfgJson.data.monetag.vignette?.url));
+      assert.ok(isSafeMonetagZoneUrl(cfgJson.data.monetag.popunder?.url));
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+
+    // 4. Centralized zone resolution helpers prevent stale URL mismatch & match useAdGate + adSystem
+    const resolvedInterstitial = resolveMonetagInterstitialConfig(
+      {
+        interstitialZoneId: '11683565',
+        interstitial: { zoneId: '11242067', url: 'https://uplcm.com/4/stale-url' },
+      },
+      {
+        interstitial: { zoneId: '11242067', url: 'https://uplcm.com/4/11242067' },
+        directZones: [{ zoneId: '11683565', url: 'https://monetag.com/live/11683565' }],
+      }
+    );
+    assert.equal(resolvedInterstitial.zoneId, '11683565');
+    assert.equal(resolvedInterstitial.url, 'https://monetag.com/live/11683565');
+
+    const resolvedCore = resolveMonetagCoreZoneIds(
+      {
+        verificationId: 'invalid verification!',
+        vignetteZoneId: '11242069',
+        interstitialZoneId: '11683565',
+        popunderZoneId: '11230440',
+      },
+      {
+        verificationId: MONETAG_DEFAULT_VERIFICATION_ID,
+        vignette: { zoneId: '11242067', url: 'https://uplcm.com/4/11242067' },
+        interstitial: { zoneId: '11242067', url: 'https://uplcm.com/4/11242067' },
+        popunder: { zoneId: '11226634', url: 'https://uplcm.com/4/11226634' },
+        directZones: [{ zoneId: '11683565', url: 'https://monetag.com/live/11683565' }],
+      }
+    );
+    assert.equal(resolvedCore.verificationId, MONETAG_DEFAULT_VERIFICATION_ID);
+    assert.equal(resolvedCore.vignetteZoneId, '11242069');
+    assert.equal(resolvedCore.vignetteUrl, 'https://uplcm.com/4/11242069');
+    assert.equal(resolvedCore.interstitialZoneId, '11683565');
+    assert.equal(resolvedCore.interstitialUrl, 'https://monetag.com/live/11683565');
+    assert.equal(resolvedCore.popunderZoneId, '11230440');
+    assert.equal(resolvedCore.popunderUrl, 'https://uplcm.com/4/11230440');
+
+    // sanitizeDynamicMonetagZones strips invisible control/bidi chars from label and rejects malicious URLs
+    const sanitizedList = sanitizeDynamicMonetagZones([
+      { id: 'bad id!', zoneId: '9912130', url: 'https://uplcm.com/4/9912130', label: 'VIP\u202ELine\u0007' },
+      { zoneId: '11683565', url: 'https://uplcm.com/4/../evil' },
+      { zoneId: '11242067', url: 'https:uplcm.com/4/11242067' },
+    ]);
+    assert.equal(sanitizedList.length, 1);
+    assert.equal(sanitizedList[0].id, 'uplcm-9912130');
+    assert.equal(sanitizedList[0].label, 'VIPLine');
+
+    // Runtime consistency across useAdGate & adSystem
+    (globalThis as any).document = { querySelector: () => null };
+    (globalThis as any).window = {
+      dispatchEvent: () => true,
+      __MRS_ADS_SERVER_CONFIG: {
+        testMode: false,
+        monetag: {
+          interstitialZoneId: '11683565',
+          zones: [{ zoneId: '11683565', url: 'https://monetag.com/live/11683565' }],
+        },
+        rewards: {},
+      },
+      MRS_ADS_CONFIG: {
+        apiBaseUrl: '',
+        testMode: false,
+        monetag: {
+          interstitial: { zoneId: '11242067', url: 'https://uplcm.com/4/11242067' },
+        },
+      },
+    };
+    assert.equal(getAdRuntimeConfig().monetag.interstitial?.url, 'https://monetag.com/live/11683565');
+    assert.equal(getInterstitialAdZone().url, 'https://monetag.com/live/11683565');
+
+    // 5. ad-gate.js catches trailing-dot, backslash, & scheme-differential ad URLs when VIP/pending
+    const vipToken = signToken({ kind: 'vip', sub: 'test-dev-41', exp: Date.now() + 3600_000 });
+    const futureExp = new Date(Date.now() + 3600_000).toISOString();
+    const { window: gateSb } = createDomSandbox({
+      initialStorage: {
+        mrs_vip_entitlement: JSON.stringify({ active: true, token: vipToken, code: 'VIP-41', expiresAt: futureExp }),
+        mrs_vip_ads_hint: JSON.stringify({ expiresAt: futureExp }),
+        mrs_device_id: 'dev-test-41-abcdefgh',
+      },
+    });
+    gateSb.URL = URL;
+    const blockedSchemeDiff = gateSb.open('https:uplcm.com/4/11226634');
+    const blockedTrailingDot = gateSb.open('https://uplcm.com./4/11226634');
+    const blockedBackslash = gateSb.open('https://uplcm.com\\@evil.example/4/11226634');
+    assert.equal(blockedSchemeDiff, null);
+    assert.equal(blockedTrailingDot, null);
+    assert.equal(blockedBackslash, null);
+
+    // 6. rewardAds.js & ad-manager.js reject malicious URLs & filter invalid zones consistently
+    for (const badUrl of ['https:uplcm.com/4/9912130', 'https://uplcm.com/4/../evil', 'https://xn--uplcm-abc.com/4/9912130']) {
+      const rSb: any = {
+        console, Date, Math, JSON, Promise, Error, parseInt, URL,
+        setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 2, clearInterval: () => {},
+        CustomEvent: class CustomEvent { type: string; detail: any; constructor(t: string, o?: any) { this.type = t; this.detail = o?.detail; } },
+        addEventListener: () => {}, dispatchEvent: () => true,
+        MRS_AD_STATE: 'free',
+        MRS_ADS_CONFIG: { apiBaseUrl: '', testMode: false, monetag: { rewarded: { enabled: false, snippet: null, showFn: null, zoneId: null, url: null } } },
+        __MRS_ADS_SERVER_CONFIG: { testMode: false, monetag: { rewardedEnabled: false, rewardedUrl: badUrl, rewardedZoneId: null }, rewards: {} },
+        MRS_ADS: { state: () => 'free', enterVipMode: () => {}, refresh: async () => 'free' },
+        localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+        document: { readyState: 'complete', body: { appendChild: () => {} }, createElement: () => ({ style: {}, setAttribute: () => {}, innerHTML: '' }), getElementById: () => null, addEventListener: () => {} },
+        fetch: async () => ({ ok: false, status: 404, json: async () => ({}) }),
+      };
+      rSb.window = rSb;
+      vm.runInNewContext(rewardAdsSource, rSb, { filename: 'rewardAds.js' });
+      assert.equal(rSb.MRS_REWARD_ADS.isAvailable().available, false, `rewardAds.js should reject ${badUrl}`);
+    }
+
+    const mgrSb41: any = {
+      console, Date, Math, JSON, Promise, Error, parseInt, URL, isFinite,
+      setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 2, clearInterval: () => {},
+      CustomEvent: class CustomEvent { type: string; detail: any; constructor(t: string, o?: any) { this.type = t; this.detail = o?.detail; } },
+      addEventListener: () => {}, dispatchEvent: () => true,
+      navigator: { userAgent: 'Mozilla/5.0', language: 'en-US' },
+      location: { pathname: '/', hash: '' },
+      Intl,
+      MRS_ADS: { state: () => 'free' },
+      MRS_ADS_CONFIG: { apiBaseUrl: '', caps: {}, monetag: {} },
+      localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      document: {
+        readyState: 'complete',
+        documentElement: { getAttribute: () => null },
+        body: { appendChild: () => {}, removeChild: () => {} },
+        head: { appendChild: () => {} },
+        createElement: () => ({
+          style: {},
+          setAttribute: () => {},
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          innerHTML: '',
+          appendChild: () => {},
+          removeChild: () => {},
+        }),
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        getElementById: () => null,
+        addEventListener: () => {},
+      },
+      fetch: async () => ({
+        ok: true,
+        json: async () => ({
+          ok: true,
+          data: {
+            testMode: false,
+            monetag: {
+              rewardedEnabled: false,
+              rewardedUrl: 'https://uplcm.com/4/../evil',
+              rewardedZoneId: null,
+              rewardedShowFn: null,
+              zones: [
+                { zoneId: 'bad id!', url: 'https://uplcm.com/4/11226634', label: 'Bad Id' },
+                { zoneId: '11683565', url: 'https://xn--uplcm-abc.com/4/11683565', label: 'Punycode' },
+                { zoneId: '9912130', url: 'https://uplcm.com/4/%2e%2e/evil', label: 'Traversal' },
+                { zoneId: '11242067', url: 'https://uplcm.com/4/11242067', label: 'Clean\u202ELabel\u0007' },
+              ],
+            },
+          },
+        }),
+      }),
+    };
+    mgrSb41.window = mgrSb41;
+    vm.runInNewContext(adManagerSource, mgrSb41, { filename: 'ad-manager.js' });
+    const synced41 = await mgrSb41.MRS_ADS_REFRESH_CONFIG();
+    assert.equal(synced41.monetag.rewardedUrl, null);
+    assert.equal(synced41.monetag.zones.length, 1);
+    assert.equal(synced41.monetag.zones[0].zoneId, '11242067');
+    assert.equal(synced41.monetag.zones[0].label, 'CleanLabel');
+  } finally {
+    if (origEnvRewardUrl === undefined) delete process.env.MONETAG_REWARDED_URL;
+    else process.env.MONETAG_REWARDED_URL = origEnvRewardUrl;
+    (globalThis as any).window = origWindow;
+    (globalThis as any).document = origDocument;
+    (globalThis as any).fetch = origFetch;
+  }
+});
+
 
 
 

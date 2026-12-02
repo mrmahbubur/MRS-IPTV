@@ -50,6 +50,8 @@ import {
   MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID,
   MONETAG_DEFAULT_VIGNETTE_ZONE_ID,
   buildMonetagZoneUrl,
+  isSafeMonetagZoneUrl,
+  resolveMonetagCoreZoneIds,
   sanitizeMonetagZoneIdStrict,
   toRuntimeCaps,
 } from "./src/lib/monetagConfig";
@@ -1146,20 +1148,13 @@ async function startServer() {
 
   function getDynamicInterstitialConfig() {
     const adSettings = getAdSettings();
-    const interstitialZoneId =
-      sanitizeMonetagZoneIdStrict(adSettings.monetag?.interstitialZoneId) ||
-      sanitizeMonetagZoneIdStrict(adSettings.monetag?.vignetteZoneId) ||
-      MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID;
-    const vignetteZoneId =
-      sanitizeMonetagZoneIdStrict(adSettings.monetag?.vignetteZoneId) ||
-      interstitialZoneId ||
-      MONETAG_DEFAULT_VIGNETTE_ZONE_ID;
+    const core = resolveMonetagCoreZoneIds(adSettings.monetag, null, MONETAG_CANONICAL_ZONES);
     return {
       enabled: Boolean(adSettings.formats?.interstitial),
-      zoneId: interstitialZoneId,
-      url: buildMonetagZoneUrl(interstitialZoneId),
-      vignetteZoneId,
-      vignetteUrl: buildMonetagZoneUrl(vignetteZoneId),
+      zoneId: core.interstitialZoneId || MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID,
+      url: core.interstitialUrl,
+      vignetteZoneId: core.vignetteZoneId || MONETAG_DEFAULT_VIGNETTE_ZONE_ID,
+      vignetteUrl: core.vignetteUrl,
       caps: toRuntimeCaps(adSettings.monetag.caps),
       category: 'all-time-direct',
       links: BACKEND_STORED_AD_LINKS,
@@ -1279,18 +1274,20 @@ async function startServer() {
     let selectedAd: BackendAdLink | undefined;
 
     if (requestedZoneId && requestedZoneId.trim().length > 0) {
-      const cleanZone = sanitizeMonetagZoneIdStrict(requestedZoneId.trim()) || requestedZoneId.trim();
-      selectedAd = eligiblePool.find(
-        (a) => a.zoneOrKey === cleanZone || a.id === cleanZone
-      );
-      if (!selectedAd && sanitizeMonetagZoneIdStrict(cleanZone)) {
-        const dynamicInterstitial = getDynamicInterstitialConfig();
-        selectedAd = {
-          ...eligiblePool[4],
-          id: `uplcm-${cleanZone}`,
-          zoneOrKey: cleanZone,
-          url: cleanZone === dynamicInterstitial.zoneId ? dynamicInterstitial.url : buildMonetagZoneUrl(cleanZone),
-        };
+      const cleanZone = sanitizeMonetagZoneIdStrict(requestedZoneId.trim());
+      if (cleanZone) {
+        selectedAd = eligiblePool.find(
+          (a) => a.zoneOrKey === cleanZone || a.id === cleanZone
+        );
+        if (!selectedAd) {
+          const dynamicInterstitial = getDynamicInterstitialConfig();
+          selectedAd = {
+            ...eligiblePool[4],
+            id: `uplcm-${cleanZone}`,
+            zoneOrKey: cleanZone,
+            url: cleanZone === dynamicInterstitial.zoneId ? dynamicInterstitial.url : buildMonetagZoneUrl(cleanZone),
+          };
+        }
       }
     }
 
@@ -1385,20 +1382,31 @@ async function startServer() {
         requestedIndex
       );
 
-      console.log(`[Ads Backend 24/7] Click served -> (${ad.zoneOrKey}) [Device: ${deviceId || 'anon'}] [Country: ${clientCountry || 'GL'}] [Placement: ${placement}]`);
+      const safeDeviceLog = deviceId.replace(/[\r\n\t\u0000-\u001F\u007F]/g, '').slice(0, 64);
+      const safeCountryLog = clientCountry.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 12);
+      const safePlacementLog = placement.replace(/[\r\n\t\u0000-\u001F\u007F]/g, '').slice(0, 48);
+      console.log(`[Ads Backend 24/7] Click served -> (${ad.zoneOrKey}) [Device: ${safeDeviceLog || 'anon'}] [Country: ${safeCountryLog || 'GL'}] [Placement: ${safePlacementLog}]`);
 
       // Set aggressive no-cache headers so browser never caches the 302 redirect
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
       res.setHeader('Pragma', 'no-cache');
       res.setHeader('Expires', '0');
 
-      const safeUrl = ad.url.replace(/"/g, '&quot;');
+      const validatedAdUrl = isSafeMonetagZoneUrl(ad.url) ? ad.url : BACKEND_STORED_AD_LINKS[0].url;
+      const escapeRedirectHtml = (val: unknown): string =>
+        String(val ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      const safeUrlAttr = escapeRedirectHtml(validatedAdUrl);
       const htmlBody = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="refresh" content="0; url=${encodeURI(ad.url)}">
+  <meta http-equiv="refresh" content="0; url=${safeUrlAttr}">
   <title>Opening Monetag Ad...</title>
   <style>
     body {
@@ -1453,26 +1461,26 @@ async function startServer() {
   <script>
     (function() {
       try {
-        window.location.replace(${JSON.stringify(ad.url)});
+        window.location.replace(${JSON.stringify(validatedAdUrl)});
       } catch(e) {
-        window.location.href = ${JSON.stringify(ad.url)};
+        window.location.href = ${JSON.stringify(validatedAdUrl)};
       }
     })();
   </script>
 </head>
 <body>
   <div class="card">
-    <div class="badge">${ad.badge} · MONETAG AD</div>
-    <h2>${ad.headline}</h2>
-    <p>${ad.description}</p>
-    <a href="${safeUrl}" class="btn">${ad.ctaText} &rarr;</a>
+    <div class="badge">${escapeRedirectHtml(ad.badge)} · MONETAG AD</div>
+    <h2>${escapeRedirectHtml(ad.headline)}</h2>
+    <p>${escapeRedirectHtml(ad.description)}</p>
+    <a href="${safeUrlAttr}" class="btn">${escapeRedirectHtml(ad.ctaText)} &rarr;</a>
   </div>
 </body>
 </html>`;
 
       // Respond with 302 Found while supplying HTML body fallback
       res.writeHead(302, {
-        'Location': ad.url,
+        'Location': validatedAdUrl,
         'Content-Type': 'text/html; charset=utf-8'
       });
       res.end(htmlBody);

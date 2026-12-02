@@ -289,31 +289,79 @@
     return Boolean(obj) && Object.prototype.hasOwnProperty.call(obj, key);
   }
 
+  function isApprovedMonetagHost(rawHost) {
+    if (typeof rawHost !== 'string') return false;
+    var host = rawHost.trim().toLowerCase();
+    if (!host || host.length > 253) return false;
+    if (host.charAt(0) === '.' || host.slice(-1) === '.' || host.indexOf('..') !== -1) return false;
+    if (/[^a-z0-9.-]/.test(host)) return false;
+    var labels = host.split('.');
+    if (labels.length < 2) return false;
+    for (var i = 0; i < labels.length; i++) {
+      var lbl = labels[i];
+      if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(lbl)) return false;
+      if (lbl.indexOf('xn--') === 0) return false;
+    }
+    return (
+      host === 'uplcm.com' ||
+      host.slice(-10) === '.uplcm.com' ||
+      host === 'monetag.com' ||
+      host.slice(-12) === '.monetag.com'
+    );
+  }
+
+  function hasUnsafePathSegments(rawPath) {
+    if (!rawPath) return false;
+    if (rawPath.indexOf('//') !== -1 || rawPath.indexOf('\\') !== -1) return true;
+    if (/%2e|%2f|%5c/i.test(rawPath)) return true;
+    var segments = rawPath.split('/');
+    for (var i = 0; i < segments.length; i++) {
+      var seg = segments[i];
+      if (seg === '.' || seg === '..') return true;
+      try {
+        var decoded = decodeURIComponent(seg);
+        if (decoded === '.' || decoded === '..' || decoded.indexOf('/') !== -1 || decoded.indexOf('\\') !== -1) {
+          return true;
+        }
+        if (/[\u0000-\u001F\u007F-\u009F<>`'"\s]/.test(decoded)) {
+          return true;
+        }
+      } catch (e) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function isSafeMonetagRewardUrl(rawUrl) {
     if (typeof rawUrl !== 'string') return false;
     var trimmed = rawUrl.trim();
     if (!trimmed || trimmed.length > 512) return false;
-    if (/[\s\\<>`'"\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/.test(trimmed) || /%00/i.test(trimmed)) {
-      return false;
-    }
+    if (/[\s\\<>`'"\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/.test(trimmed)) return false;
+    if (/[^\x21-\x7E]/.test(trimmed)) return false;
+    if (/%(?:0[0-9a-f]|1[0-9a-f]|7f|22|27|2e|3c|3e|5c|60)/i.test(trimmed)) return false;
     if (!/^https:\/\//i.test(trimmed)) return false;
+
+    var afterScheme = trimmed.slice(8);
+    var boundaryIdx = afterScheme.search(/[/?#]/);
+    var rawAuthority = boundaryIdx === -1 ? afterScheme : afterScheme.slice(0, boundaryIdx);
+    var rawPathOnly = (boundaryIdx === -1 ? '' : afterScheme.slice(boundaryIdx)).split(/[?#]/)[0];
+    if (!rawAuthority || /[@:\\/%]/.test(rawAuthority)) return false;
+    if (!isApprovedMonetagHost(rawAuthority)) return false;
+    if (hasUnsafePathSegments(rawPathOnly)) return false;
+
     if (typeof win.URL === 'function') {
       try {
         var u = new win.URL(trimmed);
         if (u.protocol !== 'https:' || u.username || u.password || u.port) return false;
-        var host = String(u.hostname || '').toLowerCase();
-        if (!host || host.slice(-1) === '.' || host.indexOf('..') !== -1) return false;
-        return (
-          host === 'uplcm.com' ||
-          host.slice(-10) === '.uplcm.com' ||
-          host === 'monetag.com' ||
-          host.slice(-12) === '.monetag.com'
-        );
+        if (!isApprovedMonetagHost(u.hostname)) return false;
+        if (hasUnsafePathSegments(u.pathname)) return false;
+        return true;
       } catch (e) {
         return false;
       }
     }
-    return /^https:\/\/([a-z0-9-]+\.)?(uplcm\.com|monetag\.com)(\/|$)/i.test(trimmed);
+    return true;
   }
 
   function normalizeSafeMonetagRewardUrl(rawUrl) {
@@ -346,6 +394,16 @@
     return null;
   }
 
+  function resolveMonetagZoneUrlFromPools(zoneId, serverZones, staticZones) {
+    var cleanId = sanitizeZoneIdStr(zoneId);
+    if (!cleanId) return null;
+    return (
+      findZoneUrlById(cleanId, serverZones) ||
+      findZoneUrlById(cleanId, staticZones) ||
+      ('https://uplcm.com/4/' + cleanId)
+    );
+  }
+
   function resolveRewardZoneUrl(sessionRewardUrl) {
     var serverCfg = win.__MRS_ADS_SERVER_CONFIG || {};
     var staticCfg = win.MRS_ADS_CONFIG || {};
@@ -373,19 +431,26 @@
         ? null
         : (normalizeSafeMonetagRewardUrl(staticRewarded.url) || normalizeSafeMonetagRewardUrl(staticRewarded.directZoneUrl));
 
-    var resolvedZoneById = effectiveZoneId
-      ? (findZoneUrlById(effectiveZoneId, monetagServer.zones) ||
-        findZoneUrlById(effectiveZoneId, monetagStatic.directZones) ||
-        ('https://uplcm.com/4/' + effectiveZoneId))
-      : null;
+    var resolvedZoneById = resolveMonetagZoneUrlFromPools(
+      effectiveZoneId,
+      monetagServer.zones,
+      monetagStatic.directZones
+    );
+
+    var serverIntId = sanitizeZoneIdStr(monetagServer.interstitialZoneId || (monetagServer.interstitial && monetagServer.interstitial.zoneId));
+    var staticIntId = sanitizeZoneIdStr(monetagStatic.interstitial && monetagStatic.interstitial.zoneId);
+    var interstitialFallback =
+      (serverIntId ? resolveMonetagZoneUrlFromPools(serverIntId, monetagServer.zones, monetagStatic.directZones) : null) ||
+      (!serverIntId && staticIntId ? (normalizeSafeMonetagRewardUrl(monetagStatic.interstitial && monetagStatic.interstitial.url) || resolveMonetagZoneUrlFromPools(staticIntId, monetagServer.zones, monetagStatic.directZones)) : null) ||
+      (monetagStatic.interstitial && monetagStatic.interstitial.url);
 
     var candidates = [
       sessionRewardUrl,
       effectiveUrl,
       resolvedZoneById,
-      monetagStatic.interstitial && monetagStatic.interstitial.url,
-      monetagStatic.directZones && monetagStatic.directZones[0] && monetagStatic.directZones[0].url,
+      interstitialFallback,
       monetagServer.zones && monetagServer.zones[0] && monetagServer.zones[0].url,
+      monetagStatic.directZones && monetagStatic.directZones[0] && monetagStatic.directZones[0].url,
       'https://uplcm.com/4/11226634'
     ];
     for (var i = 0; i < candidates.length; i++) {

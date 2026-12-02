@@ -163,9 +163,9 @@
 
   function hasDangerousUrlScheme(url) {
     if (!url || typeof url !== 'string') return false;
-    var candidate = url.replace(/[\u0000-\u0020\u007F]+/g, '');
+    var candidate = url.replace(/[\u0000-\u0020\u007F\\]+/g, '');
     try {
-      candidate = decodeURIComponent(candidate).replace(/[\u0000-\u0020\u007F]+/g, '');
+      candidate = decodeURIComponent(candidate).replace(/[\u0000-\u0020\u007F\\]+/g, '');
     } catch (e) {}
     return /^(?:javascript|vbscript|data|blob|file):/i.test(candidate);
   }
@@ -178,9 +178,14 @@
     var lower = trimmed.toLowerCase();
     var host = '';
     try {
-      var candidate = lower.indexOf('//') === 0 ? 'https:' + trimmed : trimmed;
+      var candidate = lower;
+      if (candidate.indexOf('//') === 0) {
+        candidate = 'https:' + trimmed;
+      } else if (/^https?:(?!\/\/)/i.test(candidate)) {
+        candidate = candidate.replace(/^(https?):/i, '$1://');
+      }
       if (typeof win.URL === 'function' && /^https?:\/\//i.test(candidate)) {
-        host = String(new win.URL(candidate).hostname || '').toLowerCase();
+        host = String(new win.URL(candidate).hostname || '').toLowerCase().replace(/\.+$/, '');
       }
     } catch (e) {}
     for (var i = 0; i < AD_HOST_MARKERS.length; i++) {

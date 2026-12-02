@@ -22,29 +22,66 @@ const validId = (v, re, fallback, label) => {
   console.warn(`[Config] Ignoring invalid ${label}; falling back to default.`);
   return fallback;
 };
+const isApprovedMonetagHost = (rawHost) => {
+  if (typeof rawHost !== 'string') return false;
+  const host = rawHost.trim().toLowerCase();
+  if (!host || host.length > 253) return false;
+  if (host.startsWith('.') || host.endsWith('.') || host.includes('..')) return false;
+  if (/[^a-z0-9.-]/.test(host)) return false;
+  const labels = host.split('.');
+  if (labels.length < 2) return false;
+  for (const label of labels) {
+    if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) return false;
+    if (label.startsWith('xn--')) return false;
+  }
+  return host === 'uplcm.com' || host.endsWith('.uplcm.com') || host === 'monetag.com' || host.endsWith('.monetag.com');
+};
+const hasUnsafePathSegments = (rawPath) => {
+  if (!rawPath) return false;
+  if (rawPath.startsWith('//') || rawPath.includes('//') || rawPath.includes('\\')) return true;
+  if (/%2e|%2f|%5c/i.test(rawPath)) return true;
+  for (const seg of rawPath.split('/')) {
+    if (seg === '.' || seg === '..') return true;
+    try {
+      const decoded = decodeURIComponent(seg);
+      if (decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\')) return true;
+      if (/[\u0000-\u001F\u007F-\u009F<>`'"\s]/.test(decoded)) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+};
 const validMonetagUrl = (v, label) => {
   const s = typeof v === 'string' ? v.trim() : '';
   if (!s) return '';
   if (
     s.length > 512 ||
     /[\s\\<>`'"\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/.test(s) ||
-    /%00/i.test(s)
+    /[^\x21-\x7E]/.test(s) ||
+    /%(?:0[0-9a-f]|1[0-9a-f]|7f|22|27|2e|3c|3e|5c|60)/i.test(s) ||
+    !/^https:\/\//i.test(s)
   ) {
+    console.warn(`[Config] Ignoring invalid ${label}; falling back to empty.`);
+    return '';
+  }
+  const afterScheme = s.slice(8);
+  const boundaryIdx = afterScheme.search(/[/?#]/);
+  const rawAuthority = boundaryIdx === -1 ? afterScheme : afterScheme.slice(0, boundaryIdx);
+  const rawPathOnly = (boundaryIdx === -1 ? '' : afterScheme.slice(boundaryIdx)).split(/[?#]/)[0];
+  if (!rawAuthority || /[@:\\/%]/.test(rawAuthority) || !isApprovedMonetagHost(rawAuthority) || hasUnsafePathSegments(rawPathOnly)) {
     console.warn(`[Config] Ignoring invalid ${label}; falling back to empty.`);
     return '';
   }
   try {
     const parsed = new URL(s);
-    const host = parsed.hostname.toLowerCase();
     if (
       parsed.protocol === 'https:' &&
       !parsed.username &&
       !parsed.password &&
       !parsed.port &&
-      host &&
-      !host.endsWith('.') &&
-      !host.includes('..') &&
-      (host === 'uplcm.com' || host.endsWith('.uplcm.com') || host === 'monetag.com' || host.endsWith('.monetag.com'))
+      isApprovedMonetagHost(parsed.hostname) &&
+      !hasUnsafePathSegments(parsed.pathname)
     ) {
       return parsed.href;
     }

@@ -31,6 +31,7 @@ import {
   MonetagConfigValidationError,
   isValidShowFnIdentifier,
   validateRewardedSnippetStrict,
+  resolveMonetagCoreZoneIds,
   resolveMonetagZoneTargetUrl,
 } from '../src/lib/monetagConfig.js';
 
@@ -1067,20 +1068,15 @@ export function createAdsRouter() {
       monetagRewardedEnabled,
       rewardAvailableForUsers,
     } = resolveRewardedZoneAndUrl(settings);
-    const verificationId =
-      sanitizeMonetagVerificationIdStrict(settings.monetag.verificationId) || MONETAG_DEFAULT_VERIFICATION_ID;
-    const vignetteZoneId = sanitizeZoneId(settings.monetag.vignetteZoneId) || MONETAG_DEFAULT_VIGNETTE_ZONE_ID;
-    const interstitialZoneId = sanitizeZoneId(settings.monetag.interstitialZoneId) || MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID;
-    const popunderZoneId = sanitizeZoneId(settings.monetag.popunderZoneId) || MONETAG_DEFAULT_POPUNDER_ZONE_ID;
-    const vignetteUrl =
-      resolveMonetagZoneTargetUrl({ zoneId: vignetteZoneId, zones: MONETAG_CANONICAL_ZONES }) ||
-      buildMonetagZoneUrl(vignetteZoneId);
-    const interstitialUrl =
-      resolveMonetagZoneTargetUrl({ zoneId: interstitialZoneId, zones: MONETAG_CANONICAL_ZONES }) ||
-      buildMonetagZoneUrl(interstitialZoneId);
-    const popunderUrl =
-      resolveMonetagZoneTargetUrl({ zoneId: popunderZoneId, zones: MONETAG_CANONICAL_ZONES }) ||
-      buildMonetagZoneUrl(popunderZoneId);
+    const {
+      verificationId,
+      vignetteZoneId,
+      vignetteUrl,
+      interstitialZoneId,
+      interstitialUrl,
+      popunderZoneId,
+      popunderUrl,
+    } = resolveMonetagCoreZoneIds(settings.monetag, null, MONETAG_CANONICAL_ZONES);
 
     res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=45');
     return res.json({
