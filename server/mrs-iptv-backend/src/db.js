@@ -534,6 +534,18 @@ CREATE TABLE IF NOT EXISTS ad_funnel_events (
 );
 CREATE INDEX IF NOT EXISTS idx_ad_funnel_day_event ON ad_funnel_events(day, event);
 CREATE INDEX IF NOT EXISTS idx_ad_funnel_created   ON ad_funnel_events(created_at, event);
+
+CREATE TABLE IF NOT EXISTS blacklisted_devices (
+  device_hash    TEXT PRIMARY KEY,
+  reason         TEXT NOT NULL DEFAULT 'policy_violation',
+  source         TEXT NOT NULL DEFAULT 'admin',
+  revoked_by     TEXT,
+  expires_at     TEXT,
+  blacklisted_at TEXT NOT NULL,
+  lifted_at      TEXT,
+  metadata_json  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_blacklisted_devices_active ON blacklisted_devices(lifted_at, expires_at);
 `);
 
 try { db.exec('ALTER TABLE orders ADD COLUMN customer_name TEXT;'); } catch (_) {}

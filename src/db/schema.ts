@@ -47,3 +47,16 @@ export const paymentRequests = pgTable('payment_requests', {
   issuedCode: text('issued_code'),
   createdAt: timestamp('created_at').defaultNow(),
 });
+
+export const blacklistedDevices = pgTable('blacklisted_devices', {
+  id: serial('id').primaryKey(),
+  deviceHash: text('device_hash').notNull().unique(),
+  reason: text('reason').notNull().default('policy_violation'),
+  source: text('source').notNull().default('admin'),
+  revokedBy: text('revoked_by'),
+  expiresAt: timestamp('expires_at'),
+  blacklistedAt: timestamp('blacklisted_at').defaultNow(),
+  liftedAt: timestamp('lifted_at'),
+  metadataJson: text('metadata_json'),
+});
+

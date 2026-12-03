@@ -35,13 +35,30 @@ export interface CanonicalMonetagZone {
 }
 
 const SAFE_ZONE_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
-const UNSAFE_URL_CHARS_RE = /[\s\\<>`'"@#;\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/;
+const UNSAFE_URL_CHARS_RE = /[\s\\<>`'"@#;|$*+,[\]^{}\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/;
 const NON_PRINTABLE_ASCII_URL_RE = /[^\x21-\x7E]/;
-const ENCODED_UNSAFE_URL_SEQ_RE = /%(?:0[0-9a-f]|1[0-9a-f]|7f|20|22|23|25|27|2e|2f|3a|3b|3c|3e|3f|40|5c|60)/i;
+const ENCODED_UNSAFE_URL_SEQ_RE = /%(?:0[0-9a-f]|1[0-9a-f]|7f|20|22|23|24|25|27|2a|2b|2c|2e|2f|3a|3b|3c|3e|3f|40|5b|5c|5d|5e|60|7b|7c|7d)/i;
 const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const CANONICAL_IPV4_RE = /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
 const SAFE_PATH_SEGMENT_RE = /^[A-Za-z0-9._~-]{0,128}$/;
 const SAFE_QUERY_STRING_RE = /^\?[A-Za-z0-9._~=&-]{1,128}$/;
-const INVISIBLE_CONTROL_CHARS_RE = /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+const INVISIBLE_CONTROL_CHARS_RE = /[\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/g;
+const GENERAL_MALICIOUS_URL_CHARS_RE = /[\r\n\t\\<>"'`\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/;
+const UNSAFE_LOCAL_PATH_RE = /(?:^|[\/\\;])\.\.(?:$|[\/\\;])|%2e%2e(?:%2f|%5c|[\/\\;]|$)|%252e%252e|%5c|%00|[\r\n\0\\<>"'`\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/i;
+
+export function hasMaliciousUrlChars(rawUrl: unknown): boolean {
+  if (typeof rawUrl !== 'string') return true;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return true;
+  if (GENERAL_MALICIOUS_URL_CHARS_RE.test(trimmed)) return true;
+  if (/%00|%0a|%0d|%252e|%2e%2e(?:%2f|%5c|\/|\\)/i.test(trimmed)) return true;
+  return false;
+}
+
+export function hasUnsafeLocalPathTraversal(rawPath: unknown): boolean {
+  if (typeof rawPath !== 'string') return true;
+  return UNSAFE_LOCAL_PATH_RE.test(rawPath);
+}
 
 export function buildMonetagZoneUrlOrNull(zoneId: unknown): string | null {
   if (typeof zoneId !== 'string') return null;
@@ -82,10 +99,29 @@ export function parseSafeHttpHostHeader(rawHostHeader: unknown): ParsedHttpHostH
   if (typeof rawHostHeader !== 'string') return null;
   const trimmed = rawHostHeader.trim().toLowerCase();
   if (!trimmed || trimmed.length > 259) return null;
-  if (/[\s,@/\\?#%;<>`'"\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/.test(trimmed)) {
+  if (/[\s,@/\\?#%;<>`'"$^*+{}|\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/.test(trimmed)) {
     return null;
   }
   if (/[^\x21-\x7E]/.test(trimmed)) return null;
+
+  // Canonical bracketed IPv6 loopback host (e.g. [::1] or [::1]:3000)
+  if (trimmed.startsWith('[')) {
+    const m = /^\[::1\](?::([1-9][0-9]{0,4}))?$/.exec(trimmed);
+    if (!m) return null;
+    let port: number | null = null;
+    if (m[1]) {
+      const parsedPort = Number.parseInt(m[1], 10);
+      if (!Number.isFinite(parsedPort) || parsedPort < 1 || parsedPort > 65535) return null;
+      port = parsedPort;
+    }
+    return {
+      host: port !== null ? `[::1]:${port}` : '[::1]',
+      hostname: '[::1]',
+      port,
+    };
+  }
+
+  if (trimmed.includes(']')) return null;
 
   const firstColon = trimmed.indexOf(':');
   let hostname = trimmed;
@@ -115,6 +151,16 @@ export function parseSafeHttpHostHeader(rawHostHeader: unknown): ParsedHttpHostH
   if (/[^a-z0-9.-]/.test(hostname)) return null;
   const labels = hostname.split('.');
   if (labels.length < 2) return null;
+
+  if (labels.every((l) => /^\d+$/.test(l))) {
+    if (!CANONICAL_IPV4_RE.test(hostname)) return null;
+    return {
+      host: port !== null ? `${hostname}:${port}` : hostname,
+      hostname,
+      port,
+    };
+  }
+
   for (const label of labels) {
     if (!DNS_LABEL_RE.test(label)) return null;
     if (label.startsWith('xn--')) return null;
@@ -125,6 +171,63 @@ export function parseSafeHttpHostHeader(rawHostHeader: unknown): ParsedHttpHostH
     hostname,
     port,
   };
+}
+
+export function parseSafeForwardedHostHeader(
+  rawForwardedHostHeader: unknown,
+  maxHops = 5
+): ParsedHttpHostHeader | null {
+  if (typeof rawForwardedHostHeader !== 'string') return null;
+  const trimmed = rawForwardedHostHeader.trim();
+  if (!trimmed || trimmed.length > 1024) return null;
+  const hops = trimmed.split(',');
+  if (hops.length === 0 || hops.length > maxHops) return null;
+  let primary: ParsedHttpHostHeader | null = null;
+  for (const hop of hops) {
+    const parsed = parseSafeHttpHostHeader(hop);
+    if (!parsed) return null;
+    if (!primary) primary = parsed;
+  }
+  return primary;
+}
+
+export function validateHostHeaders(
+  rawHostHeader: unknown,
+  rawForwardedHostHeader: unknown
+): {
+  ok: true;
+  host: ParsedHttpHostHeader | null;
+  forwardedHost: ParsedHttpHostHeader | null;
+} | {
+  ok: false;
+  header: 'host' | 'x-forwarded-host';
+  message: string;
+} {
+  let host: ParsedHttpHostHeader | null = null;
+  if (rawHostHeader !== undefined) {
+    if (Array.isArray(rawHostHeader)) {
+      return { ok: false, header: 'host', message: 'Invalid duplicate Host header' };
+    }
+    const parsedHost = parseSafeHttpHostHeader(rawHostHeader);
+    if (!parsedHost) {
+      return { ok: false, header: 'host', message: 'Invalid Host header format' };
+    }
+    host = parsedHost;
+  }
+
+  let forwardedHost: ParsedHttpHostHeader | null = null;
+  if (rawForwardedHostHeader !== undefined) {
+    if (Array.isArray(rawForwardedHostHeader)) {
+      return { ok: false, header: 'x-forwarded-host', message: 'Invalid duplicate X-Forwarded-Host header' };
+    }
+    const parsedForwarded = parseSafeForwardedHostHeader(rawForwardedHostHeader);
+    if (!parsedForwarded) {
+      return { ok: false, header: 'x-forwarded-host', message: 'Invalid X-Forwarded-Host header format' };
+    }
+    forwardedHost = parsedForwarded;
+  }
+
+  return { ok: true, host, forwardedHost };
 }
 
 export function isApprovedMonetagHostHeader(rawHostHeader: unknown): boolean {
@@ -157,7 +260,7 @@ export function isApprovedSiteHostHeader(
     }
   }
 
-  if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') {
+  if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]') {
     return false;
   }
 
@@ -173,8 +276,8 @@ export function isApprovedSiteHostHeader(
 export function hasUnsafePathSegments(rawPath: string): boolean {
   if (!rawPath) return false;
   if (rawPath.startsWith('//') || rawPath.includes('//') || rawPath.includes('\\')) return true;
-  if (/[;@?#]/.test(rawPath)) return true;
-  if (/%2e|%2f|%5c|%25|%3b|%40/i.test(rawPath)) return true;
+  if (/[;@?#|$*+,[\]^{}]/.test(rawPath)) return true;
+  if (/%2e|%2f|%5c|%25|%3b|%40|%7c|%7b|%7d|%5b|%5d|%5e/i.test(rawPath)) return true;
   const segments = rawPath.split('/');
   for (const seg of segments) {
     if (seg === '.' || seg === '..') return true;
@@ -187,7 +290,7 @@ export function hasUnsafePathSegments(rawPath: string): boolean {
       if (!SAFE_PATH_SEGMENT_RE.test(decoded)) {
         return true;
       }
-      if (/[\u0000-\u001F\u007F-\u009F<>`'"\s;@?#]/.test(decoded)) {
+      if (/[\u0000-\u001F\u007F-\u009F<>`'"\s;@?#|$*+,[\]^{}]/.test(decoded)) {
         return true;
       }
     } catch {

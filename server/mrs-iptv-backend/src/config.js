@@ -39,8 +39,8 @@ const isApprovedMonetagHost = (rawHost) => {
 const hasUnsafePathSegments = (rawPath) => {
   if (!rawPath) return false;
   if (rawPath.startsWith('//') || rawPath.includes('//') || rawPath.includes('\\')) return true;
-  if (/[;@?#]/.test(rawPath)) return true;
-  if (/%2e|%2f|%5c|%25|%3b|%40/i.test(rawPath)) return true;
+  if (/[;@?#|$*+,[\]^{}]/.test(rawPath)) return true;
+  if (/%2e|%2f|%5c|%25|%3b|%40|%7c|%7b|%7d|%5b|%5d|%5e/i.test(rawPath)) return true;
   for (const seg of rawPath.split('/')) {
     if (seg === '.' || seg === '..') return true;
     if (!/^[A-Za-z0-9._~-]{0,128}$/.test(seg)) return true;
@@ -48,21 +48,117 @@ const hasUnsafePathSegments = (rawPath) => {
       const decoded = decodeURIComponent(seg);
       if (decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\')) return true;
       if (!/^[A-Za-z0-9._~-]{0,128}$/.test(decoded)) return true;
-      if (/[\u0000-\u001F\u007F-\u009F<>`'"\s;@?#]/.test(decoded)) return true;
+      if (/[\u0000-\u001F\u007F-\u009F<>`'"\s;@?#|$*+,[\]^{}]/.test(decoded)) return true;
     } catch {
       return true;
     }
   }
   return false;
 };
+
+export function parseSafeHttpHostHeader(rawHostHeader) {
+  if (typeof rawHostHeader !== 'string') return null;
+  const trimmed = rawHostHeader.trim().toLowerCase();
+  if (!trimmed || trimmed.length > 259) return null;
+  if (/[\s,@/\\?#%;<>`'"$^*+{}|\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/.test(trimmed)) {
+    return null;
+  }
+  if (/[^\x21-\x7E]/.test(trimmed)) return null;
+  if (trimmed.startsWith('[')) {
+    const m = /^\[::1\](?::([1-9][0-9]{0,4}))?$/.exec(trimmed);
+    if (!m) return null;
+    let port = null;
+    if (m[1]) {
+      const parsedPort = Number.parseInt(m[1], 10);
+      if (!Number.isFinite(parsedPort) || parsedPort < 1 || parsedPort > 65535) return null;
+      port = parsedPort;
+    }
+    return { host: port !== null ? `[::1]:${port}` : '[::1]', hostname: '[::1]', port };
+  }
+  if (trimmed.includes(']')) return null;
+
+  const firstColon = trimmed.indexOf(':');
+  let hostname = trimmed;
+  let port = null;
+  if (firstColon !== -1) {
+    if (trimmed.indexOf(':', firstColon + 1) !== -1) return null;
+    hostname = trimmed.slice(0, firstColon);
+    const portStr = trimmed.slice(firstColon + 1);
+    if (!/^[1-9][0-9]{0,4}$/.test(portStr)) return null;
+    const parsedPort = Number.parseInt(portStr, 10);
+    if (!Number.isFinite(parsedPort) || parsedPort < 1 || parsedPort > 65535) return null;
+    port = parsedPort;
+  }
+  if (!hostname || hostname.length > 253) return null;
+  if (hostname === 'localhost' || hostname === '127.0.0.1') {
+    return { host: port !== null ? `${hostname}:${port}` : hostname, hostname, port };
+  }
+  if (hostname.startsWith('.') || hostname.endsWith('.') || hostname.includes('..')) return null;
+  if (/[^a-z0-9.-]/.test(hostname)) return null;
+  const labels = hostname.split('.');
+  if (labels.length < 2) return null;
+  if (labels.every((l) => /^\d+$/.test(l))) {
+    if (!/^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/.test(hostname)) {
+      return null;
+    }
+    return { host: port !== null ? `${hostname}:${port}` : hostname, hostname, port };
+  }
+  for (const label of labels) {
+    if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) return null;
+    if (label.startsWith('xn--')) return null;
+  }
+  return { host: port !== null ? `${hostname}:${port}` : hostname, hostname, port };
+}
+
+export function parseSafeForwardedHostHeader(rawForwardedHostHeader, maxHops = 5) {
+  if (typeof rawForwardedHostHeader !== 'string') return null;
+  const trimmed = rawForwardedHostHeader.trim();
+  if (!trimmed || trimmed.length > 1024) return null;
+  const hops = trimmed.split(',');
+  if (hops.length === 0 || hops.length > maxHops) return null;
+  let primary = null;
+  for (const hop of hops) {
+    const parsed = parseSafeHttpHostHeader(hop);
+    if (!parsed) return null;
+    if (!primary) primary = parsed;
+  }
+  return primary;
+}
+
+export function validateHostHeaders(rawHostHeader, rawForwardedHostHeader) {
+  let host = null;
+  if (rawHostHeader !== undefined) {
+    if (Array.isArray(rawHostHeader)) {
+      return { ok: false, header: 'host', message: 'Invalid duplicate Host header' };
+    }
+    const parsedHost = parseSafeHttpHostHeader(rawHostHeader);
+    if (!parsedHost) {
+      return { ok: false, header: 'host', message: 'Invalid Host header format' };
+    }
+    host = parsedHost;
+  }
+  let forwardedHost = null;
+  if (rawForwardedHostHeader !== undefined) {
+    if (Array.isArray(rawForwardedHostHeader)) {
+      return { ok: false, header: 'x-forwarded-host', message: 'Invalid duplicate X-Forwarded-Host header' };
+    }
+    const parsedForwarded = parseSafeForwardedHostHeader(rawForwardedHostHeader);
+    if (!parsedForwarded) {
+      return { ok: false, header: 'x-forwarded-host', message: 'Invalid X-Forwarded-Host header format' };
+    }
+    forwardedHost = parsedForwarded;
+  }
+  return { ok: true, host, forwardedHost };
+}
+
 const validMonetagUrl = (v, label) => {
   const s = typeof v === 'string' ? v.trim() : '';
   if (!s) return '';
   if (
     s.length > 512 ||
-    /[\s\\<>`'"@#;\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/.test(s) ||
+    /[\s\\<>`'"@#;|$*+,[\]^{}\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/.test(s) ||
     /[^\x21-\x7E]/.test(s) ||
-    /%(?:0[0-9a-f]|1[0-9a-f]|7f|20|22|23|25|27|2e|2f|3a|3b|3c|3e|3f|40|5c|60)/i.test(s) ||
+    /%(?:0[0-9a-f]|1[0-9a-f]|7f|20|22|23|24|25|27|2a|2b|2c|2e|2f|3a|3b|3c|3e|3f|40|5b|5c|5d|5e|60|7b|7c|7d)/i.test(s) ||
     !/^https:\/\//i.test(s)
   ) {
     console.warn(`[Config] Ignoring invalid ${label}; falling back to empty.`);

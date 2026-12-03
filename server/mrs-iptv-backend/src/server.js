@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 
-import { config, PLANS, CHANNELS, PLAN_IDS } from './config.js';
+import { config, PLANS, CHANNELS, PLAN_IDS, validateHostHeaders } from './config.js';
 import { getTrustedClientIp } from './clientIp.js';
 import { get, all, run, nowIso, audit } from './db.js';
 import { createOrder, getOrderByPublicId, listOrders, publicOrder, ApiError } from './orders.js';
@@ -171,6 +171,13 @@ export function createApp() {
   }));
   const CUSTOM_ID_HEADER_RE = /^[a-zA-Z0-9._:-]{1,128}$/;
   const CONTROL_CHAR_RE = /[\r\n\0\x00-\x1f\x7f]/;
+  app.use((req, res, next) => {
+    const hostCheck = validateHostHeaders(req.headers.host, req.headers['x-forwarded-host']);
+    if (!hostCheck.ok) {
+      return res.status(400).json({ error: { code: 'bad_header', message: hostCheck.message } });
+    }
+    return next();
+  });
   app.use('/api', (req, res, next) => {
     const deviceId = req.get('x-device-id');
     if (deviceId !== undefined && !CUSTOM_ID_HEADER_RE.test(deviceId.trim())) {

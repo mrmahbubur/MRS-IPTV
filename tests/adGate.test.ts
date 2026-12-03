@@ -4511,6 +4511,195 @@ test('42. Host header schema validation, matrix/double-encoded/fragment URL bloc
   }
 });
 
+test('43. Blacklisted device schema/enforcement, multi-hop Host/X-Forwarded-Host validation, and malicious URL/path blocking', async () => {
+  const {
+    hasMaliciousUrlChars,
+    hasUnsafeLocalPathTraversal,
+    parseSafeHttpHostHeader,
+    parseSafeForwardedHostHeader,
+    validateHostHeaders,
+  } = await import('../src/lib/monetagConfig.js');
+  const { isBlockedSsrfTarget } = await import('../server/security.js');
+  const { hashDevice } = await import('../server/mrs-iptv-backend/src/redeem.js');
+  const { createApp: createPaymentBackendApp } = await import('../server/mrs-iptv-backend/src/server.js');
+  const drizzleSchema = await import('../src/db/schema.js');
+
+  // 1. Both SQLite and Drizzle schemas define blacklisted_devices tracking table
+  const sqliteCols = db.prepare('PRAGMA table_info(blacklisted_devices)').all() as Array<{ name: string }>;
+  const colNames = sqliteCols.map((c) => c.name);
+  for (const col of ['device_hash', 'reason', 'source', 'revoked_by', 'expires_at', 'blacklisted_at', 'lifted_at']) {
+    assert.ok(colNames.includes(col), `blacklisted_devices missing SQLite column ${col}`);
+  }
+  assert.ok(drizzleSchema.blacklistedDevices, 'Drizzle schema must export blacklistedDevices table');
+
+  // 2. Revoking a device with zero prior reward_grants persists in blacklisted_devices & blocks daily/reward/entitlement
+  const blDev = 'blacklisted-test-device-43';
+  const blHash = hashDevice(blDev);
+
+  // First grant a daily pass for blDev so we verify revocation invalidates active daily tokens too
+  const dStart = await fetch(`${baseUrl}/api/daily/start`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: blDev, trigger: 'first_play' }),
+  });
+  assert.equal(dStart.status, 200);
+  const dStartJson = await dStart.json() as any;
+  run(`UPDATE daily_ad_sessions SET created_at = ? WHERE nonce = ?`, Date.now() - 20_000, dStartJson.nonce);
+  const dComplete = await fetch(`${baseUrl}/api/daily/complete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nonce: dStartJson.nonce, deviceId: blDev }),
+  });
+  assert.equal(dComplete.status, 200);
+  const dCompleteJson = await dComplete.json() as any;
+  const dailyTok = dCompleteJson.passToken;
+  assert.equal(checkEntitlement({ token: dailyTok, deviceId: blDev }).ok, true);
+
+  // Admin revokes blDev even though it has 0 reward_grants rows
+  const revRes = await fetch(`${baseUrl}/admin/rewards/revoke`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-admin-token': 'test-admin-secret-123' },
+    body: JSON.stringify({ deviceHash: blHash, reason: 'automated_script_abuse' }),
+  });
+  assert.equal(revRes.status, 200);
+  const revJson = await revRes.json() as any;
+  assert.equal(revJson.data.blacklisted, true);
+  assert.equal(revJson.data.reason, 'automated_script_abuse');
+
+  // Existing daily token is rejected immediately
+  const entAfterRevoke = checkEntitlement({ token: dailyTok, deviceId: blDev }) as any;
+  assert.equal(entAfterRevoke.ok, false);
+  assert.equal(entAfterRevoke.code, 'device_revoked');
+
+  // Reward status, reward start, and daily start all reject blacklisted device
+  const rwStat = await fetch(`${baseUrl}/api/rewards/status?deviceId=${encodeURIComponent(blDev)}`);
+  const rwStatJson = await rwStat.json() as any;
+  assert.equal(rwStatJson.data.eligible, false);
+  assert.equal(rwStatJson.data.reason, 'device_revoked');
+  assert.equal(rwStatJson.data.blacklisted, true);
+
+  const rwStart = await fetch(`${baseUrl}/api/rewards/start`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: blDev, network: 'monetag' }),
+  });
+  assert.equal(rwStart.status, 403);
+  assert.equal(((await rwStart.json()) as any).error.code, 'device_revoked');
+
+  const dStartBlocked = await fetch(`${baseUrl}/api/daily/start`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: blDev, trigger: 'first_play' }),
+  });
+  assert.equal(dStartBlocked.status, 403);
+  assert.equal(((await dStartBlocked.json()) as any).error.code, 'device_revoked');
+
+  // Admin report exposes active blacklistedDevices
+  const repRes = await fetch(`${baseUrl}/admin/rewards/report`, {
+    headers: { 'x-admin-token': 'test-admin-secret-123' },
+  });
+  assert.equal(repRes.status, 200);
+  const repJson = await repRes.json() as any;
+  assert.ok(repJson.data.blacklistedDevicesCount >= 1);
+  assert.ok(repJson.data.blacklistedDevices.some((d: any) => d.deviceHash === blHash));
+
+  // Admin unrevokes device -> device regains eligibility
+  const unrevRes = await fetch(`${baseUrl}/admin/rewards/unrevoke`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-admin-token': 'test-admin-secret-123' },
+    body: JSON.stringify({ deviceHash: blHash }),
+  });
+  assert.equal(unrevRes.status, 200);
+  assert.equal(((await unrevRes.json()) as any).data.lifted, 1);
+
+  const rwStatAfter = await fetch(`${baseUrl}/api/rewards/status?deviceId=${encodeURIComponent(blDev)}`);
+  const rwStatAfterJson = await rwStatAfter.json() as any;
+  assert.equal(rwStatAfterJson.data.blacklisted, false);
+
+  // 3. Strict Host & X-Forwarded-Host validation across helper & backend Express app
+  assert.deepEqual(parseSafeHttpHostHeader('[::1]:3000'), { host: '[::1]:3000', hostname: '[::1]', port: 3000 });
+  assert.equal(parseSafeHttpHostHeader('[::1]:99999'), null);
+  assert.equal(parseSafeHttpHostHeader('999.999.999.999'), null);
+  assert.equal(parseSafeHttpHostHeader('0177.0.0.1'), null);
+  assert.deepEqual(parseSafeForwardedHostHeader('shahin-iptv.ai.studio, edge-proxy.onrender.com:443'), {
+    host: 'shahin-iptv.ai.studio',
+    hostname: 'shahin-iptv.ai.studio',
+    port: null,
+  });
+  assert.equal(parseSafeForwardedHostHeader('shahin-iptv.ai.studio, evil.com/@bad'), null);
+  assert.equal(parseSafeForwardedHostHeader('shahin-iptv.ai.studio, '), null);
+  assert.equal(validateHostHeaders('localhost:3000', 'shahin-iptv.ai.studio, evil.com/path').ok, false);
+  assert.equal(validateHostHeaders(['a.com', 'b.com'] as any, undefined).ok, false);
+
+  const backendApp = createPaymentBackendApp();
+  const backendSrv = http.createServer(backendApp);
+  await new Promise<void>((resolve) => backendSrv.listen(0, '127.0.0.1', resolve));
+  try {
+    const addr = backendSrv.address() as any;
+    const sendRawHeaders = (headersObj: Record<string, string>) =>
+      new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const req = http.request(
+          {
+            hostname: '127.0.0.1',
+            port: addr.port,
+            path: '/api/health',
+            method: 'GET',
+            headers: headersObj,
+          },
+          (resp) => {
+            let data = '';
+            resp.on('data', (chunk) => {
+              data += chunk;
+            });
+            resp.on('end', () => resolve({ status: resp.statusCode || 0, body: data }));
+          }
+        );
+        req.on('error', reject);
+        req.end();
+      });
+
+    const badHostResp = await sendRawHeaders({ Host: 'evil.com/@spoof' });
+    assert.equal(badHostResp.status, 400);
+
+    const badFwdResp = await sendRawHeaders({
+      Host: '127.0.0.1:' + addr.port,
+      'X-Forwarded-Host': 'good.ai.studio, bad.com\\inject',
+    });
+    assert.equal(badFwdResp.status, 400);
+
+    const goodHdrResp = await sendRawHeaders({
+      Host: '127.0.0.1:' + addr.port,
+      'X-Forwarded-Host': 'shahin-iptv.ai.studio',
+    });
+    assert.equal(goodHdrResp.status, 200);
+  } finally {
+    await new Promise<void>((resolve) => backendSrv.close(() => resolve()));
+  }
+
+  // 4. Malicious URL/path character rejection across monetagConfig, SSRF guard, and client scripts
+  assert.equal(hasMaliciousUrlChars('https://stream.example.com/live\nHost:evil.com'), true);
+  assert.equal(hasMaliciousUrlChars('https://stream.example.com/live\\secret'), true);
+  assert.equal(hasMaliciousUrlChars('https://stream.example.com/live%00.m3u8'), true);
+  assert.equal(hasMaliciousUrlChars('https://stream.example.com/live/index.m3u8?token=abc'), false);
+
+  assert.equal(hasUnsafeLocalPathTraversal('/api/channels/..'), true);
+  assert.equal(hasUnsafeLocalPathTraversal('/api/channels/%2e%2e/secret'), true);
+  assert.equal(hasUnsafeLocalPathTraversal('/api/channels/sports'), false);
+
+  assert.equal(isBlockedSsrfTarget('https://8.8.8.8/live\r\n/test.m3u8').blocked, true);
+  assert.equal(isBlockedSsrfTarget('https://8.8.8.8/live\\test.m3u8').blocked, true);
+  assert.equal(isBlockedSsrfTarget('https://8.8.8.8/live/%2e%2e/admin.m3u8').blocked, true);
+
+  for (const maliciousAdUrl of [
+    'https://uplcm.com/4/11226634|evil',
+    'https://uplcm.com/4/11226634^{bad}',
+    'https://uplcm.com/4/%7c/evil',
+    'https://uplcm.com/4/[11226634]',
+  ]) {
+    assert.equal(isSafeMonetagZoneUrl(maliciousAdUrl), false, `Should block malicious char URL ${maliciousAdUrl}`);
+  }
+});
+
 
 
 

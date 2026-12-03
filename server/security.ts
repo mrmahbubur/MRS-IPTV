@@ -313,12 +313,22 @@ function isBlockedInternalHostname(cleanHost: string): boolean {
   return envBlocked.some((b) => cleanHost === b || cleanHost.endsWith(`.${b}`));
 }
 
+const SSRF_UNSAFE_RAW_CHARS_RE = /[\r\n\t\\<>"'`\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/;
+const SSRF_UNSAFE_PATH_SEQ_RE = /%00|%0a|%0d|%5c|%252e|%2e%2e(?:%2f|%5c|\/|\\)/i;
+
 export function isBlockedSsrfTarget(
   targetUrl: string,
   options: { allowPrivate?: boolean } = {}
 ): { blocked: boolean; reason?: string } {
   try {
-    const parsed = new URL(targetUrl);
+    if (typeof targetUrl !== 'string' || !targetUrl.trim()) {
+      return { blocked: true, reason: 'Empty or non-string target URL' };
+    }
+    const rawTrimmed = targetUrl.trim();
+    if (SSRF_UNSAFE_RAW_CHARS_RE.test(rawTrimmed) || SSRF_UNSAFE_PATH_SEQ_RE.test(rawTrimmed)) {
+      return { blocked: true, reason: 'Target URL contains disallowed control, backslash, or traversal characters' };
+    }
+    const parsed = new URL(rawTrimmed);
 
     // Only HTTP and HTTPS are permitted for stream proxying
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -486,13 +496,18 @@ const XSS_PATTERNS = [
 ];
 
 const PATH_TRAVERSAL_PATTERNS = [
-  /\.\.[\/\\]/,              // ../ or ..\
-  /%2e%2e[\/\\]/i,           // URL encoded ..
-  /%252e%252e[\/\\]/i,       // Double encoded ..
+  /\.\.[\/\\]/,                            // ../ or ..\
+  /(?:^|[\/\\;])\.\.(?:$|[\/\\;])/,         // trailing .. or matrix ;..
+  /%2e%2e(?:%2f|%5c|[\/\\;]|$)/i,           // URL encoded ..
+  /%252e%252e/i,                           // Double encoded ..
+  /%5c/i,                                  // Encoded backslash
+  /%00/i,                                  // Encoded null byte
   /\/etc\/(passwd|shadow|hosts)/i,
   /\/proc\/self\//i,
-  /\0/                       // Null byte injection
+  /\0/                                     // Null byte injection
 ];
+
+const UNSAFE_REQUEST_PATH_CHARS_RE = /[\r\n\0\\<>"'`\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/;
 
 function inspectValueForThreats(val: any, keyName?: string): { isThreat: boolean; category?: string; pattern?: string } {
   // Allow safe payment screenshot data URIs and M3U playlist payloads
@@ -548,6 +563,33 @@ export function wafInspectionMiddleware(req: express.Request, res: express.Respo
       message: 'Access blocked by M R S IPTV Security Firewall.',
       code: 'ERR_IP_BLACKLISTED'
     });
+  }
+
+  // 1b. Inspect raw URL path (before query string) and normalized req.path for path traversal / malicious characters
+  const rawUrlPath = String(req.originalUrl || req.url || req.path || '').split('?')[0];
+  let decodedPath = rawUrlPath;
+  try {
+    decodedPath = decodeURIComponent(rawUrlPath);
+  } catch {
+    logSecurityEvent(clientIp, 'WAF_ATTACK', 'HIGH', 'Malformed percent-encoding in request path', req.path);
+    return res.status(400).json({
+      error: 'Bad Request',
+      message: 'Security validation failed: Request path contains invalid encoding.',
+      code: 'ERR_SECURITY_PATH_ENCODING'
+    });
+  }
+  for (const pathCandidate of [rawUrlPath, decodedPath, req.path || '']) {
+    if (
+      UNSAFE_REQUEST_PATH_CHARS_RE.test(pathCandidate) ||
+      PATH_TRAVERSAL_PATTERNS.some((pt) => pt.test(pathCandidate))
+    ) {
+      logSecurityEvent(clientIp, 'WAF_ATTACK', 'HIGH', 'Malicious path traversal or unsafe character detected in request path', req.path);
+      return res.status(400).json({
+        error: 'Bad Request',
+        message: 'Security validation failed: Request path contains disallowed characters.',
+        code: 'ERR_SECURITY_PATH_TRAVERSAL'
+      });
+    }
   }
 
   // 2. Inspect query parameters (skip target url parameter in proxy routes from strict SQLi check to avoid false positives on stream tokens)

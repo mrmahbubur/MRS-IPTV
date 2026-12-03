@@ -50,12 +50,16 @@ import {
   MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID,
   MONETAG_DEFAULT_VIGNETTE_ZONE_ID,
   buildMonetagZoneUrl,
+  hasMaliciousUrlChars,
+  hasUnsafeLocalPathTraversal,
   isApprovedSiteHostHeader,
   isSafeMonetagZoneUrl,
+  parseSafeForwardedHostHeader,
   parseSafeHttpHostHeader,
   resolveMonetagCoreZoneIds,
   sanitizeMonetagZoneIdStrict,
   toRuntimeCaps,
+  validateHostHeaders,
 } from "./src/lib/monetagConfig";
 import { createGoogleWorkspaceRouter } from "./server/googleWorkspaceRouter";
 import { M3uDoctorService, createM3uDoctorRouter } from "./server/m3uDoctor";
@@ -257,6 +261,15 @@ async function startServer() {
     threshold: 512,
   }));
 
+  // Enforce strict Host & X-Forwarded-Host header validation across all routes before handlers execute
+  app.use((req, res, next) => {
+    const hostCheck = validateHostHeaders(req.headers.host, req.headers['x-forwarded-host']);
+    if (!hostCheck.ok) {
+      return res.status(400).json({ error: hostCheck.message });
+    }
+    return next();
+  });
+
   // 0. Health check endpoints BEFORE WAF/rate-limiters so Render / Cloud Run startup/liveness probes succeed immediately
   app.get(["/api/health", "/health"], (_req, res) => {
     let stockSummary: Record<string, unknown> | undefined;
@@ -371,22 +384,9 @@ async function startServer() {
         return res.status(400).json({ error: `Invalid ${hName} header` });
       }
     }
-    const rawHostHeader = req.get('host');
-    if (
-      rawHostHeader !== undefined &&
-      rawHostHeader.trim() !== '' &&
-      !parseSafeHttpHostHeader(rawHostHeader) &&
-      !/^\[::1\](?::\d{1,5})?$/.test(rawHostHeader.trim())
-    ) {
-      return res.status(400).json({ error: 'Invalid Host header format' });
-    }
-    const rawForwardedHostHeader = req.get('x-forwarded-host');
-    if (
-      rawForwardedHostHeader !== undefined &&
-      rawForwardedHostHeader.trim() !== '' &&
-      !parseSafeHttpHostHeader(rawForwardedHostHeader.split(',')[0])
-    ) {
-      return res.status(400).json({ error: 'Invalid X-Forwarded-Host header format' });
+    const hostCheck = validateHostHeaders(req.headers.host, req.headers['x-forwarded-host']);
+    if (!hostCheck.ok) {
+      return res.status(400).json({ error: hostCheck.message });
     }
     // Reject cross-site state changes that rely solely on ambient VIP cookies without a Bearer/admin token
     if (
@@ -420,10 +420,9 @@ async function startServer() {
       return callback(new Error('Invalid cross-origin protocol'));
     }
     const trustProxyEnabled = Boolean(req.app?.get('trust proxy'));
-    const candidateHostRaw = trustProxyEnabled
-      ? (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0]
-      : (req.get('host') || '');
-    const parsedReqHost = parseSafeHttpHostHeader(candidateHostRaw);
+    const parsedReqHost = trustProxyEnabled && req.headers['x-forwarded-host'] !== undefined
+      ? parseSafeForwardedHostHeader(req.headers['x-forwarded-host'])
+      : parseSafeHttpHostHeader(req.headers.host);
     const originHost = parsedOrigin.host.toLowerCase();
     const isSameHost = Boolean(parsedReqHost && originHost === parsedReqHost.host);
     const isConfiguredOrigin = backendConfig.siteOrigins.some((allowed) => allowed.toLowerCase() === origin.toLowerCase());
@@ -615,13 +614,15 @@ async function startServer() {
 
   app.get("/api/proxy", async (req, res) => {
     try {
-      let targetUrl = ((req.query.url as string) || '').trim();
-      const requestedMode = ((req.query.mode || req.query.profile || "auto") as string).toLowerCase();
-      const customReferer = req.query.referer as string;
+      let targetUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+      const rawMode = typeof req.query.mode === 'string' ? req.query.mode : typeof req.query.profile === 'string' ? req.query.profile : 'auto';
+      const requestedMode = rawMode.toLowerCase();
+      const customReferer = typeof req.query.referer === 'string' ? req.query.referer.trim() : '';
       const ptParam = typeof req.query.pt === 'string' ? req.query.pt : '';
       const peParam = typeof req.query.pe === 'string' ? req.query.pe : '';
 
-      if (!targetUrl) return res.status(400).send("Missing url parameter");
+      if (!targetUrl || hasMaliciousUrlChars(targetUrl)) return res.status(400).send("Invalid or missing url parameter");
+      if (customReferer && hasMaliciousUrlChars(customReferer)) return res.status(400).send("Invalid referer parameter");
 
       // Robustly unwrap any nested /api/proxy references to prevent recursion or invalid target errors
       let unwrapLimit = 0;
@@ -1360,14 +1361,26 @@ async function startServer() {
   // Browser opens /api/ads/redirect -> backend selects exact or sequential link -> sends 302 + HTML fallback
   app.get('/api/ads/redirect', (req, res) => {
     try {
-      const deviceId = (req.query.device as string || '').trim();
-      const placement = (req.query.placement as string || req.query.source as string || 'direct-button').trim();
-      const requestedZoneId = (req.query.zoneId as string || req.query.zone as string || '').trim();
-      const requestedIndexRaw = req.query.index ? parseInt(req.query.index as string, 10) : NaN;
+      const rawDevice = typeof req.query.device === 'string' ? req.query.device.trim() : '';
+      const deviceId = rawDevice.replace(/[^A-Za-z0-9._:-]/g, '').slice(0, 128);
+      const rawPlacement = typeof req.query.placement === 'string'
+        ? req.query.placement.trim()
+        : typeof req.query.source === 'string'
+          ? req.query.source.trim()
+          : 'direct-button';
+      const placement = rawPlacement.replace(/[^A-Za-z0-9._:-]/g, '').slice(0, 64) || 'direct-button';
+      const rawZoneParam = typeof req.query.zoneId === 'string'
+        ? req.query.zoneId.trim()
+        : typeof req.query.zone === 'string'
+          ? req.query.zone.trim()
+          : '';
+      const requestedZoneId = sanitizeMonetagZoneIdStrict(rawZoneParam) || '';
+      const requestedIndexRaw = typeof req.query.index === 'string' ? parseInt(req.query.index, 10) : NaN;
       const requestedIndex = !isNaN(requestedIndexRaw) ? requestedIndexRaw : undefined;
 
       const geo = detectClientCountry(req);
-      const clientCountry = (req.query.country as string || geo.code || '').trim();
+      const rawCountry = typeof req.query.country === 'string' ? req.query.country.trim() : geo.code || '';
+      const clientCountry = rawCountry.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 12);
 
       const midnightInfo = checkUserMidnightRegion(req);
       if (midnightInfo.isVip) {
@@ -1653,8 +1666,10 @@ async function startServer() {
 
   app.get('/api/logo-proxy', async (req, res) => {
     try {
-      let targetUrl = String(req.query.url || '').trim();
-      if (!targetUrl) return res.redirect('/logo.png');
+      let targetUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+      if (!targetUrl || hasMaliciousUrlChars(targetUrl) || hasUnsafeLocalPathTraversal(targetUrl)) {
+        return res.redirect('/logo.png');
+      }
 
       // Auto-upgrade insecure http to https
       if (targetUrl.startsWith('http://')) {
@@ -6665,14 +6680,14 @@ M R S IPTV Team
       ? String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim().toLowerCase()
       : String(req.protocol || 'https').trim().toLowerCase();
     const proto = rawProto === 'http' ? 'http' : 'https';
-    const rawHost = trustProxyEnabled
-      ? String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0]
-      : String(req.headers.host || '');
-    const parsedHost = parseSafeHttpHostHeader(rawHost);
+    const parsedHost = trustProxyEnabled && req.headers['x-forwarded-host'] !== undefined
+      ? parseSafeForwardedHostHeader(req.headers['x-forwarded-host'])
+      : parseSafeHttpHostHeader(req.headers.host);
     if (
       parsedHost &&
       parsedHost.hostname !== 'localhost' &&
       parsedHost.hostname !== '127.0.0.1' &&
+      parsedHost.hostname !== '[::1]' &&
       parsedHost.port !== 3000 &&
       isApprovedSiteHostHeader(parsedHost.host, backendConfig.siteOrigins)
     ) {

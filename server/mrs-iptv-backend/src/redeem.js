@@ -464,6 +464,13 @@ export function checkEntitlement({ token, deviceId }) {
   }
   deviceId = cleanDeviceId;
 
+  if (
+    (p.kind === 'daily' || p.kind === 'reward' || p.kind === 'sponsor_reward') &&
+    isDeviceBlacklisted(p.dev)
+  ) {
+    return fail(403, 'device_revoked', 'Access for this device has been revoked due to policy limits.', 'REVOKED');
+  }
+
   // 0. Daily Free TV Pass Token (kind: 'daily', tier: 'daily')
   if (p.kind === 'daily') {
     const dayStr = String(p.day || '').trim();
@@ -705,3 +712,149 @@ export function claimOrderVip({ orderId, deviceId }) {
     return { ok: true, autoActivated: true, ...entitlement(row, deviceId) };
   });
 }
+
+const DEVICE_HASH_RE = /^[a-f0-9]{16,64}$/i;
+
+export function getDeviceBlacklistEntry(deviceHash) {
+  const cleanHash = typeof deviceHash === 'string' ? deviceHash.trim().toLowerCase() : '';
+  if (!DEVICE_HASH_RE.test(cleanHash)) return null;
+  const row = get(
+    `SELECT device_hash, reason, source, revoked_by, expires_at, blacklisted_at, lifted_at, metadata_json
+     FROM blacklisted_devices
+     WHERE device_hash = ? AND lifted_at IS NULL`,
+    cleanHash
+  );
+  if (!row) return null;
+  if (row.expires_at) {
+    const expMs = Date.parse(row.expires_at);
+    if (Number.isFinite(expMs) && expMs <= Date.now()) {
+      return null;
+    }
+  }
+  return row;
+}
+
+export function isDeviceBlacklisted(deviceHash) {
+  return Boolean(getDeviceBlacklistEntry(deviceHash));
+}
+
+export function blacklistDevice({
+  deviceHash,
+  reason = 'policy_violation',
+  source = 'admin',
+  revokedBy = null,
+  expiresAt = null,
+  metadata = null,
+} = {}) {
+  const cleanHash = typeof deviceHash === 'string' ? deviceHash.trim().toLowerCase() : '';
+  if (!DEVICE_HASH_RE.test(cleanHash)) {
+    throw new TypeError('Valid deviceHash (16-64 hex characters) is required');
+  }
+  const cleanReason =
+    String(reason || 'policy_violation')
+      .replace(/[\r\n\t\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, ' ')
+      .trim()
+      .slice(0, 200) || 'policy_violation';
+  const cleanSource =
+    String(source || 'admin')
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 32) || 'admin';
+  const cleanActor = revokedBy ? String(revokedBy).replace(/[\r\n\0]/g, '').trim().slice(0, 64) : null;
+  const cleanExpiresAt = expiresAt ? new Date(expiresAt).toISOString() : null;
+  const metaStr = metadata ? JSON.stringify(metadata).slice(0, 1024) : null;
+  const nowStr = nowIso();
+  const nowMs = Date.now();
+
+  return tx(() => {
+    const grantRes = run(
+      `UPDATE reward_grants SET revoked_at = COALESCE(revoked_at, ?) WHERE device_hash = ?`,
+      nowStr,
+      cleanHash
+    );
+    const dailyRes = run(
+      `UPDATE daily_passes SET pass_expires_at = 0, updated_at = ? WHERE device_hash = ? AND (pass_expires_at IS NULL OR pass_expires_at > 0)`,
+      nowMs,
+      cleanHash
+    );
+    run(
+      `INSERT INTO blacklisted_devices(
+         device_hash, reason, source, revoked_by, expires_at, blacklisted_at, lifted_at, metadata_json
+       ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)
+       ON CONFLICT(device_hash) DO UPDATE SET
+         reason = excluded.reason,
+         source = excluded.source,
+         revoked_by = excluded.revoked_by,
+         expires_at = excluded.expires_at,
+         blacklisted_at = excluded.blacklisted_at,
+         lifted_at = NULL,
+         metadata_json = excluded.metadata_json`,
+      cleanHash,
+      cleanReason,
+      cleanSource,
+      cleanActor,
+      cleanExpiresAt,
+      nowStr,
+      metaStr
+    );
+    audit(cleanActor || cleanSource, 'device_blacklisted', null, {
+      deviceHash: cleanHash,
+      reason: cleanReason,
+      source: cleanSource,
+      expiresAt: cleanExpiresAt,
+      revokedGrants: Number(grantRes.changes || 0),
+    });
+    return {
+      deviceHash: cleanHash,
+      reason: cleanReason,
+      source: cleanSource,
+      expiresAt: cleanExpiresAt,
+      blacklistedAt: nowStr,
+      revokedGrants: Number(grantRes.changes || 0),
+      revokedDailyPasses: Number(dailyRes.changes || 0),
+    };
+  });
+}
+
+export function unblacklistDevice(deviceHash, actor = 'admin') {
+  const cleanHash = typeof deviceHash === 'string' ? deviceHash.trim().toLowerCase() : '';
+  if (!DEVICE_HASH_RE.test(cleanHash)) {
+    throw new TypeError('Valid deviceHash (16-64 hex characters) is required');
+  }
+  const nowStr = nowIso();
+  return tx(() => {
+    const res = run(
+      `UPDATE blacklisted_devices SET lifted_at = ? WHERE device_hash = ? AND lifted_at IS NULL`,
+      nowStr,
+      cleanHash
+    );
+    const lifted = Number(res.changes || 0);
+    if (lifted > 0) {
+      audit(String(actor || 'admin').slice(0, 64), 'device_unblacklisted', null, { deviceHash: cleanHash });
+    }
+    return { deviceHash: cleanHash, lifted, liftedAt: lifted > 0 ? nowStr : null };
+  });
+}
+
+export function listBlacklistedDevices({ activeOnly = true, limit = 50 } = {}) {
+  const safeLimit = Math.min(200, Math.max(1, Number.parseInt(String(limit), 10) || 50));
+  const nowStr = nowIso();
+  if (activeOnly) {
+    return all(
+      `SELECT device_hash AS deviceHash, reason, source, revoked_by AS revokedBy,
+              expires_at AS expiresAt, blacklisted_at AS blacklistedAt
+       FROM blacklisted_devices
+       WHERE lifted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)
+       ORDER BY blacklisted_at DESC LIMIT ?`,
+      nowStr,
+      safeLimit
+    );
+  }
+  return all(
+    `SELECT device_hash AS deviceHash, reason, source, revoked_by AS revokedBy,
+            expires_at AS expiresAt, blacklisted_at AS blacklistedAt, lifted_at AS liftedAt
+     FROM blacklisted_devices
+     ORDER BY blacklisted_at DESC LIMIT ?`,
+    safeLimit
+  );
+}
+
