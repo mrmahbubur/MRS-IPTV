@@ -4967,6 +4967,404 @@ test('44. Wire-level duplicate Host validation middleware, expanded URL characte
   assert.equal(rewardStorage.has('mrs_daily_pass'), false);
 });
 
+test('45. Modular host middleware, strict reward revocation/unrevoke, automated cleanup, and refined ad sanitization', async () => {
+  const express = (await import('express')).default;
+  const http = await import('node:http');
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const vm = await import('node:vm');
+
+  const { createHostHeaderValidationMiddleware } = await import(
+    '../server/mrs-iptv-backend/src/hostHeaderMiddleware.js'
+  );
+  const { db, run, get, nowIso } = await import('../server/mrs-iptv-backend/src/db.js');
+  const {
+    hashDevice,
+    blacklistDevice,
+    unblacklistDevice,
+    checkEntitlement,
+    cleanupExpiredRewardArtifacts,
+  } = await import('../server/mrs-iptv-backend/src/redeem.js');
+  const { createAdsRouter, saveAdSettings } = await import('../server/adsRouter.js');
+  const { isAllowedExternalScriptAttribute, validateRewardedSnippetStrict } = await import(
+    '../src/lib/monetagConfig.js'
+  );
+
+  // 1. Modular Host Header Middleware attaches validatedHost and blocks malformed hosts
+  const hostApp = express();
+  hostApp.use(createHostHeaderValidationMiddleware());
+  hostApp.get('/echo-host', (req: any, res: any) => {
+    res.json({
+      validatedHost: req.validatedHost,
+      validatedForwardedHost: req.validatedForwardedHost,
+    });
+  });
+
+  const hostSrv = http.createServer(hostApp);
+  await new Promise<void>((resolve) => hostSrv.listen(0, '127.0.0.1', () => resolve()));
+  const hostAddr = hostSrv.address() as { port: number };
+  const hostUrl = `http://127.0.0.1:${hostAddr.port}`;
+
+  try {
+    const okHostRes = await fetch(`${hostUrl}/echo-host`, {
+      headers: { 'X-Forwarded-Host': 'shahin-iptv.ai.studio' },
+    });
+    assert.equal(okHostRes.status, 200);
+    const okHostJson = (await okHostRes.json()) as any;
+    assert.equal(okHostJson.validatedHost.hostname, '127.0.0.1');
+    assert.equal(okHostJson.validatedForwardedHost.hostname, 'shahin-iptv.ai.studio');
+
+    const badHostRes = await fetch(`${hostUrl}/echo-host`, {
+      headers: { 'X-Forwarded-Host': 'shahin-iptv.ai.studio, evil.com/inject' },
+    });
+    assert.equal(badHostRes.status, 400);
+    const badHostJson = (await badHostRes.json()) as any;
+    assert.equal(badHostJson.error.code, 'bad_header');
+    assert.equal(badHostJson.error.header, 'x-forwarded-host');
+  } finally {
+    await new Promise<void>((resolve) => hostSrv.close(() => resolve()));
+  }
+
+  // 2. Refined sanitization regexes: Monetag C1/bidi/zero-width + ad-gate double-encoded/entity schemes
+  assert.equal(isAllowedExternalScriptAttribute('data-cfasync', 'false\u0085'), false);
+  assert.equal(isAllowedExternalScriptAttribute('charset', 'utf-8\u061C'), false);
+  assert.throws(
+    () =>
+      validateRewardedSnippetStrict(
+        '<script src="https://uplcm.com/4/11226634" data-cfasync="false\u0085"></script>'
+      ),
+    /disallowed/i
+  );
+
+  // 3. Strict reward revocation, postback lifecycle, unrevoke recovery, and automated server cleanup
+  saveAdSettings({
+    testMode: true,
+    monetag: {
+      rewarded: {
+        enabled: true,
+        url: 'https://uplcm.com/4/11226634',
+        zoneId: '11226634',
+      },
+    },
+  });
+
+  const app = express();
+  app.use(express.json());
+  app.use(createAdsRouter());
+  const srv = http.createServer(app);
+  await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
+  const addr = srv.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  const adminToken = process.env.ADMIN_TOKEN || 'mrs-admin-test';
+
+  try {
+    const devA = 'rev-lifecycle-device-a-0001';
+    const hashA = hashDevice(devA);
+    unblacklistDevice(hashA, 'test-reset');
+    run('DELETE FROM reward_grants WHERE device_hash = ?', hashA);
+    run('DELETE FROM reward_sessions WHERE device_hash = ?', hashA);
+    run('DELETE FROM blacklisted_devices WHERE device_hash = ?', hashA);
+
+    // Start + claim first reward grant
+    const st1 = await fetch(`${baseUrl}/api/rewards/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: devA, network: 'monetag' }),
+    });
+    assert.equal(st1.status, 200);
+    const n1 = ((await st1.json()) as any).nonce;
+    run('UPDATE reward_sessions SET created_at = ? WHERE nonce = ?', new Date(Date.now() - 20_000).toISOString(), n1);
+
+    const cl1 = await fetch(`${baseUrl}/api/rewards/claim`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nonce: n1, deviceId: devA }),
+    });
+    assert.equal(cl1.status, 200);
+    const oldToken = ((await cl1.json()) as any).token;
+    assert.equal(checkEntitlement({ token: oldToken, deviceId: devA }).ok, true);
+
+    // Postback against already claimed session must return 409 nonce_already_used
+    const pbClaimed = await fetch(`${baseUrl}/api/rewards/postback`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-postback-secret': 'monetag-postback-test-secret',
+      },
+      body: JSON.stringify({ nonce: n1 }),
+    });
+    assert.equal(pbClaimed.status, 409);
+    assert.equal(((await pbClaimed.json()) as any).error.code, 'nonce_already_used');
+
+    // Blacklist device via admin revoke route -> revokes old grant and blocks status/start
+    const revRes = await fetch(`${baseUrl}/admin/rewards/revoke`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-admin-token': adminToken },
+      body: JSON.stringify({ deviceHash: hashA, reason: 'policy_abuse_test' }),
+    });
+    assert.equal(revRes.status, 200);
+    assert.equal(checkEntitlement({ token: oldToken, deviceId: devA }).ok, false);
+
+    // Insert an open session manually for hashA and confirm claim rejects & persists status='expired'
+    const forcedNonce = 'aaaa1111bbbb2222cccc3333dddd4444';
+    run(
+      `INSERT INTO reward_sessions(nonce, device_hash, ip_hash, network, created_at, status)
+       VALUES (?, ?, ?, 'monetag', ?, 'started')`,
+      forcedNonce,
+      hashA,
+      'iphash-test-45',
+      new Date(Date.now() - 20_000).toISOString()
+    );
+    const clRevoked = await fetch(`${baseUrl}/api/rewards/claim`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nonce: forcedNonce, deviceId: devA }),
+    });
+    assert.equal(clRevoked.status, 403);
+    assert.equal(((await clRevoked.json()) as any).error.code, 'device_revoked');
+    const forcedSessRow = get('SELECT status FROM reward_sessions WHERE nonce = ?', forcedNonce) as any;
+    assert.equal(forcedSessRow.status, 'expired');
+
+    // Unrevoke via admin endpoint -> restores future eligibility, while old revoked token stays dead!
+    const unrevRes = await fetch(`${baseUrl}/admin/rewards/unrevoke`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-admin-token': adminToken },
+      body: JSON.stringify({ deviceHash: hashA }),
+    });
+    assert.equal(unrevRes.status, 200);
+    assert.equal(checkEntitlement({ token: oldToken, deviceId: devA }).ok, false);
+
+    const statusRestored = await fetch(`${baseUrl}/api/rewards/status?deviceId=${encodeURIComponent(devA)}`);
+    assert.equal(statusRestored.status, 200);
+    const statusRestoredJson = (await statusRestored.json()) as any;
+    assert.equal(statusRestoredJson.data.eligible, true);
+    assert.equal(statusRestoredJson.data.blacklisted, false);
+
+    // Stale (>10m) open session rejected with 410 session_expired on postback AND persisted as expired
+    const st2 = await fetch(`${baseUrl}/api/rewards/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: devA, network: 'monetag' }),
+    });
+    assert.equal(st2.status, 200);
+    const n2 = ((await st2.json()) as any).nonce;
+    run(
+      'UPDATE reward_sessions SET created_at = ? WHERE nonce = ?',
+      new Date(Date.now() - 15 * 60_000).toISOString(),
+      n2
+    );
+    const pbStale = await fetch(`${baseUrl}/api/rewards/postback`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-postback-secret': 'monetag-postback-test-secret',
+      },
+      body: JSON.stringify({ nonce: n2 }),
+    });
+    assert.equal(pbStale.status, 410);
+    assert.equal(((await pbStale.json()) as any).error.code, 'session_expired');
+    const staleRow = get('SELECT status FROM reward_sessions WHERE nonce = ?', n2) as any;
+    assert.equal(staleRow.status, 'expired');
+
+    // Automated server cleanup: expires stale >10m sessions, lifts expired temp bans, prunes >7d expired noise
+    const devTemp = 'temp-ban-device-0045';
+    const hashTemp = hashDevice(devTemp);
+    run('DELETE FROM reward_sessions WHERE device_hash = ?', hashTemp);
+    run('DELETE FROM blacklisted_devices WHERE device_hash = ?', hashTemp);
+    blacklistDevice({
+      deviceHash: hashTemp,
+      reason: 'temp_cooldown',
+      expiresAt: new Date(Date.now() - 5_000).toISOString(),
+    });
+    const staleOpenNonce = 'bbbb1111cccc2222dddd3333eeee4444';
+    const veryOldNonce = 'cccc1111dddd2222eeee3333ffff4444';
+    run(
+      `INSERT INTO reward_sessions(nonce, device_hash, ip_hash, network, created_at, status)
+       VALUES (?, ?, 'ip1', 'monetag', ?, 'started')`,
+      staleOpenNonce,
+      hashTemp,
+      new Date(Date.now() - 12 * 60_000).toISOString()
+    );
+    run(
+      `INSERT INTO reward_sessions(nonce, device_hash, ip_hash, network, created_at, status)
+       VALUES (?, ?, 'ip1', 'monetag', ?, 'expired')`,
+      veryOldNonce,
+      hashTemp,
+      new Date(Date.now() - 10 * 86_400_000).toISOString()
+    );
+
+    const cleanupStats = cleanupExpiredRewardArtifacts({ retentionDays: 7 });
+    assert.equal(cleanupStats.autoLiftedBans >= 1, true);
+    assert.equal(cleanupStats.expiredRewardSessions >= 1, true);
+    assert.equal(cleanupStats.prunedOldSessions >= 1, true);
+    assert.equal((get('SELECT status FROM reward_sessions WHERE nonce = ?', staleOpenNonce) as any).status, 'expired');
+    assert.equal(get('SELECT id FROM reward_sessions WHERE nonce = ?', veryOldNonce), undefined);
+  } finally {
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+  }
+
+  // 4. Client ad-gate.js & rewardAds.js automated cleanup + refined URL scheme blocking
+  const adGateSource = fs.readFileSync(path.join(process.cwd(), 'public/ad-gate.js'), 'utf8');
+  const rewardAdsSource = fs.readFileSync(path.join(process.cwd(), 'public/rewardAds.js'), 'utf8');
+  const pastExp = new Date(Date.now() - 60_000).toISOString();
+  const futureExp = new Date(Date.now() + 86_400_000).toISOString();
+
+  // Case A: Expired reward entitlement & stale sponsor/daily artifacts auto-cleaned on boot -> gate enters 'free' cleanly
+  const gateStore = new Map<string, string>([
+    ['mrs_device_id', 'cleanup-client-device-01'],
+    ['mrs_vip_entitlement', JSON.stringify({ kind: 'reward', plan: 'reward1h', token: 'exp-rew-tok', expiresAt: pastExp })],
+    ['mrs_vip_ads_hint', JSON.stringify({ expiresAt: pastExp })],
+    ['shahintv_adfree_activation', JSON.stringify({ isActive: true, code: 'REWARD_1H_VIP', expiryDate: pastExp })],
+    ['mrs_sponsor_reward_state', JSON.stringify({ active: true, status: 'active', expiresAt: pastExp })],
+    ['mrs_daily_pass', JSON.stringify({ passToken: 'old-daily', expiresAt: pastExp })],
+  ]);
+  const listeners: Record<string, Array<(e?: any) => void>> = {};
+  const openedUrls: string[] = [];
+  const docElAttrs: Record<string, string> = {};
+  class MockElement {
+    tagName: string;
+    attributes: Array<{ name: string; value: string }> = [];
+    children: any[] = [];
+    parentNode: any = null;
+    href = '';
+    src = '';
+    constructor(tag = 'div') {
+      this.tagName = tag;
+    }
+    setAttribute(n: string, v: string) {
+      docElAttrs[n] = v;
+    }
+    getAttribute(n: string) {
+      return docElAttrs[n] ?? null;
+    }
+    appendChild(c: any) {
+      this.children.push(c);
+      return c;
+    }
+    insertBefore(c: any) {
+      this.children.push(c);
+      return c;
+    }
+    closest() {
+      return null;
+    }
+  }
+
+  const gateSb: any = {
+    console,
+    Date,
+    Math,
+    JSON,
+    Promise,
+    Error,
+    parseInt,
+    decodeURIComponent,
+    URL,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    CustomEvent: class CustomEvent {
+      type: string;
+      detail: any;
+      constructor(t: string, o?: any) {
+        this.type = t;
+        this.detail = o?.detail;
+      }
+    },
+    addEventListener: (ev: string, fn: (e?: any) => void) => {
+      (listeners[ev] ||= []).push(fn);
+    },
+    dispatchEvent: (ev: any) => {
+      for (const fn of listeners[ev?.type] || []) fn(ev);
+      return true;
+    },
+    Element: MockElement,
+    localStorage: {
+      get length() {
+        return gateStore.size;
+      },
+      key: (i: number) => Array.from(gateStore.keys())[i] ?? null,
+      getItem: (k: string) => (gateStore.has(k) ? gateStore.get(k)! : null),
+      setItem: (k: string, v: string) => gateStore.set(k, String(v)),
+      removeItem: (k: string) => gateStore.delete(k),
+    },
+    open: (url: string) => {
+      openedUrls.push(String(url));
+      return {};
+    },
+    navigator: {},
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, data: { active: false } }) }),
+    document: {
+      readyState: 'complete',
+      cookie: 'mrs_vip_active=1',
+      documentElement: new MockElement('html'),
+      head: new MockElement('head'),
+      body: new MockElement('body'),
+      createElement: (t: string) => new MockElement(t),
+      createTextNode: (t: string) => ({ textContent: t }),
+      getElementById: () => null,
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+    },
+  };
+  gateSb.window = gateSb;
+  vm.runInNewContext(adGateSource, gateSb, { filename: 'ad-gate.js' });
+
+  assert.equal(gateSb.MRS_ADS.state(), 'free');
+  assert.equal(gateStore.has('mrs_vip_entitlement'), false);
+  assert.equal(gateStore.has('mrs_vip_ads_hint'), false);
+  assert.equal(gateStore.has('shahintv_adfree_activation'), false);
+  assert.equal(gateStore.has('mrs_sponsor_reward_state'), false);
+  assert.equal(gateStore.has('mrs_daily_pass'), false);
+
+  // Double-encoded & HTML entity obfuscated javascript:/vbscript: schemes blocked by window.open guard
+  assert.equal(gateSb.open('%256aavascript:alert(1)'), null);
+  assert.equal(gateSb.open('javascript&#58;alert(1)'), null);
+  assert.equal(gateSb.open('&#x76;bscript&colon;msgbox(1)'), null);
+  assert.ok(gateSb.open('https://example.com/watch'));
+  assert.equal(openedUrls.length, 1);
+
+  // Case B: rewardAds.js auto-cleans expired/revoked reward keys while preserving valid paid VIP
+  const paidVipStore = new Map<string, string>([
+    ['mrs_device_id', 'paid-vip-device-45'],
+    ['mrs_reward_revoked', '1'],
+    ['mrs_vip_entitlement', JSON.stringify({ active: true, kind: 'vip', plan: '1m', token: 'paid-vip-tok', expiresAt: futureExp })],
+    ['shahintv_adfree_activation', JSON.stringify({ isActive: true, code: 'REWARD_1H_VIP', expiryDate: futureExp })],
+    ['mrs_sponsor_reward_state', JSON.stringify({ active: true, status: 'active', expiresAt: futureExp })],
+    ['mrs_reward_just_unlocked', '1'],
+  ]);
+  const rListeners: Record<string, Array<(e?: any) => void>> = {};
+  const paidRewardSb: any = {
+    console, Date, Math, JSON, Promise, Error, parseInt, URL,
+    setTimeout: () => 1, clearTimeout: () => {},
+    CustomEvent: class CustomEvent { type: string; constructor(t: string) { this.type = t; } },
+    addEventListener: (ev: string, fn: (e?: any) => void) => { (rListeners[ev] ||= []).push(fn); },
+    dispatchEvent: (ev: any) => { for (const fn of rListeners[ev?.type] || []) fn(ev); return true; },
+    MRS_AD_STATE: 'vip',
+    MRS_ADS_CONFIG: { apiBaseUrl: '' },
+    __MRS_ADS_SERVER_CONFIG: {},
+    MRS_ADS: { state: () => 'vip', isVip: () => true },
+    localStorage: {
+      getItem: (k: string) => (paidVipStore.has(k) ? paidVipStore.get(k)! : null),
+      setItem: (k: string, v: string) => paidVipStore.set(k, String(v)),
+      removeItem: (k: string) => paidVipStore.delete(k),
+    },
+    document: {
+      readyState: 'complete',
+      cookie: 'mrs_vip_active=1',
+      documentElement: { getAttribute: () => 'vip' },
+      addEventListener: () => {},
+    },
+  };
+  paidRewardSb.window = paidRewardSb;
+  vm.runInNewContext(rewardAdsSource, paidRewardSb, { filename: 'rewardAds.js' });
+
+  assert.equal(paidVipStore.has('mrs_vip_entitlement'), true);
+  assert.equal(paidVipStore.has('shahintv_adfree_activation'), false);
+  assert.equal(paidVipStore.has('mrs_sponsor_reward_state'), false);
+  assert.equal(paidVipStore.has('mrs_reward_just_unlocked'), false);
+});
+
+
 
 
 

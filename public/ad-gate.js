@@ -9,6 +9,12 @@
   var ENTITLE_KEY = 'mrs_vip_entitlement';
   var HINT_KEY = 'mrs_vip_ads_hint';
   var EXPIRED_NOTICE_KEY = 'mrs_ads_expired_notice';
+  var REVOKED_KEY = 'mrs_reward_revoked';
+  var JUST_UNLOCKED_KEY = 'mrs_reward_just_unlocked';
+  var COOLDOWN_UNTIL_KEY = 'mrs_reward_cooldown_until';
+  var SPONSOR_REWARD_KEY = 'mrs_sponsor_reward_state';
+  var DAILY_PASS_KEY = 'mrs_daily_pass';
+  var ADFREE_KEY = 'shahintv_adfree_activation';
   var DEVICE_KEY_PRIMARY = 'mrs_device_id';
   var DEVICE_KEY_LEGACY = 'shahintv_device_id';
   var STATUS_TIMEOUT_MS = 3000;
@@ -91,6 +97,29 @@
     return '';
   }
 
+  function isRewardEntitlementRecord(ent) {
+    if (!ent || typeof ent !== 'object') return false;
+    return (
+      ent.kind === 'reward' ||
+      ent.kind === 'sponsor_reward' ||
+      ent.plan === 'reward1h' ||
+      ent.plan === 'sponsor_reward'
+    );
+  }
+
+  function isPaidVipEntitlementRecord(ent) {
+    if (!ent || typeof ent !== 'object') return false;
+    if (isRewardEntitlementRecord(ent)) return false;
+    if (ent.active === false || ent.revoked === true) return false;
+    if (ent.status === 'revoked' || ent.status === 'expired') return false;
+    if (typeof ent.token !== 'string' || !ent.token.trim()) return false;
+    if (ent.expiresAt) {
+      var expMs = Date.parse(ent.expiresAt);
+      if (!isNaN(expMs) && expMs <= Date.now()) return false;
+    }
+    return ent.kind === 'vip' || Boolean(ent.plan);
+  }
+
   function getSavedEntitlement() {
     var raw = safeStorageGet(ENTITLE_KEY);
     if (!raw) return null;
@@ -104,7 +133,8 @@
         parsed.status !== 'expired' &&
         String(parsed.code || '').trim().toUpperCase() !== 'SPONSOR_REWARD_VIP' &&
         typeof parsed.token === 'string' &&
-        parsed.token.trim().length > 0
+        parsed.token.trim().length > 0 &&
+        !(safeStorageGet(REVOKED_KEY) === '1' && isRewardEntitlementRecord(parsed))
       ) {
         return parsed;
       }
@@ -150,24 +180,256 @@
     } catch (e) {}
   }
 
-  function clearStaleVipCredentials(markExpiredNotice) {
-    safeStorageRemove(ENTITLE_KEY);
-    safeStorageRemove(HINT_KEY);
-    safeStorageRemove('shahintv_adfree_activation');
-    if (markExpiredNotice) {
+  function clearStaleVipCredentials(markExpiredNotice, opts) {
+    var options = opts || {};
+    var keepPaidVip = Boolean(options.preservePaidVip);
+    var existingEnt = null;
+    try {
+      var rawExisting = safeStorageGet(ENTITLE_KEY);
+      if (rawExisting) existingEnt = JSON.parse(rawExisting);
+    } catch (e) {}
+    var hasValidPaidVip = keepPaidVip && isPaidVipEntitlementRecord(existingEnt);
+
+    if (!hasValidPaidVip) {
+      safeStorageRemove(ENTITLE_KEY);
+      safeStorageRemove(HINT_KEY);
+      setVipCookie(false);
+      win.__MRS_IS_VIP = false;
+    }
+
+    var adFreeRaw = safeStorageGet(ADFREE_KEY);
+    if (adFreeRaw) {
+      if (!hasValidPaidVip) {
+        safeStorageRemove(ADFREE_KEY);
+      } else {
+        try {
+          var parsedAf = JSON.parse(adFreeRaw);
+          var afCode = String((parsedAf && parsedAf.code) || '').trim().toUpperCase();
+          if (!parsedAf || !afCode || afCode === 'REWARD_1H_VIP' || afCode === 'SPONSOR_REWARD_VIP') {
+            safeStorageRemove(ADFREE_KEY);
+          }
+        } catch (e) {
+          safeStorageRemove(ADFREE_KEY);
+        }
+      }
+    }
+
+    safeStorageRemove(SPONSOR_REWARD_KEY);
+    safeStorageRemove(DAILY_PASS_KEY);
+    safeStorageRemove(JUST_UNLOCKED_KEY);
+
+    if (options.revoked) {
+      safeStorageSet(REVOKED_KEY, '1');
+      try {
+        win.dispatchEvent(new CustomEvent('mrs_reward_revoked', {
+          detail: { reason: options.reason || 'device_revoked' }
+        }));
+      } catch (e) {}
+    }
+    if (markExpiredNotice && !hasValidPaidVip) {
       safeStorageSet(EXPIRED_NOTICE_KEY, '1');
     }
-    setVipCookie(false);
-    win.__MRS_IS_VIP = false;
+  }
+
+  function cleanupExpiredOrRevokedRewardCredentials() {
+    var nowMs = Date.now();
+    var isDeviceRevoked = safeStorageGet(REVOKED_KEY) === '1';
+    var cleaned = 0;
+
+    if (isDeviceRevoked) {
+      var preEnt = null;
+      try {
+        var rawPre = safeStorageGet(ENTITLE_KEY);
+        if (rawPre) preEnt = JSON.parse(rawPre);
+      } catch (e) {}
+      if (!isPaidVipEntitlementRecord(preEnt)) {
+        if (safeStorageGet(ENTITLE_KEY) !== null) cleaned += 1;
+        if (safeStorageGet(HINT_KEY) !== null) cleaned += 1;
+        setVipCookie(false);
+        win.__MRS_IS_VIP = false;
+        safeStorageRemove(ENTITLE_KEY);
+        safeStorageRemove(HINT_KEY);
+      }
+      if (safeStorageGet(SPONSOR_REWARD_KEY) !== null) cleaned += 1;
+      if (safeStorageGet(DAILY_PASS_KEY) !== null) cleaned += 1;
+      if (safeStorageGet(JUST_UNLOCKED_KEY) !== null) cleaned += 1;
+      safeStorageRemove(SPONSOR_REWARD_KEY);
+      safeStorageRemove(DAILY_PASS_KEY);
+      safeStorageRemove(JUST_UNLOCKED_KEY);
+      var revokedAfRaw = safeStorageGet(ADFREE_KEY);
+      if (revokedAfRaw) {
+        try {
+          var parsedRevAf = JSON.parse(revokedAfRaw);
+          var revAfCode = String((parsedRevAf && parsedRevAf.code) || '').trim().toUpperCase();
+          if (!parsedRevAf || !revAfCode || revAfCode === 'REWARD_1H_VIP' || revAfCode === 'SPONSOR_REWARD_VIP') {
+            safeStorageRemove(ADFREE_KEY);
+            cleaned += 1;
+          }
+        } catch (e) {
+          safeStorageRemove(ADFREE_KEY);
+          cleaned += 1;
+        }
+      }
+      return cleaned;
+    }
+
+    var rawEnt = safeStorageGet(ENTITLE_KEY);
+    if (rawEnt) {
+      try {
+        var ent = JSON.parse(rawEnt);
+        if (!ent || typeof ent !== 'object') {
+          safeStorageRemove(ENTITLE_KEY);
+          cleaned += 1;
+        } else if (isRewardEntitlementRecord(ent)) {
+          var entStatus = String(ent.status || '').trim().toLowerCase();
+          var entExpMs = ent.expiresAt ? Date.parse(ent.expiresAt) : NaN;
+          if (
+            ent.active === false ||
+            ent.revoked === true ||
+            entStatus === 'revoked' ||
+            entStatus === 'expired' ||
+            (!isNaN(entExpMs) && entExpMs <= nowMs)
+          ) {
+            safeStorageRemove(ENTITLE_KEY);
+            safeStorageRemove(HINT_KEY);
+            safeStorageRemove(JUST_UNLOCKED_KEY);
+            setVipCookie(false);
+            if (win.MRS_AD_STATE === 'vip') {
+              win.__MRS_IS_VIP = false;
+            }
+            cleaned += 1;
+          }
+        }
+      } catch (e) {
+        safeStorageRemove(ENTITLE_KEY);
+        cleaned += 1;
+      }
+    }
+
+    var rawHint = safeStorageGet(HINT_KEY);
+    if (rawHint && !safeStorageGet(ENTITLE_KEY)) {
+      try {
+        var parsedHint = JSON.parse(rawHint);
+        var hintMs = parsedHint && parsedHint.expiresAt ? Date.parse(parsedHint.expiresAt) : NaN;
+        if (!parsedHint || isNaN(hintMs) || hintMs <= nowMs) {
+          safeStorageRemove(HINT_KEY);
+          cleaned += 1;
+        }
+      } catch (e) {
+        safeStorageRemove(HINT_KEY);
+        cleaned += 1;
+      }
+    }
+
+    var rawAf = safeStorageGet(ADFREE_KEY);
+    if (rawAf) {
+      try {
+        var af = JSON.parse(rawAf);
+        var afCode = String((af && af.code) || '').trim().toUpperCase();
+        var afStatus = String((af && (af.status || af.rewardStatus)) || '').trim().toLowerCase();
+        var afExpMs = af && af.expiryDate ? Date.parse(af.expiryDate) : NaN;
+        var isRewardCode = !afCode || afCode === 'REWARD_1H_VIP' || afCode === 'SPONSOR_REWARD_VIP';
+        if (
+          !af ||
+          afCode === 'SPONSOR_REWARD_VIP' ||
+          (isRewardCode && (
+            af.isActive === false ||
+            af.revoked === true ||
+            afStatus === 'revoked' ||
+            afStatus === 'expired' ||
+            (!isNaN(afExpMs) && afExpMs <= nowMs)
+          ))
+        ) {
+          safeStorageRemove(ADFREE_KEY);
+          cleaned += 1;
+        }
+      } catch (e) {
+        safeStorageRemove(ADFREE_KEY);
+        cleaned += 1;
+      }
+    }
+
+    var rawSr = safeStorageGet(SPONSOR_REWARD_KEY);
+    if (rawSr) {
+      try {
+        var sr = JSON.parse(rawSr);
+        var srStatus = String((sr && sr.status) || '').trim().toLowerCase();
+        var srExpRaw = sr && (sr.expiresAt || sr.expiryDate);
+        var srExpMs = srExpRaw ? Date.parse(srExpRaw) : NaN;
+        if (
+          !sr ||
+          String(sr.code || '').trim().toUpperCase() === 'SPONSOR_REWARD_VIP' ||
+          sr.active === false ||
+          sr.revoked === true ||
+          srStatus === 'revoked' ||
+          srStatus === 'expired' ||
+          (!isNaN(srExpMs) && srExpMs <= nowMs)
+        ) {
+          safeStorageRemove(SPONSOR_REWARD_KEY);
+          cleaned += 1;
+        }
+      } catch (e) {
+        safeStorageRemove(SPONSOR_REWARD_KEY);
+        cleaned += 1;
+      }
+    }
+
+    var rawDaily = safeStorageGet(DAILY_PASS_KEY);
+    if (rawDaily) {
+      try {
+        var daily = JSON.parse(rawDaily);
+        var dailyExpRaw = daily && (daily.expiresAt || daily.dayEndAt);
+        var dailyExpMs = dailyExpRaw ? Date.parse(dailyExpRaw) : NaN;
+        if (!daily || (!isNaN(dailyExpMs) && dailyExpMs <= nowMs)) {
+          safeStorageRemove(DAILY_PASS_KEY);
+          cleaned += 1;
+        }
+      } catch (e) {
+        safeStorageRemove(DAILY_PASS_KEY);
+        cleaned += 1;
+      }
+    }
+
+    var rawCooldown = safeStorageGet(COOLDOWN_UNTIL_KEY);
+    if (rawCooldown) {
+      var cdMs = parseInt(rawCooldown, 10);
+      if (isNaN(cdMs) || cdMs <= nowMs) {
+        safeStorageRemove(COOLDOWN_UNTIL_KEY);
+        cleaned += 1;
+      }
+    }
+
+    return cleaned;
+  }
+
+  function decodeHtmlEntitiesForScheme(input) {
+    return String(input || '')
+      .replace(/&#(\d{1,7});?/g, function (_m, dec) {
+        var code = parseInt(dec, 10);
+        return code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+      })
+      .replace(/&#x([0-9a-f]{1,6});?/gi, function (_m, hex) {
+        var code = parseInt(hex, 16);
+        return code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+      })
+      .replace(/&colon;/gi, ':')
+      .replace(/&tab;/gi, '')
+      .replace(/&newline;/gi, '');
   }
 
   function hasDangerousUrlScheme(url) {
     if (!url || typeof url !== 'string') return false;
     var stripRe = /[\u0000-\u0020\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF\\]+/g;
-    var candidate = url.replace(stripRe, '');
-    try {
-      candidate = decodeURIComponent(candidate).replace(stripRe, '');
-    } catch (e) {}
+    var candidate = decodeHtmlEntitiesForScheme(url).replace(stripRe, '');
+    for (var pass = 0; pass < 2; pass++) {
+      try {
+        var decoded = decodeURIComponent(candidate);
+        if (decoded === candidate) break;
+        candidate = decodeHtmlEntitiesForScheme(decoded).replace(stripRe, '');
+      } catch (e) {
+        break;
+      }
+    }
     return /^(?:javascript|vbscript|data|blob|file):/i.test(candidate);
   }
 
@@ -597,6 +859,7 @@
   function verifyVipWithServer() {
     if (checkInFlight) return checkInFlight;
 
+    cleanupExpiredOrRevokedRewardCredentials();
     var entitlement = getSavedEntitlement();
     if (!entitlement || !entitlement.token) {
       stopRetryTimer();
@@ -655,8 +918,12 @@
           ) {
             stopRetryTimer();
             retryStartedAt = 0;
+            var errCode = (json && json.error && json.error.code) || (payload && payload.reason) || '';
             debugMeta.lastError = (json && json.error && json.error.message) || 'Plan expired or inactive';
-            clearStaleVipCredentials(true);
+            clearStaleVipCredentials(true, {
+              revoked: errCode === 'device_revoked' || (res.status === 403 && isRewardEntitlementRecord(entitlement)),
+              reason: errCode || 'device_revoked',
+            });
             return setAdState('free');
           }
 
@@ -841,6 +1108,7 @@
       retryStartedAt = 0;
       return verifyVipWithServer();
     },
+    cleanupRewardCredentials: cleanupExpiredOrRevokedRewardCredentials,
     enterVipMode: function (expiresAt, opts) {
       stopRetryTimer();
       retryStartedAt = 0;
@@ -883,7 +1151,24 @@
     }
   };
 
-  // Step 2C decision immediately: if no token -> 'free' sync, else verify /api/status
+  if (typeof win.addEventListener === 'function') {
+    win.addEventListener('mrs_reward_revoked', function () {
+      cleanupExpiredOrRevokedRewardCredentials();
+      var currentEnt = getSavedEntitlement();
+      if (!currentEnt || !currentEnt.token) {
+        setVipCookie(false);
+        setAdState('free');
+      }
+    });
+    win.addEventListener('storage', function (ev) {
+      if (!ev || !ev.key || ev.key === REVOKED_KEY || ev.key === ENTITLE_KEY || ev.key === SPONSOR_REWARD_KEY || ev.key === ADFREE_KEY) {
+        cleanupExpiredOrRevokedRewardCredentials();
+      }
+    });
+  }
+
+  // Step 2C decision immediately: clean expired/revoked reward credentials, then check VIP status
+  cleanupExpiredOrRevokedRewardCredentials();
   var initialEntitlement = getSavedEntitlement();
   if (!initialEntitlement || !initialEntitlement.token) {
     setVipCookie(false);

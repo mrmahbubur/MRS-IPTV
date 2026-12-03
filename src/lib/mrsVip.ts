@@ -561,12 +561,20 @@ export function detectClientVipState(): ClientVipStateDetails {
     // ignore DOM/cookie errors
   }
 
+  const isRewardRevoked = store.get('mrs_reward_revoked') === '1';
   let hasEntToken = false;
   try {
     const rawEnt = store.get(KEY);
     if (rawEnt) {
       const parsedEnt = JSON.parse(rawEnt);
-      if (
+      const isSponsorRewardEnt =
+        parsedEnt?.kind === 'reward' ||
+        parsedEnt?.kind === 'sponsor_reward' ||
+        parsedEnt?.plan === 'reward1h' ||
+        parsedEnt?.plan === 'sponsor_reward';
+      if (isRewardRevoked && isSponsorRewardEnt) {
+        store.del(KEY);
+      } else if (
         parsedEnt &&
         parsedEnt.active !== false &&
         parsedEnt.revoked !== true &&
@@ -578,11 +586,6 @@ export function detectClientVipState(): ClientVipStateDetails {
         hasEntToken = true;
         const expMs = parsedEnt.expiresAt ? Date.parse(parsedEnt.expiresAt) : NaN;
         if (!Number.isNaN(expMs) && expMs > Date.now()) {
-          const isSponsorRewardEnt =
-            parsedEnt.kind === 'reward' ||
-            parsedEnt.kind === 'sponsor_reward' ||
-            parsedEnt.plan === 'reward1h' ||
-            parsedEnt.plan === 'sponsor_reward';
           return {
             isVip: true,
             isPending: false,
@@ -602,7 +605,7 @@ export function detectClientVipState(): ClientVipStateDetails {
 
   try {
     const rawSponsorState = store.get('mrs_sponsor_reward_state');
-    if (rawSponsorState) {
+    if (rawSponsorState && !isRewardRevoked) {
       const parsedSr = JSON.parse(rawSponsorState);
       const statusLower = String(parsedSr?.status || '').trim().toLowerCase();
       if (
@@ -636,6 +639,7 @@ export function detectClientVipState(): ClientVipStateDetails {
     if (rawAdFree) {
       const parsedAf = JSON.parse(rawAdFree);
       const afStatusLower = String(parsedAf?.status || parsedAf?.rewardStatus || '').trim().toLowerCase();
+      const afCodeUpper = String(parsedAf?.code || '').trim().toUpperCase();
       const primaryDeviceId = store.get('mrs_device_id');
       const legacyDeviceId = store.get('shahintv_device_id');
       let sessionLegacyDeviceId: string | null = null;
@@ -661,6 +665,7 @@ export function detectClientVipState(): ClientVipStateDetails {
         parsedAf.revoked !== true &&
         afStatusLower !== 'expired' &&
         afStatusLower !== 'revoked' &&
+        !(isRewardRevoked && (!afCodeUpper || afCodeUpper === 'REWARD_1H_VIP' || afCodeUpper === 'SPONSOR_REWARD_VIP')) &&
         (parsedAf.isActive === true || parsedAf.isAdFree === true || afStatusLower === 'active' || afStatusLower === 'verified' || afStatusLower === 'claimed') &&
         !isRejectedLegacyRewardCode(parsedAf.code)
       ) {

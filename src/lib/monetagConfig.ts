@@ -1486,7 +1486,7 @@ export function isAllowedExternalScriptAttribute(attrNameRaw: string, attrValRaw
     return false;
   }
   const attrVal = String(attrValRaw).trim();
-  if (/[<>`"'\r\n\u0000-\u001F\u007F]/.test(attrVal)) {
+  if (/[<>`"'\r\n\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/.test(attrVal)) {
     return false;
   }
 
@@ -1544,8 +1544,8 @@ export function sanitizeExternalScriptAttributes(attrs: Record<string, unknown> 
 }
 
 const SNIPPET_OBFUSCATION_PATTERNS: RegExp[] = [
-  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/, // Control chars / null byte
-  /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/, // Zero-width / bidi chars
+  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/, // Control chars / null byte / C1 controls
+  /[\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/, // Zero-width / line sep / bidi chars
   /&#(?:x[0-9a-f]+|\d+);/i, // Numeric HTML entities
   /&(?:colon|tab|newline);/i, // Named control HTML entities
   /\\(?:x[0-9a-f]{2}|u[0-9a-f]{4}|u\{[0-9a-f]+\}|[0-7]{1,3})/i, // JS hex/unicode/octal escapes
@@ -1598,7 +1598,7 @@ function validateScriptAttributes(attrText: string): { hasSrc: boolean } {
     }
     seenAttrs.add(attrName);
 
-    if (/[<>`"'\r\n\u0000-\u001F\u007F]/.test(attrVal)) {
+    if (/[<>`"'\r\n\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/.test(attrVal)) {
       throw new Error('Rewarded snippet contains disallowed inline patterns.');
     }
 

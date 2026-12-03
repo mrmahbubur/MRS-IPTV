@@ -141,42 +141,180 @@
     try { return JSON.parse(raw); } catch (e) { return null; }
   }
 
+  function isRewardEntitlement(ent) {
+    if (!ent || typeof ent !== 'object') return false;
+    return (
+      ent.kind === 'reward' ||
+      ent.kind === 'sponsor_reward' ||
+      ent.plan === 'reward1h' ||
+      ent.plan === 'sponsor_reward'
+    );
+  }
+
   function isPaidVipEntitlement(ent) {
     if (!ent || typeof ent !== 'object') return false;
-    if (ent.kind === 'reward' || ent.kind === 'sponsor_reward') return false;
-    if (ent.plan === 'reward1h' || ent.plan === 'sponsor_reward') return false;
+    if (isRewardEntitlement(ent)) return false;
+    if (ent.active === false || ent.revoked === true) return false;
+    if (ent.status === 'revoked' || ent.status === 'expired') return false;
+    if (ent.expiresAt) {
+      var expMs = Date.parse(ent.expiresAt);
+      if (!isNaN(expMs) && expMs <= Date.now()) return false;
+    }
     return ent.kind === 'vip' || Boolean(ent.plan);
   }
 
   function clearRevokedRewardCredentials() {
     var ent = getSavedEntitlement();
-    if (isPaidVipEntitlement(ent)) {
-      return;
+    var hasPaidVip = isPaidVipEntitlement(ent);
+    if (!hasPaidVip) {
+      lsRemove(ENTITLE_KEY);
+      lsRemove(HINT_KEY);
+      lsRemove('mrs_daily_pass');
     }
-    lsRemove(ENTITLE_KEY);
-    lsRemove(HINT_KEY);
     lsRemove(JUST_UNLOCKED_KEY);
     lsRemove('mrs_sponsor_reward_state');
-    lsRemove('mrs_daily_pass');
+    var adFreeRaw = lsGet('shahintv_adfree_activation');
+    if (adFreeRaw) {
+      if (!hasPaidVip) {
+        lsRemove('shahintv_adfree_activation');
+      } else {
+        try {
+          var parsedAf = JSON.parse(adFreeRaw);
+          var afCode = String((parsedAf && parsedAf.code) || '').trim().toUpperCase();
+          if (!parsedAf || !afCode || afCode === 'REWARD_1H_VIP' || afCode === 'SPONSOR_REWARD_VIP') {
+            lsRemove('shahintv_adfree_activation');
+          }
+        } catch (e) {
+          lsRemove('shahintv_adfree_activation');
+        }
+      }
+    }
+    if (!hasPaidVip) {
+      try {
+        if (doc && typeof doc.cookie === 'string') {
+          doc.cookie = 'mrs_vip_active=; max-age=0; path=/; SameSite=Lax';
+        }
+      } catch (e) {}
+      if (win.__MRS_IS_VIP === true) {
+        win.__MRS_IS_VIP = false;
+      }
+    }
+  }
+
+  function cleanupExpiredOrRevokedRewardCredentials() {
+    var nowMs = Date.now();
+    if (lsGet(REVOKED_KEY) === '1') {
+      clearRevokedRewardCredentials();
+      return;
+    }
+
+    var ent = getSavedEntitlement();
+    if (ent && isRewardEntitlement(ent)) {
+      var entStatus = String(ent.status || '').trim().toLowerCase();
+      var entExpMs = ent.expiresAt ? Date.parse(ent.expiresAt) : NaN;
+      if (
+        ent.active === false ||
+        ent.revoked === true ||
+        entStatus === 'revoked' ||
+        entStatus === 'expired' ||
+        (!isNaN(entExpMs) && entExpMs <= nowMs)
+      ) {
+        lsRemove(ENTITLE_KEY);
+        lsRemove(HINT_KEY);
+        lsRemove(JUST_UNLOCKED_KEY);
+        try {
+          if (doc && typeof doc.cookie === 'string') {
+            doc.cookie = 'mrs_vip_active=; max-age=0; path=/; SameSite=Lax';
+          }
+        } catch (e) {}
+        if (win.__MRS_IS_VIP === true && win.MRS_AD_STATE !== 'vip') {
+          win.__MRS_IS_VIP = false;
+        }
+      }
+    }
+
+    var hintRaw = lsGet(HINT_KEY);
+    if (hintRaw && !lsGet(ENTITLE_KEY)) {
+      try {
+        var parsedHint = JSON.parse(hintRaw);
+        var hintMs = parsedHint && parsedHint.expiresAt ? Date.parse(parsedHint.expiresAt) : NaN;
+        if (!parsedHint || isNaN(hintMs) || hintMs <= nowMs) {
+          lsRemove(HINT_KEY);
+        }
+      } catch (e) {
+        lsRemove(HINT_KEY);
+      }
+    }
+
     var adFreeRaw = lsGet('shahintv_adfree_activation');
     if (adFreeRaw) {
       try {
         var parsedAf = JSON.parse(adFreeRaw);
         var afCode = String((parsedAf && parsedAf.code) || '').trim().toUpperCase();
-        if (!parsedAf || !afCode || afCode === 'REWARD_1H_VIP' || afCode === 'SPONSOR_REWARD_VIP') {
+        var afStatus = String((parsedAf && (parsedAf.status || parsedAf.rewardStatus)) || '').trim().toLowerCase();
+        var afExpMs = parsedAf && parsedAf.expiryDate ? Date.parse(parsedAf.expiryDate) : NaN;
+        var isRewardCode = !afCode || afCode === 'REWARD_1H_VIP' || afCode === 'SPONSOR_REWARD_VIP';
+        if (
+          !parsedAf ||
+          afCode === 'SPONSOR_REWARD_VIP' ||
+          (isRewardCode && (
+            parsedAf.isActive === false ||
+            parsedAf.revoked === true ||
+            afStatus === 'revoked' ||
+            afStatus === 'expired' ||
+            (!isNaN(afExpMs) && afExpMs <= nowMs)
+          ))
+        ) {
           lsRemove('shahintv_adfree_activation');
         }
       } catch (e) {
         lsRemove('shahintv_adfree_activation');
       }
     }
-    try {
-      if (doc && typeof doc.cookie === 'string') {
-        doc.cookie = 'mrs_vip_active=; max-age=0; path=/; SameSite=Lax';
+
+    var sponsorRaw = lsGet('mrs_sponsor_reward_state');
+    if (sponsorRaw) {
+      try {
+        var parsedSr = JSON.parse(sponsorRaw);
+        var srStatus = String((parsedSr && parsedSr.status) || '').trim().toLowerCase();
+        var srExpRaw = parsedSr && (parsedSr.expiresAt || parsedSr.expiryDate);
+        var srExpMs = srExpRaw ? Date.parse(srExpRaw) : NaN;
+        if (
+          !parsedSr ||
+          String(parsedSr.code || '').trim().toUpperCase() === 'SPONSOR_REWARD_VIP' ||
+          parsedSr.active === false ||
+          parsedSr.revoked === true ||
+          srStatus === 'revoked' ||
+          srStatus === 'expired' ||
+          (!isNaN(srExpMs) && srExpMs <= nowMs)
+        ) {
+          lsRemove('mrs_sponsor_reward_state');
+        }
+      } catch (e) {
+        lsRemove('mrs_sponsor_reward_state');
       }
-    } catch (e) {}
-    if (win.__MRS_IS_VIP === true) {
-      win.__MRS_IS_VIP = false;
+    }
+
+    var dailyRaw = lsGet('mrs_daily_pass');
+    if (dailyRaw) {
+      try {
+        var parsedDaily = JSON.parse(dailyRaw);
+        var dailyExpRaw = parsedDaily && (parsedDaily.expiresAt || parsedDaily.dayEndAt);
+        var dailyExpMs = dailyExpRaw ? Date.parse(dailyExpRaw) : NaN;
+        if (!parsedDaily || (!isNaN(dailyExpMs) && dailyExpMs <= nowMs)) {
+          lsRemove('mrs_daily_pass');
+        }
+      } catch (e) {
+        lsRemove('mrs_daily_pass');
+      }
+    }
+
+    var cooldownRaw = lsGet(COOLDOWN_UNTIL_KEY);
+    if (cooldownRaw) {
+      var cdMs = parseInt(cooldownRaw, 10);
+      if (isNaN(cdMs) || cdMs <= nowMs) {
+        lsRemove(COOLDOWN_UNTIL_KEY);
+      }
     }
   }
 
@@ -979,18 +1117,38 @@
     }, Math.min(delay, 2147483647));
   }
 
+  function runAutomatedRewardLifecycle() {
+    cleanupExpiredOrRevokedRewardCredentials();
+    scheduleExpiryCheck();
+  }
+
   win.MRS_REWARD_ADS = {
     isAvailable: isAvailable,
     startAndWatch: startAndWatch,
     refreshStatus: refreshStatus,
     getCooldownRemainingMinutes: getCooldownRemainingMinutes,
-    scheduleExpiryCheck: scheduleExpiryCheck
+    scheduleExpiryCheck: scheduleExpiryCheck,
+    cleanupCredentials: cleanupExpiredOrRevokedRewardCredentials
   };
 
+  cleanupExpiredOrRevokedRewardCredentials();
   if (doc.readyState === 'loading') {
-    doc.addEventListener('DOMContentLoaded', scheduleExpiryCheck);
+    doc.addEventListener('DOMContentLoaded', runAutomatedRewardLifecycle);
   } else {
     scheduleExpiryCheck();
   }
-  win.addEventListener('mrs_ads_state_change', scheduleExpiryCheck);
+  win.addEventListener('mrs_ads_state_change', runAutomatedRewardLifecycle);
+  win.addEventListener('mrs_reward_revoked', runAutomatedRewardLifecycle);
+  win.addEventListener('storage', function (ev) {
+    if (
+      !ev ||
+      !ev.key ||
+      ev.key === REVOKED_KEY ||
+      ev.key === ENTITLE_KEY ||
+      ev.key === 'shahintv_adfree_activation' ||
+      ev.key === 'mrs_sponsor_reward_state'
+    ) {
+      runAutomatedRewardLifecycle();
+    }
+  });
 })(window, document);

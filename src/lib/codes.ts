@@ -143,17 +143,23 @@ export function getStoredAdFreeState(): AdFreeState {
   };
 
   try {
+    const isRewardRevoked = localStorage.getItem('mrs_reward_revoked') === '1';
     const entitlement = getCachedEntitlement();
-    if (entitlement && entitlement.active && entitlement.expiresAt && Date.parse(entitlement.expiresAt) > Date.now()) {
+    const isRewardEntitlement = Boolean(
+      entitlement &&
+      (entitlement.plan === 'reward1h' ||
+        entitlement.plan === 'sponsor_reward' ||
+        (entitlement as any).kind === 'reward' ||
+        (entitlement as any).kind === 'sponsor_reward')
+    );
+    if (isRewardRevoked && isRewardEntitlement) {
+      try { localStorage.removeItem('mrs_vip_entitlement'); } catch {}
+    } else if (entitlement && entitlement.active && entitlement.expiresAt && Date.parse(entitlement.expiresAt) > Date.now()) {
       try {
         document.cookie = `mrs_vip_active=1; max-age=2592000; path=/; SameSite=Lax`;
         if (typeof window !== 'undefined') (window as any).__MRS_IS_VIP = true;
       } catch {}
-      const isReward1h =
-        entitlement.plan === 'reward1h' ||
-        entitlement.plan === 'sponsor_reward' ||
-        (entitlement as any).kind === 'reward' ||
-        (entitlement as any).kind === 'sponsor_reward';
+      const isReward1h = isRewardEntitlement;
       const durMonths = isReward1h
         ? 0
         : entitlement.plan === '12m'
@@ -183,7 +189,12 @@ export function getStoredAdFreeState(): AdFreeState {
       return emptyState;
     }
     const statusLower = String(data.status || '').trim().toLowerCase();
-    if (statusLower === 'revoked' || statusLower === 'expired') {
+    const upperDataCode = String(data.code || '').trim().toUpperCase();
+    if (
+      statusLower === 'revoked' ||
+      statusLower === 'expired' ||
+      (isRewardRevoked && (upperDataCode === 'REWARD_1H_VIP' || upperDataCode === 'SPONSOR_REWARD_VIP'))
+    ) {
       localStorage.removeItem('shahintv_adfree_activation');
       return emptyState;
     }

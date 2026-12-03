@@ -466,7 +466,7 @@ export function checkEntitlement({ token, deviceId }) {
 
   if (
     (p.kind === 'daily' || p.kind === 'reward' || p.kind === 'sponsor_reward') &&
-    isDeviceBlacklisted(p.dev)
+    getDeviceRevocationStatus(p.dev).revoked
   ) {
     return fail(403, 'device_revoked', 'Access for this device has been revoked due to policy limits.', 'REVOKED');
   }
@@ -738,6 +738,90 @@ export function isDeviceBlacklisted(deviceHash) {
   return Boolean(getDeviceBlacklistEntry(deviceHash));
 }
 
+export function expireOpenSessionsForDevice(deviceHash) {
+  const cleanHash = typeof deviceHash === 'string' ? deviceHash.trim().toLowerCase() : '';
+  if (!DEVICE_HASH_RE.test(cleanHash)) {
+    return { expiredRewardSessions: 0, expiredDailySessions: 0 };
+  }
+  const rewardRes = run(
+    `UPDATE reward_sessions SET status = 'expired' WHERE device_hash = ? AND status IN ('started', 'verified')`,
+    cleanHash
+  );
+  const dailyRes = run(
+    `UPDATE daily_ad_sessions SET status = 'expired' WHERE device_hash = ? AND status = 'started'`,
+    cleanHash
+  );
+  return {
+    expiredRewardSessions: Number(rewardRes.changes || 0),
+    expiredDailySessions: Number(dailyRes.changes || 0),
+  };
+}
+
+export function getDeviceRevocationStatus(deviceHash) {
+  const cleanHash = typeof deviceHash === 'string' ? deviceHash.trim().toLowerCase() : '';
+  if (!DEVICE_HASH_RE.test(cleanHash)) {
+    return {
+      revoked: false,
+      blacklisted: false,
+      reason: null,
+      source: null,
+      expiresAt: null,
+      blacklistedAt: null,
+      viaGrantRevocation: false,
+    };
+  }
+  const entry = getDeviceBlacklistEntry(cleanHash);
+  if (entry) {
+    return {
+      revoked: true,
+      blacklisted: true,
+      reason: entry.reason || 'policy_violation',
+      source: entry.source || 'admin',
+      expiresAt: entry.expires_at || null,
+      blacklistedAt: entry.blacklisted_at || null,
+      viaGrantRevocation: false,
+    };
+  }
+  const revokedGrant = get(
+    `SELECT revoked_at FROM reward_grants
+     WHERE device_hash = ? AND revoked_at IS NOT NULL
+     ORDER BY id DESC LIMIT 1`,
+    cleanHash
+  );
+  if (revokedGrant?.revoked_at) {
+    const liftedEntry = get(
+      `SELECT lifted_at FROM blacklisted_devices
+       WHERE device_hash = ? AND lifted_at IS NOT NULL
+       ORDER BY lifted_at DESC LIMIT 1`,
+      cleanHash
+    );
+    const revokedMs = Date.parse(revokedGrant.revoked_at);
+    const liftedMs = liftedEntry?.lifted_at ? Date.parse(liftedEntry.lifted_at) : NaN;
+    const isLiftedAfterRevocation =
+      Number.isFinite(liftedMs) && (!Number.isFinite(revokedMs) || liftedMs >= revokedMs);
+    if (!isLiftedAfterRevocation) {
+      return {
+        revoked: true,
+        blacklisted: false,
+        reason: 'grant_revoked',
+        source: 'grant',
+        expiresAt: null,
+        blacklistedAt: revokedGrant.revoked_at,
+        viaGrantRevocation: true,
+      };
+    }
+  }
+  return {
+    revoked: false,
+    blacklisted: false,
+    reason: null,
+    source: null,
+    expiresAt: null,
+    blacklistedAt: null,
+    viaGrantRevocation: false,
+  };
+}
+
 export function blacklistDevice({
   deviceHash,
   reason = 'policy_violation',
@@ -771,14 +855,7 @@ export function blacklistDevice({
       nowStr,
       cleanHash
     );
-    run(
-      `UPDATE reward_sessions SET status = 'expired' WHERE device_hash = ? AND status IN ('started', 'verified')`,
-      cleanHash
-    );
-    run(
-      `UPDATE daily_ad_sessions SET status = 'expired' WHERE device_hash = ? AND status = 'started'`,
-      cleanHash
-    );
+    const expiredSessions = expireOpenSessionsForDevice(cleanHash);
     const dailyRes = run(
       `UPDATE daily_passes SET pass_expires_at = 0, updated_at = ? WHERE device_hash = ? AND (pass_expires_at IS NULL OR pass_expires_at > 0)`,
       nowMs,
@@ -819,6 +896,8 @@ export function blacklistDevice({
       blacklistedAt: nowStr,
       revokedGrants: Number(grantRes.changes || 0),
       revokedDailyPasses: Number(dailyRes.changes || 0),
+      expiredRewardSessions: expiredSessions.expiredRewardSessions,
+      expiredDailySessions: expiredSessions.expiredDailySessions,
     };
   });
 }
@@ -840,6 +919,108 @@ export function unblacklistDevice(deviceHash, actor = 'admin') {
       audit(String(actor || 'admin').slice(0, 64), 'device_unblacklisted', null, { deviceHash: cleanHash });
     }
     return { deviceHash: cleanHash, lifted, liftedAt: lifted > 0 ? nowStr : null };
+  });
+}
+
+export function cleanupExpiredRewardArtifacts({ nowMs = Date.now(), retentionDays = 7 } = {}) {
+  const safeNowMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const safeRetentionDays = Math.max(1, Math.min(90, Number.parseInt(String(retentionDays), 10) || 7));
+  const nowStr = new Date(safeNowMs).toISOString();
+  const sessionExpiryCutoffIso = new Date(safeNowMs - 10 * 60_000).toISOString();
+  const sessionExpiryCutoffMs = safeNowMs - 10 * 60_000;
+  const pruneCutoffIso = new Date(safeNowMs - safeRetentionDays * 86_400_000).toISOString();
+  const pruneCutoffMs = safeNowMs - safeRetentionDays * 86_400_000;
+
+  return tx(() => {
+    const liftedRes = run(
+      `UPDATE blacklisted_devices
+       SET lifted_at = COALESCE(lifted_at, ?)
+       WHERE lifted_at IS NULL AND expires_at IS NOT NULL AND expires_at <= ?`,
+      nowStr,
+      nowStr
+    );
+
+    const staleRewardSessionsRes = run(
+      `UPDATE reward_sessions
+       SET status = 'expired'
+       WHERE status IN ('started', 'verified') AND created_at <= ?`,
+      sessionExpiryCutoffIso
+    );
+
+    const staleDailySessionsRes = run(
+      `UPDATE daily_ad_sessions
+       SET status = 'expired'
+       WHERE status = 'started' AND created_at <= ?`,
+      sessionExpiryCutoffMs
+    );
+
+    const revokedGrantSyncRes = run(
+      `UPDATE reward_grants
+       SET revoked_at = COALESCE(revoked_at, ?)
+       WHERE revoked_at IS NULL
+         AND device_hash IN (
+           SELECT device_hash FROM blacklisted_devices
+           WHERE lifted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)
+         )`,
+      nowStr,
+      nowStr
+    );
+
+    const blacklistedRewardSessionsRes = run(
+      `UPDATE reward_sessions
+       SET status = 'expired'
+       WHERE status IN ('started', 'verified')
+         AND device_hash IN (
+           SELECT device_hash FROM blacklisted_devices
+           WHERE lifted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)
+         )`,
+      nowStr
+    );
+
+    const blacklistedDailySessionsRes = run(
+      `UPDATE daily_ad_sessions
+       SET status = 'expired'
+       WHERE status = 'started'
+         AND device_hash IN (
+           SELECT device_hash FROM blacklisted_devices
+           WHERE lifted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)
+         )`,
+      nowStr
+    );
+
+    const blacklistedDailyPassRes = run(
+      `UPDATE daily_passes
+       SET pass_expires_at = 0, updated_at = ?
+       WHERE (pass_expires_at IS NULL OR pass_expires_at > 0)
+         AND device_hash IN (
+           SELECT device_hash FROM blacklisted_devices
+           WHERE lifted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)
+         )`,
+      safeNowMs,
+      nowStr
+    );
+
+    const prunedRewardSessionsRes = run(
+      `DELETE FROM reward_sessions WHERE status = 'expired' AND created_at < ?`,
+      pruneCutoffIso
+    );
+
+    const prunedDailySessionsRes = run(
+      `DELETE FROM daily_ad_sessions WHERE status = 'expired' AND created_at < ?`,
+      pruneCutoffMs
+    );
+
+    return {
+      autoLiftedBans: Number(liftedRes.changes || 0),
+      expiredRewardSessions: Number(staleRewardSessionsRes.changes || 0),
+      expiredDailySessions: Number(staleDailySessionsRes.changes || 0),
+      revokedLingeringGrants: Number(revokedGrantSyncRes.changes || 0),
+      expiredBlacklistedSessions:
+        Number(blacklistedRewardSessionsRes.changes || 0) + Number(blacklistedDailySessionsRes.changes || 0),
+      invalidatedBlacklistedDailyPasses: Number(blacklistedDailyPassRes.changes || 0),
+      prunedOldSessions:
+        Number(prunedRewardSessionsRes.changes || 0) + Number(prunedDailySessionsRes.changes || 0),
+    };
   });
 }
 

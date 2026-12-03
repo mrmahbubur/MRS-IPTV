@@ -15,7 +15,8 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 import fs from 'fs';
 import path from 'path';
-import { config as backendConfig, validateHostHeaders } from './mrs-iptv-backend/src/config.js';
+import { config as backendConfig } from './mrs-iptv-backend/src/config.js';
+import { createHostHeaderValidationMiddleware } from './mrs-iptv-backend/src/hostHeaderMiddleware.js';
 import {
   getTrustedClientIp,
   normalizeIp,
@@ -274,32 +275,23 @@ export function securityHeadersMiddleware(req: express.Request, res: express.Res
   next();
 }
 
-export function strictHostHeaderValidationMiddleware(
-  req: express.Request,
-  res: express.Response,
-  next: express.NextFunction
-) {
-  const hostCheck = validateHostHeaders(
-    req.headers.host,
-    req.headers['x-forwarded-host'],
-    req.rawHeaders
-  );
-  if (!hostCheck.ok) {
-    const clientIp = getTrustedClientIp(req);
-    logSecurityEvent(
-      clientIp,
-      'WAF_ATTACK',
-      'MEDIUM',
-      `Invalid ${hostCheck.header} header blocked: ${hostCheck.message}`,
-      req.path
-    );
-    return res.status(400).json({
-      error: hostCheck.message,
-      code: 'ERR_INVALID_HOST_HEADER',
-    });
-  }
-  return next();
-}
+export const strictHostHeaderValidationMiddleware: express.RequestHandler =
+  createHostHeaderValidationMiddleware({
+    onReject(req: express.Request, res: express.Response, hostCheck: { header: string; message: string }) {
+      const clientIp = getTrustedClientIp(req);
+      logSecurityEvent(
+        clientIp,
+        'WAF_ATTACK',
+        'MEDIUM',
+        `Invalid ${hostCheck.header} header blocked: ${hostCheck.message}`,
+        req.path
+      );
+      return res.status(400).json({
+        error: hostCheck.message,
+        code: 'ERR_INVALID_HOST_HEADER',
+      });
+    },
+  });
 
 // --- 2. Anti-SSRF (Server-Side Request Forgery) Validation ---
 

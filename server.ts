@@ -59,7 +59,6 @@ import {
   resolveMonetagCoreZoneIds,
   sanitizeMonetagZoneIdStrict,
   toRuntimeCaps,
-  validateHostHeaders,
 } from "./src/lib/monetagConfig";
 import { createGoogleWorkspaceRouter } from "./server/googleWorkspaceRouter";
 import { M3uDoctorService, createM3uDoctorRouter } from "./server/m3uDoctor";
@@ -379,10 +378,7 @@ async function startServer() {
         return res.status(400).json({ error: `Invalid ${hName} header` });
       }
     }
-    const hostCheck = validateHostHeaders(req.headers.host, req.headers['x-forwarded-host'], req.rawHeaders);
-    if (!hostCheck.ok) {
-      return res.status(400).json({ error: hostCheck.message, code: 'ERR_INVALID_HOST_HEADER' });
-    }
+    // Host & X-Forwarded-Host headers are validated globally by strictHostHeaderValidationMiddleware.
     // Reject cross-site state changes that rely solely on ambient VIP cookies without a Bearer/admin token
     if (
       ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) &&

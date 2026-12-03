@@ -3,10 +3,12 @@ import express, { Request, Response } from 'express';
 import { db, get, all, run, nowIso, tx } from './mrs-iptv-backend/src/db.js';
 import {
   blacklistDevice,
+  cleanupExpiredRewardArtifacts,
+  expireOpenSessionsForDevice,
   getDeviceBlacklistEntry,
+  getDeviceRevocationStatus,
   getDhakaDayWindow,
   hashDevice,
-  isDeviceBlacklisted,
   issueDailyPassToken,
   listBlacklistedDevices,
   resolveRequestTier,
@@ -951,7 +953,7 @@ export function getDailyStatusSnapshot(params: {
 
   if (params.deviceId) {
     const devHash = hashDevice(params.deviceId);
-    isBlacklisted = isDeviceBlacklisted(devHash);
+    isBlacklisted = getDeviceRevocationStatus(devHash).revoked;
     const passRow = get(
       `SELECT ads_done, stage1_at, pass_expires_at, fail_grants_used
        FROM daily_passes WHERE device_hash = ? AND day = ?`,
@@ -1006,6 +1008,22 @@ export function getDailyStatusSnapshot(params: {
 
 export function createAdsRouter() {
   const router = express.Router();
+
+  try {
+    cleanupExpiredRewardArtifacts();
+  } catch {
+    // Non-fatal during initial schema bootstrap
+  }
+  const rewardCleanupTimer = setInterval(() => {
+    try {
+      cleanupExpiredRewardArtifacts();
+    } catch {
+      // Keep periodic background cleanup resilient
+    }
+  }, 15 * 60_000);
+  if (typeof rewardCleanupTimer.unref === 'function') {
+    rewardCleanupTimer.unref();
+  }
 
   // Simple in-memory rate limiter for /api/ads/event and /api/ads/funnel (max 60 requests per minute per IP)
   const eventBuckets = new Map<string, { count: number; resetAt: number }>();
@@ -1195,7 +1213,8 @@ export function createAdsRouter() {
     const ipHash = hashClientIp(getTrustedClientIp(req));
     const adsRequired = settings.daily.requiredAdsPerDay;
 
-    if (isDeviceBlacklisted(devHash)) {
+    if (getDeviceRevocationStatus(devHash).revoked) {
+      expireOpenSessionsForDevice(devHash);
       return res.status(403).json({
         ok: false,
         data: null,
@@ -1352,44 +1371,66 @@ export function createAdsRouter() {
     const adsRequired = settings.daily.requiredAdsPerDay;
 
     try {
-      const result = tx(() => {
-        if (isDeviceBlacklisted(devHash)) {
-          throw new AdPolicyValidationError(
-            403,
-            'device_revoked',
-            'Free ad-gate access for this device has been revoked due to policy limits.'
-          );
+      const outcome = tx(() => {
+        if (getDeviceRevocationStatus(devHash).revoked) {
+          expireOpenSessionsForDevice(devHash);
+          return {
+            ok: false as const,
+            error: new AdPolicyValidationError(
+              403,
+              'device_revoked',
+              'Free ad-gate access for this device has been revoked due to policy limits.'
+            ),
+          };
         }
         const session = get('SELECT * FROM daily_ad_sessions WHERE nonce = ?', nonce) as any;
         if (!session) {
-          throw new AdPolicyValidationError(404, 'session_not_found', 'Daily ad session not found.');
+          return {
+            ok: false as const,
+            error: new AdPolicyValidationError(404, 'session_not_found', 'Daily ad session not found.'),
+          };
         }
         if (session.device_hash !== devHash) {
-          throw new AdPolicyValidationError(403, 'device_mismatch', 'Device mismatch for daily ad session.');
+          return {
+            ok: false as const,
+            error: new AdPolicyValidationError(403, 'device_mismatch', 'Device mismatch for daily ad session.'),
+          };
         }
         if (session.status === 'completed') {
-          throw new AdPolicyValidationError(409, 'nonce_already_used', 'This daily ad session has already been completed.');
+          return {
+            ok: false as const,
+            error: new AdPolicyValidationError(409, 'nonce_already_used', 'This daily ad session has already been completed.'),
+          };
         }
         if (session.status === 'expired') {
-          throw new AdPolicyValidationError(410, 'session_expired', 'Daily ad session has expired.');
+          return {
+            ok: false as const,
+            error: new AdPolicyValidationError(410, 'session_expired', 'Daily ad session has expired.'),
+          };
         }
 
         const nowMs = Date.now();
         const createdMs = Number(session.created_at || 0);
         if (!Number.isFinite(createdMs) || nowMs - createdMs > 10 * 60_000) {
           run("UPDATE daily_ad_sessions SET status='expired' WHERE id = ?", session.id);
-          throw new AdPolicyValidationError(410, 'session_expired', 'Daily ad session expired (older than 10 minutes).');
+          return {
+            ok: false as const,
+            error: new AdPolicyValidationError(410, 'session_expired', 'Daily ad session expired (older than 10 minutes).'),
+          };
         }
 
         const elapsedMs = nowMs - createdMs;
         const requiredWatchMs = Number(session.min_watch_ms || settings.daily.minWatchMs);
         if (elapsedMs < requiredWatchMs) {
           const remainingSec = Math.max(1, Math.ceil((requiredWatchMs - elapsedMs) / 1000));
-          throw new AdPolicyValidationError(
-            400,
-            'too_early',
-            `Please finish watching the short ad (${remainingSec}s remaining).`
-          );
+          return {
+            ok: false as const,
+            error: new AdPolicyValidationError(
+              400,
+              'too_early',
+              `Please finish watching the short ad (${remainingSec}s remaining).`
+            ),
+          };
         }
 
         run(
@@ -1448,18 +1489,26 @@ export function createAdsRouter() {
         });
 
         return {
-          passToken,
-          token: passToken,
-          tier: 'daily' as const,
-          expiresAt: passExpiresIso,
-          adsDone: newAdsDone,
-          adsRequired,
-          day: session.day,
-          dayEndAt: passExpiresIso,
-          nextGateAt,
-          fullyUnlocked: newAdsDone >= adsRequired,
+          ok: true as const,
+          data: {
+            passToken,
+            token: passToken,
+            tier: 'daily' as const,
+            expiresAt: passExpiresIso,
+            adsDone: newAdsDone,
+            adsRequired,
+            day: session.day,
+            dayEndAt: passExpiresIso,
+            nextGateAt,
+            fullyUnlocked: newAdsDone >= adsRequired,
+          },
         };
       });
+
+      if (!outcome.ok) {
+        throw outcome.error;
+      }
+      const result = outcome.data;
 
       return res.json({
         ok: true,
@@ -1514,7 +1563,8 @@ export function createAdsRouter() {
     }
 
     const devHash = hashDevice(deviceId);
-    if (isDeviceBlacklisted(devHash)) {
+    if (getDeviceRevocationStatus(devHash).revoked) {
+      expireOpenSessionsForDevice(devHash);
       return res.status(403).json({
         ok: false,
         data: null,
@@ -1623,6 +1673,10 @@ export function createAdsRouter() {
   router.post('/api/ads/event', rateLimitEvents, (req: Request, res: Response) => {
     if (isVipRequest(req)) {
       return res.json({ ok: true, data: { accepted: 0, ignored: 'vip' }, error: null });
+    }
+    const cleanEvDev = sanitizeDeviceId(req.body?.deviceId || req.get('x-device-id'));
+    if (cleanEvDev && getDeviceRevocationStatus(hashDevice(cleanEvDev)).revoked) {
+      return res.json({ ok: true, data: { accepted: 0, ignored: 'device_revoked' }, error: null });
     }
 
     let bodyObj: Record<string, any> | undefined;
@@ -1739,6 +1793,9 @@ export function createAdsRouter() {
     const ipHash = hashClientIp(getTrustedClientIp(req));
     const cleanDev = sanitizeDeviceId(req.body?.deviceId || req.get('x-device-id'));
     const devHash = cleanDev ? hashDevice(cleanDev) : null;
+    if (devHash && getDeviceRevocationStatus(devHash).revoked) {
+      return res.json({ ok: true, data: { accepted: 0, ignored: 'device_revoked' }, error: null });
+    }
     const ts = nowIso();
     let accepted = 0;
 
@@ -2023,9 +2080,10 @@ export function createAdsRouter() {
     const dayAgoIso = new Date(nowMs - 86_400_000).toISOString();
 
     const blacklistEntry = getDeviceBlacklistEntry(devHash);
-    const isBlacklisted = Boolean(blacklistEntry);
+    const revocation = getDeviceRevocationStatus(devHash);
+    const isRevoked = revocation.revoked;
 
-    const activeGrant = isBlacklisted
+    const activeGrant = isRevoked
       ? undefined
       : (get(
           `SELECT id, network, granted_at, expires_at FROM reward_grants
@@ -2060,7 +2118,7 @@ export function createAdsRouter() {
 
     let cooldownMinutes = 0;
     let availableAt: string | null = null;
-    if (!activeGrant && latestGrant && !latestGrant.revoked_at && !isBlacklisted) {
+    if (!activeGrant && latestGrant && !latestGrant.revoked_at && !isRevoked) {
       const cooldownMs = Math.max(0, Number(rewardsCfg.cooldownMinutes || 180)) * 60_000;
       const availMs = Date.parse(latestGrant.expires_at) + cooldownMs;
       if (cooldownMs > 0 && nowMs < availMs) {
@@ -2071,7 +2129,7 @@ export function createAdsRouter() {
 
     let eligible = true;
     let reason: string | null = null;
-    if (isBlacklisted || latestGrant?.revoked_at) {
+    if (isRevoked) {
       eligible = false;
       reason = 'device_revoked';
     } else if (activeVip || activeGrant) {
@@ -2096,8 +2154,9 @@ export function createAdsRouter() {
       data: {
         eligible,
         reason,
-        blacklisted: isBlacklisted,
-        blacklistReason: blacklistEntry?.reason || null,
+        revoked: isRevoked,
+        blacklisted: isRevoked,
+        blacklistReason: blacklistEntry?.reason || (isRevoked ? revocation.reason : null),
         blacklistExpiresAt: blacklistEntry?.expires_at || null,
         activeVip,
         activeGrant: Boolean(activeGrant),
@@ -2186,7 +2245,9 @@ export function createAdsRouter() {
     }
 
     const devHash = hashDevice(deviceId);
-    if (isDeviceBlacklisted(devHash)) {
+    const startRevocation = getDeviceRevocationStatus(devHash);
+    if (startRevocation.revoked) {
+      expireOpenSessionsForDevice(devHash);
       return res.status(403).json({
         ok: false,
         data: null,
@@ -2223,14 +2284,7 @@ export function createAdsRouter() {
       devHash
     ) as { expires_at: string; revoked_at: string | null } | undefined;
 
-    if (latestGrant) {
-      if (latestGrant.revoked_at) {
-        return res.status(403).json({
-          ok: false,
-          data: null,
-          error: { code: 'device_revoked', message: 'Reward access for this device has been revoked due to policy limits.' },
-        });
-      }
+    if (latestGrant && !latestGrant.revoked_at) {
       const cooldownMs = Math.max(0, Number(rewardsCfg.cooldownMinutes || 180)) * 60_000;
       const availableAtMs = Date.parse(latestGrant.expires_at) + cooldownMs;
       if (cooldownMs > 0 && nowMs < availableAtMs) {
@@ -2391,47 +2445,83 @@ export function createAdsRouter() {
     const countsTowardDaily = Boolean((rewardsCfg as any).countsTowardDailyPass ?? true);
 
     try {
-      const claimResult = tx(() => {
-        if (isDeviceBlacklisted(devHash)) {
-          throw new AdPolicyValidationError(
-            403,
-            'device_revoked',
-            'Reward access for this device has been revoked due to policy limits.'
-          );
+      const outcome = tx(() => {
+        if (getDeviceRevocationStatus(devHash).revoked) {
+          expireOpenSessionsForDevice(devHash);
+          return {
+            ok: false as const,
+            error: new AdPolicyValidationError(
+              403,
+              'device_revoked',
+              'Reward access for this device has been revoked due to policy limits.'
+            ),
+          };
         }
         const session = get('SELECT * FROM reward_sessions WHERE nonce = ?', nonce) as any;
         if (!session) {
-          throw new AdPolicyValidationError(404, 'session_not_found', 'Reward session not found.');
+          return {
+            ok: false as const,
+            error: new AdPolicyValidationError(404, 'session_not_found', 'Reward session not found.'),
+          };
+        }
+        if (getDeviceRevocationStatus(session.device_hash).revoked) {
+          expireOpenSessionsForDevice(session.device_hash);
+          return {
+            ok: false as const,
+            error: new AdPolicyValidationError(
+              403,
+              'device_revoked',
+              'Reward access for this device has been revoked due to policy limits.'
+            ),
+          };
         }
         if (session.device_hash !== devHash) {
-          throw new AdPolicyValidationError(403, 'device_mismatch', 'Device mismatch for reward session.');
+          return {
+            ok: false as const,
+            error: new AdPolicyValidationError(403, 'device_mismatch', 'Device mismatch for reward session.'),
+          };
         }
         if (session.status === 'claimed') {
-          throw new AdPolicyValidationError(409, 'nonce_already_used', 'This reward session has already been claimed.');
+          return {
+            ok: false as const,
+            error: new AdPolicyValidationError(409, 'nonce_already_used', 'This reward session has already been claimed.'),
+          };
         }
         if (session.status === 'expired') {
-          throw new AdPolicyValidationError(410, 'session_expired', 'Reward session has expired.');
+          return {
+            ok: false as const,
+            error: new AdPolicyValidationError(410, 'session_expired', 'Reward session has expired.'),
+          };
         }
 
         const nowMs = Date.now();
         const createdMs = Date.parse(session.created_at);
         if (Number.isNaN(createdMs) || nowMs - createdMs > 10 * 60_000) {
           run("UPDATE reward_sessions SET status='expired' WHERE id=?", session.id);
-          throw new AdPolicyValidationError(410, 'session_expired', 'Reward session expired (older than 10 minutes).');
+          return {
+            ok: false as const,
+            error: new AdPolicyValidationError(410, 'session_expired', 'Reward session expired (older than 10 minutes).'),
+          };
         }
 
         const elapsedMs = nowMs - createdMs;
         if (elapsedMs < minWatchMs) {
           const remainingMs = Math.max(1, minWatchMs - elapsedMs);
-          throw new AdPolicyValidationError(
-            400,
-            'too_early',
-            `Ad watch did not reach minimum duration (${Math.ceil(remainingMs / 1000)}s remaining).`
-          );
+          return {
+            ok: false as const,
+            error: new AdPolicyValidationError(
+              400,
+              'too_early',
+              `Ad watch did not reach minimum duration (${Math.ceil(remainingMs / 1000)}s remaining).`
+            ),
+          };
         }
 
         if (rewardsCfg.requirePostback && !settings.testMode && session.status !== 'verified') {
-          throw new AdPolicyValidationError(403, 'postback_required', 'Awaiting network completion verification.');
+          return {
+            ok: false as const,
+            error: new AdPolicyValidationError(403, 'postback_required', 'Awaiting network completion verification.'),
+          };
         }
 
         const nowStr = new Date(nowMs).toISOString();
@@ -2441,7 +2531,10 @@ export function createAdsRouter() {
           nowStr
         ) as { id: number } | undefined;
         if (activeGrant) {
-          throw new AdPolicyValidationError(409, 'already_active_reward', 'You already have an active 1-hour free VIP pass.');
+          return {
+            ok: false as const,
+            error: new AdPolicyValidationError(409, 'already_active_reward', 'You already have an active 1-hour free VIP pass.'),
+          };
         }
 
         const dayAgoIso = new Date(nowMs - 86_400_000).toISOString();
@@ -2451,7 +2544,10 @@ export function createAdsRouter() {
           dayAgoIso
         ) as { cnt: number };
         if ((devDayRow?.cnt || 0) >= (rewardsCfg.maxPerDevicePerDay || 3)) {
-          throw new AdPolicyValidationError(429, 'device_daily_cap', 'Daily reward limit reached for this device.');
+          return {
+            ok: false as const,
+            error: new AdPolicyValidationError(429, 'device_daily_cap', 'Daily reward limit reached for this device.'),
+          };
         }
 
         const ipDayRow = get(
@@ -2460,7 +2556,10 @@ export function createAdsRouter() {
           dayAgoIso
         ) as { cnt: number };
         if ((ipDayRow?.cnt || 0) >= (rewardsCfg.maxPerIpPerDay || 6)) {
-          throw new AdPolicyValidationError(429, 'ip_daily_cap', 'Daily reward limit reached for this network.');
+          return {
+            ok: false as const,
+            error: new AdPolicyValidationError(429, 'ip_daily_cap', 'Daily reward limit reached for this network.'),
+          };
         }
 
         const expiresMs = nowMs + durationMinutes * 60_000;
@@ -2527,21 +2626,29 @@ export function createAdsRouter() {
         }
 
         return {
-          token,
-          tier: 'reward' as const,
-          plan: 'reward1h',
-          network: session.network,
-          grantedAt: nowStr,
-          expiresAt,
-          durationMinutes,
-          countedTowardDailyPass: countsTowardDaily,
-          dailyToken,
-          dailyExpiresAt,
-          dailyDay,
-          dailyAdsRequired,
-          adFailureMode: settings.daily.adFailureMode,
+          ok: true as const,
+          data: {
+            token,
+            tier: 'reward' as const,
+            plan: 'reward1h',
+            network: session.network,
+            grantedAt: nowStr,
+            expiresAt,
+            durationMinutes,
+            countedTowardDailyPass: countsTowardDaily,
+            dailyToken,
+            dailyExpiresAt,
+            dailyDay,
+            dailyAdsRequired,
+            adFailureMode: settings.daily.adFailureMode,
+          },
         };
       });
+
+      if (!outcome.ok) {
+        throw outcome.error;
+      }
+      const claimResult = outcome.data;
 
       return res.json({
         ok: true,
@@ -2654,8 +2761,8 @@ export function createAdsRouter() {
       });
     }
 
-    const session = get('SELECT id, status, device_hash FROM reward_sessions WHERE nonce = ?', nonce) as
-      | { id: number; status: string; device_hash: string }
+    const session = get('SELECT id, status, device_hash, created_at FROM reward_sessions WHERE nonce = ?', nonce) as
+      | { id: number; status: string; device_hash: string; created_at: string }
       | undefined;
     if (!session) {
       return res.status(404).json({
@@ -2664,7 +2771,8 @@ export function createAdsRouter() {
         error: { code: 'session_not_found', message: 'Reward session not found.' },
       });
     }
-    if (isDeviceBlacklisted(session.device_hash)) {
+    if (getDeviceRevocationStatus(session.device_hash).revoked) {
+      expireOpenSessionsForDevice(session.device_hash);
       return res.status(403).json({
         ok: false,
         data: null,
@@ -2676,6 +2784,22 @@ export function createAdsRouter() {
         ok: false,
         data: null,
         error: { code: 'session_expired', message: 'Reward session has expired.' },
+      });
+    }
+    if (session.status === 'claimed') {
+      return res.status(409).json({
+        ok: false,
+        data: null,
+        error: { code: 'nonce_already_used', message: 'This reward session has already been claimed.' },
+      });
+    }
+    const createdMs = Date.parse(session.created_at);
+    if (Number.isNaN(createdMs) || Date.now() - createdMs > 10 * 60_000) {
+      run("UPDATE reward_sessions SET status='expired' WHERE id = ?", session.id);
+      return res.status(410).json({
+        ok: false,
+        data: null,
+        error: { code: 'session_expired', message: 'Reward session expired (older than 10 minutes).' },
       });
     }
 
