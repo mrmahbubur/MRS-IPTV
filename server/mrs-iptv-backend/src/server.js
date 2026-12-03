@@ -172,7 +172,11 @@ export function createApp() {
   const CUSTOM_ID_HEADER_RE = /^[a-zA-Z0-9._:-]{1,128}$/;
   const CONTROL_CHAR_RE = /[\r\n\0\x00-\x1f\x7f]/;
   app.use((req, res, next) => {
-    const hostCheck = validateHostHeaders(req.headers.host, req.headers['x-forwarded-host']);
+    const hostCheck = validateHostHeaders(
+      req.headers.host,
+      req.headers['x-forwarded-host'],
+      req.rawHeaders
+    );
     if (!hostCheck.ok) {
       return res.status(400).json({ error: { code: 'bad_header', message: hostCheck.message } });
     }

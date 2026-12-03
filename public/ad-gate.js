@@ -163,9 +163,10 @@
 
   function hasDangerousUrlScheme(url) {
     if (!url || typeof url !== 'string') return false;
-    var candidate = url.replace(/[\u0000-\u0020\u007F\\]+/g, '');
+    var stripRe = /[\u0000-\u0020\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF\\]+/g;
+    var candidate = url.replace(stripRe, '');
     try {
-      candidate = decodeURIComponent(candidate).replace(/[\u0000-\u0020\u007F\\]+/g, '');
+      candidate = decodeURIComponent(candidate).replace(stripRe, '');
     } catch (e) {}
     return /^(?:javascript|vbscript|data|blob|file):/i.test(candidate);
   }

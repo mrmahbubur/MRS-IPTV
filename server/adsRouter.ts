@@ -2097,6 +2097,8 @@ export function createAdsRouter() {
         eligible,
         reason,
         blacklisted: isBlacklisted,
+        blacklistReason: blacklistEntry?.reason || null,
+        blacklistExpiresAt: blacklistEntry?.expires_at || null,
         activeVip,
         activeGrant: Boolean(activeGrant),
         activeExpiresAt: activeGrant?.expires_at || null,
@@ -2652,12 +2654,28 @@ export function createAdsRouter() {
       });
     }
 
-    const session = get('SELECT id, status FROM reward_sessions WHERE nonce = ?', nonce) as { id: number; status: string } | undefined;
+    const session = get('SELECT id, status, device_hash FROM reward_sessions WHERE nonce = ?', nonce) as
+      | { id: number; status: string; device_hash: string }
+      | undefined;
     if (!session) {
       return res.status(404).json({
         ok: false,
         data: null,
         error: { code: 'session_not_found', message: 'Reward session not found.' },
+      });
+    }
+    if (isDeviceBlacklisted(session.device_hash)) {
+      return res.status(403).json({
+        ok: false,
+        data: null,
+        error: { code: 'device_revoked', message: 'Reward access for this device has been revoked.' },
+      });
+    }
+    if (session.status === 'expired') {
+      return res.status(410).json({
+        ok: false,
+        data: null,
+        error: { code: 'session_expired', message: 'Reward session has expired.' },
       });
     }
 

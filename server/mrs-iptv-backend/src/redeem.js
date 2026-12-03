@@ -771,6 +771,14 @@ export function blacklistDevice({
       nowStr,
       cleanHash
     );
+    run(
+      `UPDATE reward_sessions SET status = 'expired' WHERE device_hash = ? AND status IN ('started', 'verified')`,
+      cleanHash
+    );
+    run(
+      `UPDATE daily_ad_sessions SET status = 'expired' WHERE device_hash = ? AND status = 'started'`,
+      cleanHash
+    );
     const dailyRes = run(
       `UPDATE daily_passes SET pass_expires_at = 0, updated_at = ? WHERE device_hash = ? AND (pass_expires_at IS NULL OR pass_expires_at > 0)`,
       nowMs,

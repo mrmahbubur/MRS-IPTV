@@ -39,8 +39,8 @@ const isApprovedMonetagHost = (rawHost) => {
 const hasUnsafePathSegments = (rawPath) => {
   if (!rawPath) return false;
   if (rawPath.startsWith('//') || rawPath.includes('//') || rawPath.includes('\\')) return true;
-  if (/[;@?#|$*+,[\]^{}]/.test(rawPath)) return true;
-  if (/%2e|%2f|%5c|%25|%3b|%40|%7c|%7b|%7d|%5b|%5d|%5e/i.test(rawPath)) return true;
+  if (/[;@?#|$*+,()![\]^{}]/.test(rawPath)) return true;
+  if (/%(?:2e|2f|5c|25|3b|40|7c|7b|7d|5b|5d|5e|22|27|3c|3e|60|28|29|21|0[0-9a-f]|1[0-9a-f]|7f|[89a-f][0-9a-f]|u[0-9a-f]{4})/i.test(rawPath)) return true;
   for (const seg of rawPath.split('/')) {
     if (seg === '.' || seg === '..') return true;
     if (!/^[A-Za-z0-9._~-]{0,128}$/.test(seg)) return true;
@@ -48,7 +48,7 @@ const hasUnsafePathSegments = (rawPath) => {
       const decoded = decodeURIComponent(seg);
       if (decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\')) return true;
       if (!/^[A-Za-z0-9._~-]{0,128}$/.test(decoded)) return true;
-      if (/[\u0000-\u001F\u007F-\u009F<>`'"\s;@?#|$*+,[\]^{}]/.test(decoded)) return true;
+      if (/[\u0000-\u001F\u007F-\u009F<>`'"\s;@?#|$*+,()![\]^{}]/.test(decoded)) return true;
     } catch {
       return true;
     }
@@ -60,7 +60,7 @@ export function parseSafeHttpHostHeader(rawHostHeader) {
   if (typeof rawHostHeader !== 'string') return null;
   const trimmed = rawHostHeader.trim().toLowerCase();
   if (!trimmed || trimmed.length > 259) return null;
-  if (/[\s,@/\\?#%;<>`'"$^*+{}|\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/.test(trimmed)) {
+  if (/[\s,@/\\?#%;<>`'"$^*+()!{}|=\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/.test(trimmed)) {
     return null;
   }
   if (/[^\x21-\x7E]/.test(trimmed)) return null;
@@ -114,6 +114,10 @@ export function parseSafeForwardedHostHeader(rawForwardedHostHeader, maxHops = 5
   if (typeof rawForwardedHostHeader !== 'string') return null;
   const trimmed = rawForwardedHostHeader.trim();
   if (!trimmed || trimmed.length > 1024) return null;
+  if (trimmed.startsWith(',') || trimmed.endsWith(',')) return null;
+  if (/[\r\n\0\t\v\f\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/.test(trimmed)) {
+    return null;
+  }
   const hops = trimmed.split(',');
   if (hops.length === 0 || hops.length > maxHops) return null;
   let primary = null;
@@ -125,7 +129,22 @@ export function parseSafeForwardedHostHeader(rawForwardedHostHeader, maxHops = 5
   return primary;
 }
 
-export function validateHostHeaders(rawHostHeader, rawForwardedHostHeader) {
+export function validateHostHeaders(rawHostHeader, rawForwardedHostHeader, rawHeaders) {
+  if (Array.isArray(rawHeaders)) {
+    let rawHostCount = 0;
+    let rawForwardedHostCount = 0;
+    for (let i = 0; i < rawHeaders.length; i += 2) {
+      const name = typeof rawHeaders[i] === 'string' ? rawHeaders[i].toLowerCase() : '';
+      if (name === 'host') rawHostCount += 1;
+      else if (name === 'x-forwarded-host') rawForwardedHostCount += 1;
+    }
+    if (rawHostCount > 1) {
+      return { ok: false, header: 'host', message: 'Invalid duplicate Host header' };
+    }
+    if (rawForwardedHostCount > 1) {
+      return { ok: false, header: 'x-forwarded-host', message: 'Invalid duplicate X-Forwarded-Host header' };
+    }
+  }
   let host = null;
   if (rawHostHeader !== undefined) {
     if (Array.isArray(rawHostHeader)) {
@@ -156,9 +175,9 @@ const validMonetagUrl = (v, label) => {
   if (!s) return '';
   if (
     s.length > 512 ||
-    /[\s\\<>`'"@#;|$*+,[\]^{}\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/.test(s) ||
+    /[\s\\<>`'"@#;|$*+,()![\]^{}\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/.test(s) ||
     /[^\x21-\x7E]/.test(s) ||
-    /%(?:0[0-9a-f]|1[0-9a-f]|7f|20|22|23|24|25|27|2a|2b|2c|2e|2f|3a|3b|3c|3e|3f|40|5b|5c|5d|5e|60|7b|7c|7d)/i.test(s) ||
+    /%(?:0[0-9a-f]|1[0-9a-f]|7f|20|21|22|23|24|25|26|27|28|29|2a|2b|2c|2e|2f|3a|3b|3c|3d|3e|3f|40|5b|5c|5d|5e|60|7b|7c|7d|7e|[89a-f][0-9a-f]|u[0-9a-f]{4})/i.test(s) ||
     !/^https:\/\//i.test(s)
   ) {
     console.warn(`[Config] Ignoring invalid ${label}; falling back to empty.`);

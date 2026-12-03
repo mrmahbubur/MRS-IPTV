@@ -64,7 +64,7 @@ import {
 import { createGoogleWorkspaceRouter } from "./server/googleWorkspaceRouter";
 import { M3uDoctorService, createM3uDoctorRouter } from "./server/m3uDoctor";
 import { triggerDelayedActivations, reconcilePending } from "./server/mrs-iptv-backend/src/verify.js";
-import { redeem, verifyToken } from "./server/mrs-iptv-backend/src/redeem.js";
+import { redeem, verifyToken, hashDevice, isDeviceBlacklisted } from "./server/mrs-iptv-backend/src/redeem.js";
 import { get as dbGet, all as dbAll, checkpointAndCloseDb, verifyAndRepairDatabase, isDatabaseMalformedError } from "./server/mrs-iptv-backend/src/db.js";
 import { processOutbox } from "./server/mrs-iptv-backend/src/mailer.js";
 import {
@@ -83,6 +83,7 @@ import {
 import { recentWcChannels } from "./src/data/fifaChannels";
 import {
   securityHeadersMiddleware,
+  strictHostHeaderValidationMiddleware,
   wafInspectionMiddleware,
   globalApiRateLimiter,
   aiEndpointRateLimiter,
@@ -262,13 +263,7 @@ async function startServer() {
   }));
 
   // Enforce strict Host & X-Forwarded-Host header validation across all routes before handlers execute
-  app.use((req, res, next) => {
-    const hostCheck = validateHostHeaders(req.headers.host, req.headers['x-forwarded-host']);
-    if (!hostCheck.ok) {
-      return res.status(400).json({ error: hostCheck.message });
-    }
-    return next();
-  });
+  app.use(strictHostHeaderValidationMiddleware);
 
   // 0. Health check endpoints BEFORE WAF/rate-limiters so Render / Cloud Run startup/liveness probes succeed immediately
   app.get(["/api/health", "/health"], (_req, res) => {
@@ -384,9 +379,9 @@ async function startServer() {
         return res.status(400).json({ error: `Invalid ${hName} header` });
       }
     }
-    const hostCheck = validateHostHeaders(req.headers.host, req.headers['x-forwarded-host']);
+    const hostCheck = validateHostHeaders(req.headers.host, req.headers['x-forwarded-host'], req.rawHeaders);
     if (!hostCheck.ok) {
-      return res.status(400).json({ error: hostCheck.message });
+      return res.status(400).json({ error: hostCheck.message, code: 'ERR_INVALID_HOST_HEADER' });
     }
     // Reject cross-site state changes that rely solely on ambient VIP cookies without a Bearer/admin token
     if (
@@ -614,6 +609,12 @@ async function startServer() {
 
   app.get("/api/proxy", async (req, res) => {
     try {
+      if (Array.isArray(req.query.url) || (req.query.url !== undefined && typeof req.query.url !== 'string')) {
+        return res.status(400).send("Invalid url parameter");
+      }
+      if (req.query.referer !== undefined && (Array.isArray(req.query.referer) || typeof req.query.referer !== 'string')) {
+        return res.status(400).send("Invalid referer parameter");
+      }
       let targetUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
       const rawMode = typeof req.query.mode === 'string' ? req.query.mode : typeof req.query.profile === 'string' ? req.query.profile : 'auto';
       const requestedMode = rawMode.toLowerCase();
@@ -959,10 +960,15 @@ async function startServer() {
   // Predictive Stream Pre-Probing & Cache Warmer for Zero-Lag Instant Channel Zapping
   app.get("/api/stream/pre-probe", async (req, res) => {
     try {
-      const targetUrl = String(req.query.url || '').trim();
-      const requestedMode = (req.query.mode as string) || "auto";
+      if (Array.isArray(req.query.url) || (req.query.url !== undefined && typeof req.query.url !== 'string')) {
+        return res.status(400).json({ ok: false, message: "Invalid url parameter" });
+      }
+      const targetUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+      const requestedMode = (typeof req.query.mode === 'string' ? req.query.mode : "auto");
 
-      if (!targetUrl) return res.status(400).json({ ok: false, message: "Missing url parameter" });
+      if (!targetUrl || hasMaliciousUrlChars(targetUrl)) {
+        return res.status(400).json({ ok: false, message: "Invalid or missing url parameter" });
+      }
 
       const ssrfCheck = await validateSsrfTargetAsync(targetUrl);
       if (ssrfCheck.blocked) {
@@ -6718,6 +6724,16 @@ M R S IPTV Team
       }
 
       const cleanDeviceId = String(deviceId).trim();
+      if (!cleanDeviceId || cleanDeviceId.length > 128) {
+        return res.status(400).json({ success: false, message: "Invalid device identifier." });
+      }
+      if (isDeviceBlacklisted(hashDevice(cleanDeviceId))) {
+        return res.status(403).json({
+          success: false,
+          code: 'device_revoked',
+          message: "Referral and reward privileges for this device have been revoked.",
+        });
+      }
       const cleanMyCode = String(myCode || '').trim().toUpperCase();
 
       // Prevent self-referral

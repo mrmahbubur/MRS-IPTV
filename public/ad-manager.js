@@ -200,8 +200,8 @@
   function hasUnsafePathSegments(rawPath) {
     if (!rawPath) return false;
     if (rawPath.indexOf('//') !== -1 || rawPath.indexOf('\\') !== -1) return true;
-    if (/[;@?#|$*+,[\]^{}]/.test(rawPath)) return true;
-    if (/%2e|%2f|%5c|%25|%3b|%40|%7c|%7b|%7d|%5b|%5d|%5e/i.test(rawPath)) return true;
+    if (/[()!;@?#|$*+,[\]^{}]/.test(rawPath)) return true;
+    if (/%(?:0[0-9a-f]|1[0-9a-f]|7f|20|21|22|23|24|25|26|27|28|29|2a|2b|2c|2e|2f|3a|3b|3c|3e|3f|40|5b|5c|5d|5e|60|7b|7c|7d|7e|[89a-f][0-9a-f]|u[0-9a-f]{4})/i.test(rawPath)) return true;
     var segments = rawPath.split('/');
     for (var i = 0; i < segments.length; i++) {
       var seg = segments[i];
@@ -215,7 +215,7 @@
         if (!/^[A-Za-z0-9._~-]{0,128}$/.test(decoded)) {
           return true;
         }
-        if (/[\u0000-\u001F\u007F-\u009F<>`'"\s;@?#|$*+,[\]^{}]/.test(decoded)) {
+        if (/[\u0000-\u001F\u007F-\u009F<>`'"\s()!;@?#|$*+,[\]^{}]/.test(decoded)) {
           return true;
         }
       } catch (e) {
@@ -229,9 +229,9 @@
     if (typeof rawUrl !== 'string') return false;
     var trimmed = rawUrl.trim();
     if (!trimmed || trimmed.length > 512) return false;
-    if (/[\s\\<>`'"@#;|$*+,[\]^{}\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/.test(trimmed)) return false;
+    if (/[\s\\<>`'"@#;|$*+,()![\]^{}\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/.test(trimmed)) return false;
     if (/[^\x21-\x7E]/.test(trimmed)) return false;
-    if (/%(?:0[0-9a-f]|1[0-9a-f]|7f|20|22|23|24|25|27|2a|2b|2c|2e|2f|3a|3b|3c|3e|3f|40|5b|5c|5d|5e|60|7b|7c|7d)/i.test(trimmed)) return false;
+    if (/%(?:0[0-9a-f]|1[0-9a-f]|7f|20|21|22|23|24|25|26|27|28|29|2a|2b|2c|2e|2f|3a|3b|3c|3d|3e|3f|40|5b|5c|5d|5e|60|7b|7c|7d|7e|[89a-f][0-9a-f]|u[0-9a-f]{4})/i.test(trimmed)) return false;
     if (!/^https:\/\//i.test(trimmed)) return false;
 
     var afterScheme = trimmed.slice(8);

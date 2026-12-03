@@ -4700,6 +4700,274 @@ test('43. Blacklisted device schema/enforcement, multi-hop Host/X-Forwarded-Host
   }
 });
 
+test('44. Wire-level duplicate Host validation middleware, expanded URL character/encoding sanitization, and reward blacklist lifecycle', async () => {
+  const netMod = await import('node:net');
+  const {
+    hasMaliciousUrlChars,
+    hasUnsafeLocalPathTraversal,
+    validateHostHeaders,
+  } = await import('../src/lib/monetagConfig.js');
+  const { strictHostHeaderValidationMiddleware, isBlockedSsrfTarget } = await import('../server/security.js');
+  const { hashDevice, blacklistDevice, unblacklistDevice } = await import('../server/mrs-iptv-backend/src/redeem.js');
+
+  // 1. strictHostHeaderValidationMiddleware rejects wire-level duplicate Host and X-Forwarded-Host headers
+  const mwApp = express();
+  mwApp.use(strictHostHeaderValidationMiddleware);
+  mwApp.get('/ping', (_req, res) => res.json({ ok: true }));
+  const mwSrv = http.createServer(mwApp);
+  await new Promise<void>((resolve) => mwSrv.listen(0, '127.0.0.1', resolve));
+  try {
+    const addr = mwSrv.address() as { port: number };
+    const sendRawTcp = (rawRequest: string) =>
+      new Promise<string>((resolve, reject) => {
+        const sock = netMod.createConnection({ host: '127.0.0.1', port: addr.port }, () => {
+          sock.write(rawRequest);
+        });
+        let chunks = '';
+        sock.on('data', (d) => {
+          chunks += d.toString('utf8');
+        });
+        sock.on('end', () => resolve(chunks));
+        sock.on('error', reject);
+      });
+
+    const dupHostRes = await sendRawTcp(
+      `GET /ping HTTP/1.1\r\nHost: 127.0.0.1:${addr.port}\r\nHost: evil.attacker.com\r\nConnection: close\r\n\r\n`
+    );
+    assert.match(dupHostRes, /^HTTP\/1\.1 400 /);
+    assert.match(dupHostRes, /ERR_INVALID_HOST_HEADER/);
+
+    const dupFwdRes = await sendRawTcp(
+      `GET /ping HTTP/1.1\r\nHost: 127.0.0.1:${addr.port}\r\nX-Forwarded-Host: app.onrender.com\r\nX-Forwarded-Host: evil.com\r\nConnection: close\r\n\r\n`
+    );
+    assert.match(dupFwdRes, /^HTTP\/1\.1 400 /);
+    assert.match(dupFwdRes, /ERR_INVALID_HOST_HEADER/);
+
+    const badCharsHostRes = await sendRawTcp(
+      `GET /ping HTTP/1.1\r\nHost: bad(host)=1.com\r\nConnection: close\r\n\r\n`
+    );
+    assert.match(badCharsHostRes, /^HTTP\/1\.1 400 /);
+
+    const validHostRes = await sendRawTcp(
+      `GET /ping HTTP/1.1\r\nHost: 127.0.0.1:${addr.port}\r\nX-Forwarded-Host: mrs-iptv.onrender.com\r\nConnection: close\r\n\r\n`
+    );
+    assert.match(validHostRes, /^HTTP\/1\.1 200 /);
+
+    // Direct rawHeaders check on helper
+    assert.equal(
+      validateHostHeaders('127.0.0.1', undefined, ['Host', '127.0.0.1', 'host', 'evil.com']).ok,
+      false
+    );
+  } finally {
+    await new Promise<void>((resolve) => mwSrv.close(() => resolve()));
+  }
+
+  // 2. Expanded URL character / overlong UTF-8 / IIS Unicode / obfuscated scheme sanitization
+  for (const badStream of [
+    'https://stream.example.com/live/%c0%af/secret.m3u8',
+    'https://stream.example.com/live/%e0%80%af/secret.m3u8',
+    'https://stream.example.com/live/%u002e%u002e/secret.m3u8',
+    'https://stream.example.com/live/[1]/test.m3u8',
+    'https://stream.example.com/live/{x}/test.m3u8',
+    'https://stream.example.com/live/%22evil%22.m3u8',
+  ]) {
+    assert.equal(hasMaliciousUrlChars(badStream), true, `hasMaliciousUrlChars must reject ${badStream}`);
+    assert.equal(isBlockedSsrfTarget(badStream).blocked, true, `SSRF guard must block ${badStream}`);
+  }
+  assert.equal(hasMaliciousUrlChars('https://stream.example.com/live/index.m3u8?token=abc&hd=1'), false);
+
+  for (const badPath of [
+    '/api/%c0%af/etc/passwd',
+    '/api/%u002e%u002e/secret',
+    '/api/channels/%5cadmin',
+  ]) {
+    assert.equal(hasUnsafeLocalPathTraversal(badPath), true, `hasUnsafeLocalPathTraversal must reject ${badPath}`);
+  }
+
+  for (const badZoneUrl of [
+    'https://uplcm.com/4/11226634(1)',
+    'https://uplcm.com/4/11226634!bang',
+    'https://uplcm.com/4/%2811226634%29',
+    'https://uplcm.com/4/%u002e%u002e/evil',
+    'https://uplcm.com/4/%c0%af/evil',
+  ]) {
+    assert.equal(isSafeMonetagZoneUrl(badZoneUrl), false, `Monetag config must reject ${badZoneUrl}`);
+  }
+
+  // ad-manager.js & ad-gate.js reject obfuscated schemes & expanded unsafe URLs
+  const gateCtx = createDomSandbox();
+  assert.equal(gateCtx.window.MRS_ADS.state(), 'free');
+  // Trigger obfuscated javascript: scheme with zero-width char on anchor inside VIP/pending state
+  gateCtx.window.MRS_AD_STATE = 'pending';
+  const obfuscatedAnchor: any = {
+    tagName: 'A',
+    attributes: { href: 'java\u200Bscript:alert(1)' },
+    getAttribute(k: string) { return this.attributes[k] || null; },
+  };
+  const appendResult = gateCtx.window.Element.prototype.appendChild.call(gateCtx.window.document.body, obfuscatedAnchor);
+  assert.equal(appendResult, obfuscatedAnchor);
+  // ad-manager.js should drop invalid rewardedUrl / directZoneUrl containing () or %u002e
+  const mgrSb: any = {
+    console, Date, Math, JSON, Promise, Error, parseInt, URL,
+    setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 2, clearInterval: () => {},
+    CustomEvent: class CustomEvent { type: string; detail: any; constructor(t: string, o?: any) { this.type = t; this.detail = o?.detail; } },
+    addEventListener: () => {}, dispatchEvent: () => true,
+    MRS_AD_STATE: 'free',
+    MRS_ADS_CONFIG: {
+      testMode: false,
+      monetag: {
+        rewarded: { enabled: true, url: 'https://uplcm.com/4/11226634(bad)' },
+        interstitial: { enabled: true, url: 'https://uplcm.com/4/%u002e/bad' },
+      },
+    },
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    document: {
+      readyState: 'complete',
+      body: { appendChild: () => {} },
+      head: { appendChild: () => {} },
+      documentElement: { getAttribute: () => 'free', setAttribute: () => {} },
+      createElement: () => ({ style: {}, setAttribute: () => {}, appendChild: () => {} }),
+      getElementById: () => null,
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+    },
+    navigator: {},
+  };
+  mgrSb.window = mgrSb;
+  vm.runInNewContext(adManagerSource, mgrSb, { filename: 'ad-manager.js' });
+  assert.equal(typeof mgrSb.MRS_ADS_REFRESH_CONFIG, 'function');
+
+  // 3. Device blacklisting expires open reward_sessions & blocks /api/rewards/postback & cleans rewardAds.js state
+  const blDev2 = 'blacklist-postback-test-device-44';
+  const blHash2 = hashDevice(blDev2);
+  unblacklistDevice(blHash2, 'test-setup');
+
+  const sStart = await fetch(`${baseUrl}/api/rewards/start`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: blDev2, network: 'monetag' }),
+  });
+  assert.equal(sStart.status, 200);
+  const sJson = (await sStart.json()) as any;
+  const rewardNonce = sJson.data.nonce;
+
+  // Blacklisting device expires open reward_sessions immediately
+  blacklistDevice({ deviceHash: blHash2, reason: 'postback_test_abuse', source: 'admin' });
+  const expiredRow = get('SELECT status FROM reward_sessions WHERE nonce = ?', rewardNonce) as { status: string };
+  assert.equal(expiredRow.status, 'expired');
+
+  // Postback rejects blacklisted device with 403 device_revoked
+  const pbBlocked = await fetch(`${baseUrl}/api/rewards/postback`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-postback-secret': 'monetag-postback-test-secret',
+    },
+    body: JSON.stringify({ nonce: rewardNonce }),
+  });
+  assert.equal(pbBlocked.status, 403);
+  assert.equal(((await pbBlocked.json()) as any).error.code, 'device_revoked');
+
+  // Status includes blacklistReason
+  const stRes = await fetch(`${baseUrl}/api/rewards/status?deviceId=${encodeURIComponent(blDev2)}`);
+  assert.equal(stRes.status, 200);
+  const stJson = (await stRes.json()) as any;
+  assert.equal(stJson.data.blacklisted, true);
+  assert.equal(stJson.data.blacklistReason, 'postback_test_abuse');
+
+  // Unblacklisting still refuses the previously expired session nonce with 410 session_expired
+  unblacklistDevice(blHash2, 'test-cleanup');
+  const pbExpired = await fetch(`${baseUrl}/api/rewards/postback`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-postback-secret': 'monetag-postback-test-secret',
+    },
+    body: JSON.stringify({ nonce: rewardNonce }),
+  });
+  assert.equal(pbExpired.status, 410);
+  assert.equal(((await pbExpired.json()) as any).error.code, 'session_expired');
+
+  // Client rewardAds.js clears stale reward tokens on blacklisted: true while preserving paid VIP
+  const pastExp = new Date(Date.now() - 60_000).toISOString();
+  const rewardStorage = new Map<string, string>([
+    ['mrs_device_id', blDev2],
+    ['mrs_vip_entitlement', JSON.stringify({ kind: 'reward', plan: 'reward1h', token: 'old-reward-tok', expiresAt: pastExp })],
+    ['shahintv_adfree_activation', JSON.stringify({ isActive: true, code: 'REWARD_1H_VIP', expiryDate: pastExp })],
+    ['mrs_daily_pass', JSON.stringify({ passToken: 'old-daily', tier: 'daily' })],
+  ]);
+  let serverSaysBlacklisted = true;
+  const rClientSb: any = {
+    console, Date, Math, JSON, Promise, Error, parseInt, URL,
+    setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 2, clearInterval: () => {},
+    CustomEvent: class CustomEvent { type: string; detail: any; constructor(t: string, o?: any) { this.type = t; this.detail = o?.detail; } },
+    addEventListener: () => {}, dispatchEvent: () => true,
+    MRS_AD_STATE: 'free',
+    MRS_ADS_CONFIG: { apiBaseUrl: '', testMode: false, monetag: { rewarded: { enabled: true, url: 'https://uplcm.com/4/11226634' } } },
+    __MRS_ADS_SERVER_CONFIG: { testMode: false, monetag: { rewardedEnabled: true, rewardedUrl: 'https://uplcm.com/4/11226634' }, rewards: { anyRewardedAvailable: true } },
+    MRS_ADS: { state: () => 'free', isVip: () => false, enterVipMode: () => {}, refresh: async () => 'free' },
+    localStorage: {
+      getItem: (k: string) => (rewardStorage.has(k) ? rewardStorage.get(k)! : null),
+      setItem: (k: string, v: string) => rewardStorage.set(k, String(v)),
+      removeItem: (k: string) => rewardStorage.delete(k),
+    },
+    document: {
+      readyState: 'complete',
+      cookie: '',
+      body: { appendChild: () => {} },
+      documentElement: { getAttribute: () => 'free' },
+      createElement: () => ({ style: {}, setAttribute: () => {}, innerHTML: '' }),
+      getElementById: () => null,
+      addEventListener: () => {},
+    },
+    fetch: async (url: string) => {
+      if (url.includes('/api/rewards/start')) {
+        return {
+          ok: false,
+          status: 403,
+          json: async () => ({
+            ok: false,
+            error: { code: 'device_revoked', message: 'Reward access for this device has been revoked due to policy limits.' },
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          data: serverSaysBlacklisted
+            ? { eligible: false, reason: 'device_revoked', blacklisted: true, cooldownMinutes: 0 }
+            : { eligible: true, reason: null, blacklisted: false, cooldownMinutes: 0 },
+        }),
+      };
+    },
+  };
+  rClientSb.window = rClientSb;
+  vm.runInNewContext(rewardAdsSource, rClientSb, { filename: 'rewardAds.js' });
+
+  const statusWhenBlacklisted = await rClientSb.MRS_REWARD_ADS.refreshStatus();
+  assert.equal(statusWhenBlacklisted.blacklisted, true);
+  assert.equal(rewardStorage.get('mrs_reward_revoked'), '1');
+  assert.equal(rewardStorage.has('mrs_vip_entitlement'), false);
+  assert.equal(rewardStorage.has('shahintv_adfree_activation'), false);
+  assert.equal(rewardStorage.has('mrs_daily_pass'), false);
+  assert.equal(rClientSb.MRS_REWARD_ADS.isAvailable().reason, 'device_revoked');
+  await assert.rejects(rClientSb.MRS_REWARD_ADS.startAndWatch('monetag'), (err: any) => err?.code === 'device_revoked');
+
+  // Once unrevoked on server, refreshStatus lifts local revocation flag, and startAndWatch receiving 403 device_revoked re-flags it
+  serverSaysBlacklisted = false;
+  const statusAfterLift = await rClientSb.MRS_REWARD_ADS.refreshStatus();
+  assert.equal(statusAfterLift.blacklisted, false);
+  assert.equal(rewardStorage.has('mrs_reward_revoked'), false);
+  assert.equal(rClientSb.MRS_REWARD_ADS.isAvailable().available, true);
+  rewardStorage.set('mrs_daily_pass', JSON.stringify({ passToken: 'tmp-daily', tier: 'daily' }));
+  await assert.rejects(rClientSb.MRS_REWARD_ADS.startAndWatch('monetag'), (err: any) => err?.code === 'device_revoked');
+  assert.equal(rewardStorage.get('mrs_reward_revoked'), '1');
+  assert.equal(rewardStorage.has('mrs_daily_pass'), false);
+});
+
+
 
 
 

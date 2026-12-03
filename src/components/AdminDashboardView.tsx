@@ -2386,6 +2386,71 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                 </table>
               </div>
             </div>
+
+            {/* Blacklisted Devices (Persistent Revocation Table) */}
+            <div className="bg-[#050816] border border-white/10 rounded-xl overflow-hidden">
+              <div className="px-3.5 py-2 border-b border-white/10 flex items-center justify-between text-[11px] font-black uppercase text-white">
+                <span>Blacklisted Devices (Revoked Access)</span>
+                <span className="text-[10px] font-mono text-rose-300">
+                  Active: {rewardsReport?.blacklistedDevicesCount ?? (rewardsReport?.blacklistedDevices?.length || 0)}
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs font-mono">
+                  <thead className="text-[#94A3B8] text-[10px] border-b border-white/10">
+                    <tr>
+                      <th className="p-2">Device Hash</th>
+                      <th className="p-2">Reason</th>
+                      <th className="p-2">Source</th>
+                      <th className="p-2">Blacklisted</th>
+                      <th className="p-2">Expires</th>
+                      <th className="p-2 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5 text-[11px]">
+                    {(rewardsReport?.blacklistedDevices || []).map((b: any) => (
+                      <tr key={b.deviceHash}>
+                        <td className="p-2 text-rose-300">{String(b.deviceHash).slice(0, 14)}...</td>
+                        <td className="p-2 text-white">{b.reason || 'policy_violation'}</td>
+                        <td className="p-2 text-sky-300">{b.source || 'admin'}</td>
+                        <td className="p-2 text-[#94A3B8]">
+                          {b.blacklistedAt ? new Date(b.blacklistedAt).toLocaleString() : '—'}
+                        </td>
+                        <td className="p-2 text-[#94A3B8]">
+                          {b.expiresAt ? new Date(b.expiresAt).toLocaleString() : 'Permanent'}
+                        </td>
+                        <td className="p-2 text-right">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const r = await adminFetch('/api/admin/rewards/unrevoke', {
+                                  method: 'POST',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({ deviceHash: b.deviceHash }),
+                                });
+                                if (r.ok) {
+                                  showBanner('ok', `Restored reward access for ${String(b.deviceHash).slice(0, 12)}...`);
+                                  loadAllDashboardData();
+                                }
+                              } catch (err: any) {
+                                showBanner('err', err?.message || 'Unrevoke failed');
+                              }
+                            }}
+                            className="px-2 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300 text-[10px] font-bold cursor-pointer"
+                          >
+                            Unrevoke
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                    {(!rewardsReport?.blacklistedDevices || rewardsReport.blacklistedDevices.length === 0) && (
+                      <tr><td colSpan={6} className="p-3 text-center text-[#94A3B8]">No devices currently blacklisted.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </div>
         </div>
       )}

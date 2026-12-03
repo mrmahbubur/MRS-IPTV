@@ -35,23 +35,29 @@ export interface CanonicalMonetagZone {
 }
 
 const SAFE_ZONE_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
-const UNSAFE_URL_CHARS_RE = /[\s\\<>`'"@#;|$*+,[\]^{}\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/;
+const UNSAFE_URL_CHARS_RE = /[\s\\<>`'"@#;|$*+,()![\]^{}\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/;
 const NON_PRINTABLE_ASCII_URL_RE = /[^\x21-\x7E]/;
-const ENCODED_UNSAFE_URL_SEQ_RE = /%(?:0[0-9a-f]|1[0-9a-f]|7f|20|22|23|24|25|27|2a|2b|2c|2e|2f|3a|3b|3c|3e|3f|40|5b|5c|5d|5e|60|7b|7c|7d)/i;
+const ENCODED_UNSAFE_URL_SEQ_RE = /%(?:0[0-9a-f]|1[0-9a-f]|7f|20|21|22|23|24|25|26|27|28|29|2a|2b|2c|2e|2f|3a|3b|3c|3d|3e|3f|40|5b|5c|5d|5e|60|7b|7c|7d|7e|[89a-f][0-9a-f]|u[0-9a-f]{4})/i;
 const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const CANONICAL_IPV4_RE = /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
 const SAFE_PATH_SEGMENT_RE = /^[A-Za-z0-9._~-]{0,128}$/;
 const SAFE_QUERY_STRING_RE = /^\?[A-Za-z0-9._~=&-]{1,128}$/;
 const INVISIBLE_CONTROL_CHARS_RE = /[\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/g;
-const GENERAL_MALICIOUS_URL_CHARS_RE = /[\r\n\t\\<>"'`\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/;
-const UNSAFE_LOCAL_PATH_RE = /(?:^|[\/\\;])\.\.(?:$|[\/\\;])|%2e%2e(?:%2f|%5c|[\/\\;]|$)|%252e%252e|%5c|%00|[\r\n\0\\<>"'`\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/i;
+const GENERAL_MALICIOUS_URL_CHARS_RE = /[\s\\<>`'"^{}|\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/;
+const GENERAL_ENCODED_MALICIOUS_URL_RE = /%(?:0[0-9a-f]|1[0-9a-f]|7f|22|27|3c|3e|5c|60|7b|7c|7d|c0%a[ef]|c1%9c|e0%80%af|u00(?:2e|2f|5c)|252e)|%2e%2e(?:%2f|%5c|\/|\\)/i;
+const UNSAFE_LOCAL_PATH_RE = /(?:^|[\/\\;])\.\.(?:$|[\/\\;])|%2e%2e(?:%2f|%5c|[\/\\;]|$)|%252e%252e|%c0%a[ef]|%c1%9c|%u00(?:2e|2f|5c)|%5c|%(?:0[0-9a-f]|1[0-9a-f]|7f)|[\s\0\\<>"'`^{}|\[\];\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/i;
 
 export function hasMaliciousUrlChars(rawUrl: unknown): boolean {
   if (typeof rawUrl !== 'string') return true;
   const trimmed = rawUrl.trim();
   if (!trimmed) return true;
   if (GENERAL_MALICIOUS_URL_CHARS_RE.test(trimmed)) return true;
-  if (/%00|%0a|%0d|%252e|%2e%2e(?:%2f|%5c|\/|\\)/i.test(trimmed)) return true;
+  if (GENERAL_ENCODED_MALICIOUS_URL_RE.test(trimmed)) return true;
+  const withoutIpv6Authority = trimmed.replace(
+    /^https?:\/\/\[[0-9a-f:.]+\](?::\d{1,5})?(?=[/?#]|$)/i,
+    'https://ipv6-host'
+  );
+  if (/[\[\]]/.test(withoutIpv6Authority)) return true;
   return false;
 }
 
@@ -99,7 +105,7 @@ export function parseSafeHttpHostHeader(rawHostHeader: unknown): ParsedHttpHostH
   if (typeof rawHostHeader !== 'string') return null;
   const trimmed = rawHostHeader.trim().toLowerCase();
   if (!trimmed || trimmed.length > 259) return null;
-  if (/[\s,@/\\?#%;<>`'"$^*+{}|\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/.test(trimmed)) {
+  if (/[\s,@/\\?#%;<>`'"$^*+()!{}|=\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/.test(trimmed)) {
     return null;
   }
   if (/[^\x21-\x7E]/.test(trimmed)) return null;
@@ -180,6 +186,10 @@ export function parseSafeForwardedHostHeader(
   if (typeof rawForwardedHostHeader !== 'string') return null;
   const trimmed = rawForwardedHostHeader.trim();
   if (!trimmed || trimmed.length > 1024) return null;
+  if (trimmed.startsWith(',') || trimmed.endsWith(',')) return null;
+  if (/[\r\n\0\t\v\f\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/.test(trimmed)) {
+    return null;
+  }
   const hops = trimmed.split(',');
   if (hops.length === 0 || hops.length > maxHops) return null;
   let primary: ParsedHttpHostHeader | null = null;
@@ -193,7 +203,8 @@ export function parseSafeForwardedHostHeader(
 
 export function validateHostHeaders(
   rawHostHeader: unknown,
-  rawForwardedHostHeader: unknown
+  rawForwardedHostHeader: unknown,
+  rawHeaders?: unknown
 ): {
   ok: true;
   host: ParsedHttpHostHeader | null;
@@ -203,6 +214,22 @@ export function validateHostHeaders(
   header: 'host' | 'x-forwarded-host';
   message: string;
 } {
+  if (Array.isArray(rawHeaders)) {
+    let rawHostCount = 0;
+    let rawForwardedHostCount = 0;
+    for (let i = 0; i < rawHeaders.length; i += 2) {
+      const name = typeof rawHeaders[i] === 'string' ? rawHeaders[i].toLowerCase() : '';
+      if (name === 'host') rawHostCount += 1;
+      else if (name === 'x-forwarded-host') rawForwardedHostCount += 1;
+    }
+    if (rawHostCount > 1) {
+      return { ok: false, header: 'host', message: 'Invalid duplicate Host header' };
+    }
+    if (rawForwardedHostCount > 1) {
+      return { ok: false, header: 'x-forwarded-host', message: 'Invalid duplicate X-Forwarded-Host header' };
+    }
+  }
+
   let host: ParsedHttpHostHeader | null = null;
   if (rawHostHeader !== undefined) {
     if (Array.isArray(rawHostHeader)) {
@@ -276,8 +303,8 @@ export function isApprovedSiteHostHeader(
 export function hasUnsafePathSegments(rawPath: string): boolean {
   if (!rawPath) return false;
   if (rawPath.startsWith('//') || rawPath.includes('//') || rawPath.includes('\\')) return true;
-  if (/[;@?#|$*+,[\]^{}]/.test(rawPath)) return true;
-  if (/%2e|%2f|%5c|%25|%3b|%40|%7c|%7b|%7d|%5b|%5d|%5e/i.test(rawPath)) return true;
+  if (/[;@?#|$*+,()![\]^{}]/.test(rawPath)) return true;
+  if (/%(?:2e|2f|5c|25|3b|40|7c|7b|7d|5b|5d|5e|22|27|3c|3e|60|28|29|21|0[0-9a-f]|1[0-9a-f]|7f|[89a-f][0-9a-f]|u[0-9a-f]{4})/i.test(rawPath)) return true;
   const segments = rawPath.split('/');
   for (const seg of segments) {
     if (seg === '.' || seg === '..') return true;
@@ -290,7 +317,7 @@ export function hasUnsafePathSegments(rawPath: string): boolean {
       if (!SAFE_PATH_SEGMENT_RE.test(decoded)) {
         return true;
       }
-      if (/[\u0000-\u001F\u007F-\u009F<>`'"\s;@?#|$*+,[\]^{}]/.test(decoded)) {
+      if (/[\u0000-\u001F\u007F-\u009F<>`'"\s;@?#|$*+,()![\]^{}]/.test(decoded)) {
         return true;
       }
     } catch {

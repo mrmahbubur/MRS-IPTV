@@ -192,6 +192,11 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
         onUnlocked(refreshed);
         return;
       }
+      if (err?.code === 'device_revoked') {
+        setPhase('error');
+        setStatusMessage(err?.message || 'Ad access for this device has been revoked due to policy limits.');
+        return;
+      }
       await handleFallbackAllowOnce(err?.code || 'start_failed');
     } finally {
       setIsBusy(false);

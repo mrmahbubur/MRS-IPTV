@@ -15,7 +15,7 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 import fs from 'fs';
 import path from 'path';
-import { config as backendConfig } from './mrs-iptv-backend/src/config.js';
+import { config as backendConfig, validateHostHeaders } from './mrs-iptv-backend/src/config.js';
 import {
   getTrustedClientIp,
   normalizeIp,
@@ -274,6 +274,33 @@ export function securityHeadersMiddleware(req: express.Request, res: express.Res
   next();
 }
 
+export function strictHostHeaderValidationMiddleware(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+) {
+  const hostCheck = validateHostHeaders(
+    req.headers.host,
+    req.headers['x-forwarded-host'],
+    req.rawHeaders
+  );
+  if (!hostCheck.ok) {
+    const clientIp = getTrustedClientIp(req);
+    logSecurityEvent(
+      clientIp,
+      'WAF_ATTACK',
+      'MEDIUM',
+      `Invalid ${hostCheck.header} header blocked: ${hostCheck.message}`,
+      req.path
+    );
+    return res.status(400).json({
+      error: hostCheck.message,
+      code: 'ERR_INVALID_HOST_HEADER',
+    });
+  }
+  return next();
+}
+
 // --- 2. Anti-SSRF (Server-Side Request Forgery) Validation ---
 
 const BLOCKED_METADATA_HOSTS = new Set([
@@ -313,8 +340,8 @@ function isBlockedInternalHostname(cleanHost: string): boolean {
   return envBlocked.some((b) => cleanHost === b || cleanHost.endsWith(`.${b}`));
 }
 
-const SSRF_UNSAFE_RAW_CHARS_RE = /[\r\n\t\\<>"'`\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/;
-const SSRF_UNSAFE_PATH_SEQ_RE = /%00|%0a|%0d|%5c|%252e|%2e%2e(?:%2f|%5c|\/|\\)/i;
+const SSRF_UNSAFE_RAW_CHARS_RE = /[\s\\<>`'"^{}|\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/;
+const SSRF_UNSAFE_PATH_SEQ_RE = /%(?:0[0-9a-f]|1[0-9a-f]|7f|22|27|3c|3e|5c|60|7b|7c|7d|c0%a[ef]|c1%9c|e0%80%af|u00(?:2e|2f|5c)|252e)|%2e%2e(?:%2f|%5c|\/|\\)/i;
 
 export function isBlockedSsrfTarget(
   targetUrl: string,
@@ -329,6 +356,9 @@ export function isBlockedSsrfTarget(
       return { blocked: true, reason: 'Target URL contains disallowed control, backslash, or traversal characters' };
     }
     const parsed = new URL(rawTrimmed);
+    if (/[\[\]]/.test(parsed.pathname + parsed.search + parsed.hash)) {
+      return { blocked: true, reason: 'Target URL path or query contains disallowed bracket characters' };
+    }
 
     // Only HTTP and HTTPS are permitted for stream proxying
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -500,14 +530,18 @@ const PATH_TRAVERSAL_PATTERNS = [
   /(?:^|[\/\\;])\.\.(?:$|[\/\\;])/,         // trailing .. or matrix ;..
   /%2e%2e(?:%2f|%5c|[\/\\;]|$)/i,           // URL encoded ..
   /%252e%252e/i,                           // Double encoded ..
+  /%c0%a[ef]/i,                            // Overlong UTF-8 dot/slash
+  /%c1%9c/i,                               // Overlong UTF-8 backslash
+  /%e0%80%af/i,                            // 3-byte overlong UTF-8 slash
+  /%u00(?:2e|2f|5c)/i,                     // IIS Unicode dot/slash/backslash
   /%5c/i,                                  // Encoded backslash
-  /%00/i,                                  // Encoded null byte
+  /%(?:0[0-9a-f]|1[0-9a-f]|7f)/i,          // Encoded ASCII control bytes
   /\/etc\/(passwd|shadow|hosts)/i,
   /\/proc\/self\//i,
   /\0/                                     // Null byte injection
 ];
 
-const UNSAFE_REQUEST_PATH_CHARS_RE = /[\r\n\0\\<>"'`\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/;
+const UNSAFE_REQUEST_PATH_CHARS_RE = /[\s\0\\<>"'`^{}|\[\];\u0000-\u001F\u007F-\u009F\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/;
 
 function inspectValueForThreats(val: any, keyName?: string): { isThreat: boolean; category?: string; pattern?: string } {
   // Allow safe payment screenshot data URIs and M3U playlist payloads
