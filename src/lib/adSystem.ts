@@ -3,6 +3,11 @@ import { AdFreeState } from '../types';
 import { getDeviceId, getStoredAdFreeState } from './codes';
 import { detectClientVipState } from './mrsVip';
 import {
+  ENTITLEMENT_STORAGE_KEYS,
+  cleanupExpiredOrRevokedRewardArtifacts,
+  isSponsorOrTempRewardRecord,
+} from './rewardEntitlement';
+import {
   MONETAG_CANONICAL_ZONES,
   MONETAG_DEFAULT_CAPS,
   MONETAG_DEFAULT_POPUNDER_ZONE_ID,
@@ -721,9 +726,7 @@ export function useRealtimeVipCountdown(adFreeState?: AdFreeState) {
       if (diffMs <= 0) {
         setRemainingSeconds(0);
         try {
-          localStorage.removeItem('shahintv_adfree_activation');
-          document.cookie = 'mrs_vip_active=0; max-age=0; path=/; SameSite=Lax';
-          if (typeof window !== 'undefined') (window as any).__MRS_IS_VIP = false;
+          cleanupExpiredOrRevokedRewardArtifacts({ markFirstTime1hExpiryTip: true });
           const expiredState: AdFreeState = {
             isActive: false,
             isAdFree: false,
@@ -752,7 +755,7 @@ export function useRealtimeVipCountdown(adFreeState?: AdFreeState) {
   let cachedPlan: string | undefined;
   let cachedKind: string | undefined;
   try {
-    const raw = typeof window !== 'undefined' ? localStorage.getItem('mrs_vip_entitlement') : null;
+    const raw = typeof window !== 'undefined' ? localStorage.getItem(ENTITLEMENT_STORAGE_KEYS.entitlement) : null;
     if (raw) {
       const parsed = JSON.parse(raw);
       cachedPlan = parsed?.plan;
@@ -760,18 +763,13 @@ export function useRealtimeVipCountdown(adFreeState?: AdFreeState) {
     }
   } catch {}
 
-  const codeUpper = String(adFreeState?.code || '').trim().toUpperCase();
   const isRewardedHourPass =
     Boolean(adFreeState?.isActive) &&
-    (codeUpper === 'REWARD_1H_VIP' ||
-      codeUpper === 'SPONSOR_REWARD_1H' ||
-      codeUpper === 'SPONSOR_REWARD_ACTIVE' ||
-      codeUpper.startsWith('MONETAG_REWARD_') ||
-      codeUpper.startsWith('CAMELLIA-REWARD-') ||
-      cachedPlan === 'reward1h' ||
-      cachedPlan === 'sponsor_reward' ||
-      cachedKind === 'reward' ||
-      cachedKind === 'sponsor_reward' ||
+    (isSponsorOrTempRewardRecord({
+      code: adFreeState?.code,
+      plan: cachedPlan,
+      kind: cachedKind,
+    }) ||
       remainingSeconds <= 4 * 3600);
 
   const progressPercent = isRewardedHourPass

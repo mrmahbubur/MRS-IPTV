@@ -97,6 +97,22 @@
     return '';
   }
 
+  function isRejectedLegacyRewardCode(code) {
+    return String(code || '').trim().toUpperCase() === 'SPONSOR_REWARD_VIP';
+  }
+
+  function isRewardAdFreeCode(code) {
+    var upper = String(code || '').trim().toUpperCase();
+    return (
+      !upper ||
+      upper === 'REWARD_1H_VIP' ||
+      upper === 'SPONSOR_REWARD_1H' ||
+      upper === 'SPONSOR_REWARD_ACTIVE' ||
+      upper === 'SPONSOR_REWARD_VIP' ||
+      upper.indexOf('MONETAG_REWARD_') === 0
+    );
+  }
+
   function isRewardEntitlementRecord(ent) {
     if (!ent || typeof ent !== 'object') return false;
     return (
@@ -205,7 +221,7 @@
         try {
           var parsedAf = JSON.parse(adFreeRaw);
           var afCode = String((parsedAf && parsedAf.code) || '').trim().toUpperCase();
-          if (!parsedAf || !afCode || afCode === 'REWARD_1H_VIP' || afCode === 'SPONSOR_REWARD_VIP') {
+          if (!parsedAf || isRewardAdFreeCode(afCode)) {
             safeStorageRemove(ADFREE_KEY);
           }
         } catch (e) {
@@ -261,7 +277,7 @@
         try {
           var parsedRevAf = JSON.parse(revokedAfRaw);
           var revAfCode = String((parsedRevAf && parsedRevAf.code) || '').trim().toUpperCase();
-          if (!parsedRevAf || !revAfCode || revAfCode === 'REWARD_1H_VIP' || revAfCode === 'SPONSOR_REWARD_VIP') {
+          if (!parsedRevAf || isRewardAdFreeCode(revAfCode)) {
             safeStorageRemove(ADFREE_KEY);
             cleaned += 1;
           }
@@ -328,10 +344,10 @@
         var afCode = String((af && af.code) || '').trim().toUpperCase();
         var afStatus = String((af && (af.status || af.rewardStatus)) || '').trim().toLowerCase();
         var afExpMs = af && af.expiryDate ? Date.parse(af.expiryDate) : NaN;
-        var isRewardCode = !afCode || afCode === 'REWARD_1H_VIP' || afCode === 'SPONSOR_REWARD_VIP';
+        var isRewardCode = isRewardAdFreeCode(afCode);
         if (
           !af ||
-          afCode === 'SPONSOR_REWARD_VIP' ||
+          isRejectedLegacyRewardCode(afCode) ||
           (isRewardCode && (
             af.isActive === false ||
             af.revoked === true ||
@@ -1151,6 +1167,17 @@
     }
   };
 
+  // Unified canonical Entitlement & Cleanup API (shared with rewardAds.js & TypeScript bundle)
+  win.MRS_ENTITLEMENT = {
+    isRewardEntitlement: isRewardEntitlementRecord,
+    isPaidVipEntitlement: isPaidVipEntitlementRecord,
+    isRewardAdFreeCode: isRewardAdFreeCode,
+    isRejectedLegacyRewardCode: isRejectedLegacyRewardCode,
+    getSavedEntitlement: getSavedEntitlement,
+    cleanup: cleanupExpiredOrRevokedRewardCredentials,
+    clearStale: clearStaleVipCredentials
+  };
+
   if (typeof win.addEventListener === 'function') {
     win.addEventListener('mrs_reward_revoked', function () {
       cleanupExpiredOrRevokedRewardCredentials();
@@ -1163,6 +1190,16 @@
     win.addEventListener('storage', function (ev) {
       if (!ev || !ev.key || ev.key === REVOKED_KEY || ev.key === ENTITLE_KEY || ev.key === SPONSOR_REWARD_KEY || ev.key === ADFREE_KEY) {
         cleanupExpiredOrRevokedRewardCredentials();
+      }
+    });
+  }
+  if (doc && typeof doc.addEventListener === 'function') {
+    doc.addEventListener('visibilitychange', function () {
+      if (!doc.visibilityState || doc.visibilityState === 'visible') {
+        var cleaned = cleanupExpiredOrRevokedRewardCredentials();
+        if (cleaned > 0) {
+          verifyVipWithServer();
+        }
       }
     });
   }

@@ -1,3 +1,12 @@
+import {
+  ENTITLEMENT_STORAGE_KEYS,
+  clearVipCookieAndRuntimeFlag,
+  isRejectedLegacyRewardCode,
+  isRewardAdFreeCode,
+  isRewardEntitlementRecord,
+  isSponsorOrTempRewardRecord,
+} from './rewardEntitlement';
+
 // M R S IPTV – VIP Pass & Payment Client SDK (TypeScript)
 // Point API_BASE_URL (or VITE_API_BASE_URL) at your backend deployment URL when hosting the frontend separately.
 export const API_BASE_URL: string = (
@@ -499,28 +508,8 @@ export interface ClientVipStateDetails {
   source: 'gate' | 'dom' | 'cookie' | 'entitlement' | 'sponsor_reward' | 'adfree' | 'hint' | 'fallback';
 }
 
-function isRejectedLegacyRewardCode(code: unknown): boolean {
-  return String(code || '').trim().toUpperCase() === 'SPONSOR_REWARD_VIP';
-}
-
 function isSponsorRewardRecord(parsed: any): boolean {
-  if (!parsed || typeof parsed !== 'object') return false;
-  const code = String(parsed.code || '').trim().toUpperCase();
-  const kind = String(parsed.kind || '').trim().toLowerCase();
-  const plan = String(parsed.plan || '').trim().toLowerCase();
-  return (
-    kind === 'reward' ||
-    kind === 'sponsor_reward' ||
-    plan === 'reward1h' ||
-    plan === 'sponsor_reward' ||
-    code === 'REWARD_1H_VIP' ||
-    code === 'SPONSOR_REWARD_1H' ||
-    code === 'SPONSOR_REWARD_ACTIVE' ||
-    code.startsWith('MONETAG_REWARD_') ||
-    code.startsWith('CAMELLIA-REWARD-') ||
-    code.startsWith('REFERRAL_') ||
-    code.startsWith('REF-WELCOME-')
-  );
+  return isSponsorOrTempRewardRecord(parsed);
 }
 
 /**
@@ -561,17 +550,13 @@ export function detectClientVipState(): ClientVipStateDetails {
     // ignore DOM/cookie errors
   }
 
-  const isRewardRevoked = store.get('mrs_reward_revoked') === '1';
+  const isRewardRevoked = store.get(ENTITLEMENT_STORAGE_KEYS.revoked) === '1';
   let hasEntToken = false;
   try {
     const rawEnt = store.get(KEY);
     if (rawEnt) {
       const parsedEnt = JSON.parse(rawEnt);
-      const isSponsorRewardEnt =
-        parsedEnt?.kind === 'reward' ||
-        parsedEnt?.kind === 'sponsor_reward' ||
-        parsedEnt?.plan === 'reward1h' ||
-        parsedEnt?.plan === 'sponsor_reward';
+      const isSponsorRewardEnt = isRewardEntitlementRecord(parsedEnt);
       if (isRewardRevoked && isSponsorRewardEnt) {
         store.del(KEY);
       } else if (
@@ -665,7 +650,7 @@ export function detectClientVipState(): ClientVipStateDetails {
         parsedAf.revoked !== true &&
         afStatusLower !== 'expired' &&
         afStatusLower !== 'revoked' &&
-        !(isRewardRevoked && (!afCodeUpper || afCodeUpper === 'REWARD_1H_VIP' || afCodeUpper === 'SPONSOR_REWARD_VIP')) &&
+        !(isRewardRevoked && isRewardAdFreeCode(afCodeUpper)) &&
         (parsedAf.isActive === true || parsedAf.isAdFree === true || afStatusLower === 'active' || afStatusLower === 'verified' || afStatusLower === 'claimed') &&
         !isRejectedLegacyRewardCode(parsedAf.code)
       ) {
@@ -728,11 +713,12 @@ export async function finalizeVipActivationReload(expiresAt?: string): Promise<v
 export function clearVipSession() {
   store.del(KEY);
   store.del(ADS_HINT_KEY);
-  store.del('shahintv_adfree_activation');
+  store.del(ENTITLEMENT_STORAGE_KEYS.adFree);
+  store.del(ENTITLEMENT_STORAGE_KEYS.sponsorReward);
+  store.del(ENTITLEMENT_STORAGE_KEYS.justUnlocked);
+  clearVipCookieAndRuntimeFlag();
   try {
-    document.cookie = 'mrs_vip_active=0; max-age=0; path=/; SameSite=Lax';
     if (typeof window !== 'undefined') {
-      (window as any).__MRS_IS_VIP = false;
       (window as any).MRS_ADS?.refresh?.();
     }
   } catch {}

@@ -142,6 +142,9 @@
   }
 
   function isRewardEntitlement(ent) {
+    if (win.MRS_ENTITLEMENT && typeof win.MRS_ENTITLEMENT.isRewardEntitlement === 'function') {
+      return win.MRS_ENTITLEMENT.isRewardEntitlement(ent);
+    }
     if (!ent || typeof ent !== 'object') return false;
     return (
       ent.kind === 'reward' ||
@@ -152,10 +155,14 @@
   }
 
   function isPaidVipEntitlement(ent) {
+    if (win.MRS_ENTITLEMENT && typeof win.MRS_ENTITLEMENT.isPaidVipEntitlement === 'function') {
+      return win.MRS_ENTITLEMENT.isPaidVipEntitlement(ent);
+    }
     if (!ent || typeof ent !== 'object') return false;
     if (isRewardEntitlement(ent)) return false;
     if (ent.active === false || ent.revoked === true) return false;
     if (ent.status === 'revoked' || ent.status === 'expired') return false;
+    if (typeof ent.token !== 'string' || !ent.token.trim()) return false;
     if (ent.expiresAt) {
       var expMs = Date.parse(ent.expiresAt);
       if (!isNaN(expMs) && expMs <= Date.now()) return false;
@@ -164,6 +171,10 @@
   }
 
   function clearRevokedRewardCredentials() {
+    if (win.MRS_ENTITLEMENT && typeof win.MRS_ENTITLEMENT.clearStale === 'function') {
+      win.MRS_ENTITLEMENT.clearStale(false, { preservePaidVip: true, revoked: true });
+      return;
+    }
     var ent = getSavedEntitlement();
     var hasPaidVip = isPaidVipEntitlement(ent);
     if (!hasPaidVip) {
@@ -202,6 +213,9 @@
   }
 
   function cleanupExpiredOrRevokedRewardCredentials() {
+    if (win.MRS_ENTITLEMENT && typeof win.MRS_ENTITLEMENT.cleanup === 'function') {
+      return win.MRS_ENTITLEMENT.cleanup();
+    }
     var nowMs = Date.now();
     if (lsGet(REVOKED_KEY) === '1') {
       clearRevokedRewardCredentials();
@@ -1136,6 +1150,13 @@
     doc.addEventListener('DOMContentLoaded', runAutomatedRewardLifecycle);
   } else {
     scheduleExpiryCheck();
+  }
+  if (doc && typeof doc.addEventListener === 'function') {
+    doc.addEventListener('visibilitychange', function () {
+      if (!doc.visibilityState || doc.visibilityState === 'visible') {
+        runAutomatedRewardLifecycle();
+      }
+    });
   }
   win.addEventListener('mrs_ads_state_change', runAutomatedRewardLifecycle);
   win.addEventListener('mrs_reward_revoked', runAutomatedRewardLifecycle);

@@ -38,6 +38,7 @@ import {
   getCachedEntitlement 
 } from './lib/mrsVip';
 import { canTriggerInterstitialAd } from './lib/adSystem';
+import { cleanupExpiredOrRevokedRewardArtifacts } from './lib/rewardEntitlement';
 import { handleIncomingReferral, sendReferralHeartbeat, syncReferralVipReward } from './lib/referral';
 import { AdFreeState } from './types';
 import { applyEPGToChannels } from './lib/epg';
@@ -618,59 +619,11 @@ export default function App() {
     } catch {}
   }, []);
 
-  // Function to verify expiration date on load and remove expired codes from localStorage
+  // Function to verify expiration/revocation and remove stale reward credentials via unified cleaner
   const verifyAndCleanExpiredAdFreeState = useCallback(() => {
-    try {
-      const raw = localStorage.getItem('shahintv_adfree_activation');
-      if (!raw) return;
-
-      const data: AdFreeState = JSON.parse(raw);
-      if (data && data.expiryDate) {
-        const now = new Date();
-        const expiry = new Date(data.expiryDate);
-
-        if (now >= expiry) {
-          const codeUpper = String(data.code || '').trim().toUpperCase();
-          const isTemp1hVip =
-            codeUpper === 'REWARD_1H_VIP' ||
-            codeUpper === 'SPONSOR_REWARD_1H' ||
-            codeUpper === 'SPONSOR_REWARD_ACTIVE' ||
-            codeUpper.startsWith('MONETAG_REWARD_') ||
-            codeUpper.startsWith('CAMELLIA-REWARD-') ||
-            Number(data.durationMonths) === 0;
-          // Expiry date has passed: remove activation code from localStorage and restore ad-supported state
-          localStorage.removeItem('shahintv_adfree_activation');
-          try {
-            document.cookie = 'mrs_vip_active=0; max-age=0; path=/; SameSite=Lax';
-            if (typeof window !== 'undefined') (window as any).__MRS_IS_VIP = false;
-          } catch {}
-          const resetState: AdFreeState = {
-            isActive: false,
-            code: '',
-            deviceId: getDeviceId(),
-            activatedAt: '',
-            expiryDate: '',
-            durationMonths: 1,
-          };
-          setAdFreeState(resetState);
-
-          if (isTemp1hVip) {
-            try {
-              if (!localStorage.getItem('mrs_1h_vip_expiry_tip_shown')) {
-                localStorage.setItem('mrs_1h_vip_expiry_tip_shown', '1');
-                window.dispatchEvent(new CustomEvent('mrs_1h_vip_expired_first_time'));
-              }
-            } catch {}
-          }
-          return;
-        }
-      }
-    } catch (e) {
-      localStorage.removeItem('shahintv_adfree_activation');
-      try {
-        document.cookie = 'mrs_vip_active=0; max-age=0; path=/; SameSite=Lax';
-        if (typeof window !== 'undefined') (window as any).__MRS_IS_VIP = false;
-      } catch {}
+    const result = cleanupExpiredOrRevokedRewardArtifacts({ markFirstTime1hExpiryTip: true });
+    if (result.cleanedCount > 0 || result.expiredAdFreePass || result.deviceRevoked) {
+      setAdFreeState(getStoredAdFreeState());
     }
   }, []);
 

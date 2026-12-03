@@ -922,16 +922,158 @@ export function unblacklistDevice(deviceHash, actor = 'admin') {
   });
 }
 
-export function cleanupExpiredRewardArtifacts({ nowMs = Date.now(), retentionDays = 7 } = {}) {
+let lastRewardArtifactCleanupMs = 0;
+
+export function expireStaleRewardSessionIfNeeded(
+  session,
+  { maxAgeMs = 10 * 60_000, nowMs = Date.now() } = {}
+) {
+  if (!session || typeof session !== 'object') {
+    return { expired: false, createdMs: NaN, elapsedMs: NaN };
+  }
+  const createdMs = Date.parse(session.created_at);
+  const elapsedMs = Number.isFinite(createdMs) ? nowMs - createdMs : NaN;
+  const isStale = !Number.isFinite(createdMs) || elapsedMs > maxAgeMs;
+  if (isStale && (session.status === 'started' || session.status === 'verified')) {
+    run(
+      `UPDATE reward_sessions SET status = 'expired' WHERE id = ? AND status IN ('started', 'verified')`,
+      session.id
+    );
+  }
+  return {
+    expired: session.status === 'expired' || isStale,
+    createdMs,
+    elapsedMs,
+  };
+}
+
+export function evaluateRewardDeviceEligibility({
+  deviceHash,
+  ipHash = null,
+  rewardsCfg = {},
+  rewardEnabled = true,
+  activeVip = false,
+  nowMs = Date.now(),
+} = {}) {
+  const cleanDevHash = typeof deviceHash === 'string' ? deviceHash.trim().toLowerCase() : '';
+  const cleanIpHash = typeof ipHash === 'string' && ipHash.trim() ? ipHash.trim().toLowerCase() : null;
+  const safeNowMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const nowStr = new Date(safeNowMs).toISOString();
+  const dayAgoIso = new Date(safeNowMs - 86_400_000).toISOString();
+
+  const maxPerDevicePerDay = Math.max(1, Number(rewardsCfg?.maxPerDevicePerDay || 3));
+  const maxPerIpPerDay = Math.max(1, Number(rewardsCfg?.maxPerIpPerDay || 6));
+  const cooldownSettingMins = Math.max(0, Number(rewardsCfg?.cooldownMinutes ?? 180));
+
+  const blacklistEntry = getDeviceBlacklistEntry(cleanDevHash);
+  const revocation = getDeviceRevocationStatus(cleanDevHash);
+  const isRevoked = Boolean(revocation.revoked);
+
+  const activeGrant = isRevoked
+    ? undefined
+    : get(
+        `SELECT id, network, granted_at, expires_at FROM reward_grants
+         WHERE device_hash = ? AND revoked_at IS NULL AND expires_at > ?
+         ORDER BY id DESC LIMIT 1`,
+        cleanDevHash,
+        nowStr
+      );
+
+  const latestGrant = get(
+    `SELECT expires_at, revoked_at FROM reward_grants
+     WHERE device_hash = ? ORDER BY id DESC LIMIT 1`,
+    cleanDevHash
+  );
+
+  const devDayRow = get(
+    `SELECT COUNT(*) AS cnt FROM reward_grants WHERE device_hash = ? AND granted_at >= ?`,
+    cleanDevHash,
+    dayAgoIso
+  );
+  const ipDayRow = cleanIpHash
+    ? get(
+        `SELECT COUNT(*) AS cnt FROM reward_grants WHERE ip_hash = ? AND granted_at >= ?`,
+        cleanIpHash,
+        dayAgoIso
+      )
+    : { cnt: 0 };
+
+  const devCountToday = Number(devDayRow?.cnt || 0);
+  const ipCountToday = Number(ipDayRow?.cnt || 0);
+  const remainingToday = Math.max(0, maxPerDevicePerDay - devCountToday);
+
+  let cooldownMinutes = 0;
+  let availableAt = null;
+  if (!activeGrant && latestGrant && !latestGrant.revoked_at && !isRevoked) {
+    const cooldownMs = cooldownSettingMins * 60_000;
+    const availMs = Date.parse(latestGrant.expires_at) + cooldownMs;
+    if (cooldownMs > 0 && Number.isFinite(availMs) && safeNowMs < availMs) {
+      cooldownMinutes = Math.max(1, Math.ceil((availMs - safeNowMs) / 60_000));
+      availableAt = new Date(availMs).toISOString();
+    }
+  }
+
+  let eligible = true;
+  let reason = null;
+  if (isRevoked) {
+    eligible = false;
+    reason = 'device_revoked';
+  } else if (activeVip || activeGrant) {
+    eligible = false;
+    reason = 'vip_active';
+  } else if (!rewardEnabled) {
+    eligible = false;
+    reason = 'reward_disabled';
+  } else if (cooldownMinutes > 0) {
+    eligible = false;
+    reason = 'reward_cooldown';
+  } else if (remainingToday <= 0) {
+    eligible = false;
+    reason = 'device_daily_cap';
+  } else if (cleanIpHash && ipCountToday >= maxPerIpPerDay) {
+    eligible = false;
+    reason = 'ip_daily_cap';
+  }
+
+  return {
+    eligible,
+    reason,
+    isRevoked,
+    revocation,
+    blacklistEntry,
+    activeVip: Boolean(activeVip),
+    activeGrant: activeGrant || null,
+    latestGrant: latestGrant || null,
+    cooldownMinutes,
+    availableAt,
+    devCountToday,
+    ipCountToday,
+    remainingToday,
+    maxPerDevicePerDay,
+    maxPerIpPerDay,
+  };
+}
+
+export function cleanupExpiredRewardArtifacts({
+  nowMs = Date.now(),
+  retentionDays = 7,
+  artifactRetentionDays = 90,
+} = {}) {
   const safeNowMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
   const safeRetentionDays = Math.max(1, Math.min(90, Number.parseInt(String(retentionDays), 10) || 7));
+  const safeArtifactRetentionDays = Math.max(
+    safeRetentionDays,
+    Math.min(365, Number.parseInt(String(artifactRetentionDays), 10) || 90)
+  );
   const nowStr = new Date(safeNowMs).toISOString();
   const sessionExpiryCutoffIso = new Date(safeNowMs - 10 * 60_000).toISOString();
   const sessionExpiryCutoffMs = safeNowMs - 10 * 60_000;
   const pruneCutoffIso = new Date(safeNowMs - safeRetentionDays * 86_400_000).toISOString();
   const pruneCutoffMs = safeNowMs - safeRetentionDays * 86_400_000;
+  const artifactCutoffIso = new Date(safeNowMs - safeArtifactRetentionDays * 86_400_000).toISOString();
+  const artifactCutoffMs = safeNowMs - safeArtifactRetentionDays * 86_400_000;
 
-  return tx(() => {
+  const stats = tx(() => {
     const liftedRes = run(
       `UPDATE blacklisted_devices
        SET lifted_at = COALESCE(lifted_at, ?)
@@ -952,6 +1094,14 @@ export function cleanupExpiredRewardArtifacts({ nowMs = Date.now(), retentionDay
        SET status = 'expired'
        WHERE status = 'started' AND created_at <= ?`,
       sessionExpiryCutoffMs
+    );
+
+    const expiredDailyPassesRes = run(
+      `UPDATE daily_passes
+       SET pass_expires_at = 0, updated_at = ?
+       WHERE pass_expires_at > 0 AND pass_expires_at <= ?`,
+      safeNowMs,
+      safeNowMs
     );
 
     const revokedGrantSyncRes = run(
@@ -1010,18 +1160,79 @@ export function cleanupExpiredRewardArtifacts({ nowMs = Date.now(), retentionDay
       pruneCutoffMs
     );
 
+    const prunedClaimedRewardSessionsRes = run(
+      `DELETE FROM reward_sessions WHERE status = 'claimed' AND created_at < ?`,
+      artifactCutoffIso
+    );
+
+    const prunedCompletedDailySessionsRes = run(
+      `DELETE FROM daily_ad_sessions WHERE status = 'completed' AND created_at < ?`,
+      artifactCutoffMs
+    );
+
+    const prunedOldGrantsRes = run(
+      `DELETE FROM reward_grants
+       WHERE expires_at < ?
+         AND granted_at < ?
+         AND (revoked_at IS NULL OR revoked_at < ?)`,
+      artifactCutoffIso,
+      artifactCutoffIso,
+      artifactCutoffIso
+    );
+
+    const prunedOldDailyPassesRes = run(
+      `DELETE FROM daily_passes
+       WHERE updated_at < ?
+         AND (last_fail_grant_at IS NULL OR last_fail_grant_at < ?)`,
+      artifactCutoffMs,
+      artifactCutoffMs
+    );
+
+    const prunedLiftedBlacklistsRes = run(
+      `DELETE FROM blacklisted_devices
+       WHERE lifted_at IS NOT NULL
+         AND lifted_at < ?
+         AND device_hash NOT IN (SELECT DISTINCT device_hash FROM reward_grants)`,
+      artifactCutoffIso
+    );
+
     return {
       autoLiftedBans: Number(liftedRes.changes || 0),
       expiredRewardSessions: Number(staleRewardSessionsRes.changes || 0),
       expiredDailySessions: Number(staleDailySessionsRes.changes || 0),
+      expiredDailyPasses: Number(expiredDailyPassesRes.changes || 0),
       revokedLingeringGrants: Number(revokedGrantSyncRes.changes || 0),
       expiredBlacklistedSessions:
         Number(blacklistedRewardSessionsRes.changes || 0) + Number(blacklistedDailySessionsRes.changes || 0),
       invalidatedBlacklistedDailyPasses: Number(blacklistedDailyPassRes.changes || 0),
       prunedOldSessions:
         Number(prunedRewardSessionsRes.changes || 0) + Number(prunedDailySessionsRes.changes || 0),
+      prunedOldArtifacts:
+        Number(prunedClaimedRewardSessionsRes.changes || 0) +
+        Number(prunedCompletedDailySessionsRes.changes || 0) +
+        Number(prunedOldGrantsRes.changes || 0) +
+        Number(prunedOldDailyPassesRes.changes || 0) +
+        Number(prunedLiftedBlacklistsRes.changes || 0),
+      ranAt: nowStr,
     };
   });
+
+  lastRewardArtifactCleanupMs = Math.max(lastRewardArtifactCleanupMs, safeNowMs);
+  return stats;
+}
+
+export function maybeCleanupExpiredRewardArtifacts({
+  minIntervalMs = 5 * 60_000,
+  nowMs = Date.now(),
+  retentionDays = 7,
+  artifactRetentionDays = 90,
+} = {}) {
+  const safeNowMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const interval = Math.max(10_000, Number(minIntervalMs) || 5 * 60_000);
+  if (lastRewardArtifactCleanupMs > 0 && safeNowMs - lastRewardArtifactCleanupMs < interval) {
+    return null;
+  }
+  return cleanupExpiredRewardArtifacts({ nowMs: safeNowMs, retentionDays, artifactRetentionDays });
 }
 
 export function listBlacklistedDevices({ activeOnly = true, limit = 50 } = {}) {
@@ -1046,4 +1257,5 @@ export function listBlacklistedDevices({ activeOnly = true, limit = 50 } = {}) {
     safeLimit
   );
 }
+
 

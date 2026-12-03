@@ -23,6 +23,7 @@ import {
   claimOrderVip,
   checkActivationLockout,
   recordActivationAttempt,
+  cleanupExpiredRewardArtifacts,
 } from './redeem.js';
 import { ingestSms, ingestEmail, pollBinance, addLedger, addManualLedger, listLedger } from './ledger.js';
 import { processOutbox, requeueEmail, getMailHealth, verifySmtpConnection } from './mailer.js';
@@ -557,14 +558,16 @@ export function createApp() {
     console.error('[error]', err);
     res.status(500).json({ error: { code: 'server_error', message: 'Something went wrong. Please try again.' } });
   });
+  try { cleanupExpiredRewardArtifacts(); } catch {}
   return app;
 }
 
-/** Background jobs: reconcile, expire, poll Binance, deliver e-mail. */
+/** Background jobs: reconcile, expire, cleanup expired reward artifacts, poll Binance, deliver e-mail. */
 export function startJobs() {
   const every = (ms, fn, label) => setInterval(async () => { try { await fn(); } catch (e) { console.error(`[job:${label}]`, e.message); } }, ms).unref();
   every(30_000, () => { reconcilePending(); expireOld(); }, 'reconcile');
   every(20_000, () => processOutbox(), 'outbox');
+  every(15 * 60_000, () => cleanupExpiredRewardArtifacts(), 'rewardCleanup');
   if (config.binance.key && config.binance.secret) every(config.binance.pollSeconds * 1000, () => pollBinance(), 'binance');
   else console.warn('[binance] BINANCE_API_KEY/SECRET not set – Binance Pay orders will wait for manual ledger entry');
 }

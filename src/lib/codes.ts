@@ -5,6 +5,15 @@ import {
   normalizeCodeForServer,
   redeemCode,
 } from './mrsVip';
+import {
+  ENTITLEMENT_STORAGE_KEYS,
+  clearVipCookieAndRuntimeFlag,
+  isReferralRewardCode,
+  isRejectedLegacyRewardCode,
+  isRewardAdFreeCode,
+  isRewardEntitlementRecord,
+  setVipCookieAndRuntimeFlag,
+} from './rewardEntitlement';
 
 export function getBrowserFingerprint(): string {
   try {
@@ -143,22 +152,13 @@ export function getStoredAdFreeState(): AdFreeState {
   };
 
   try {
-    const isRewardRevoked = localStorage.getItem('mrs_reward_revoked') === '1';
+    const isRewardRevoked = localStorage.getItem(ENTITLEMENT_STORAGE_KEYS.revoked) === '1';
     const entitlement = getCachedEntitlement();
-    const isRewardEntitlement = Boolean(
-      entitlement &&
-      (entitlement.plan === 'reward1h' ||
-        entitlement.plan === 'sponsor_reward' ||
-        (entitlement as any).kind === 'reward' ||
-        (entitlement as any).kind === 'sponsor_reward')
-    );
+    const isRewardEntitlement = isRewardEntitlementRecord(entitlement);
     if (isRewardRevoked && isRewardEntitlement) {
-      try { localStorage.removeItem('mrs_vip_entitlement'); } catch {}
+      try { localStorage.removeItem(ENTITLEMENT_STORAGE_KEYS.entitlement); } catch {}
     } else if (entitlement && entitlement.active && entitlement.expiresAt && Date.parse(entitlement.expiresAt) > Date.now()) {
-      try {
-        document.cookie = `mrs_vip_active=1; max-age=2592000; path=/; SameSite=Lax`;
-        if (typeof window !== 'undefined') (window as any).__MRS_IS_VIP = true;
-      } catch {}
+      setVipCookieAndRuntimeFlag(entitlement.expiresAt);
       const isReward1h = isRewardEntitlement;
       const durMonths = isReward1h
         ? 0
@@ -181,7 +181,7 @@ export function getStoredAdFreeState(): AdFreeState {
     }
 
     // Legacy referral / server-backed state (never honor click-reward SPONSOR_REWARD_VIP)
-    const raw = localStorage.getItem('shahintv_adfree_activation');
+    const raw = localStorage.getItem(ENTITLEMENT_STORAGE_KEYS.adFree);
     if (!raw) return emptyState;
 
     const data: AdFreeState & { revoked?: boolean; status?: string } = JSON.parse(raw);
@@ -193,18 +193,15 @@ export function getStoredAdFreeState(): AdFreeState {
     if (
       statusLower === 'revoked' ||
       statusLower === 'expired' ||
-      (isRewardRevoked && (upperDataCode === 'REWARD_1H_VIP' || upperDataCode === 'SPONSOR_REWARD_VIP'))
+      isRejectedLegacyRewardCode(upperDataCode) ||
+      (isRewardRevoked && isRewardAdFreeCode(upperDataCode))
     ) {
-      localStorage.removeItem('shahintv_adfree_activation');
-      return emptyState;
-    }
-    if (data.code === 'SPONSOR_REWARD_VIP') {
-      localStorage.removeItem('shahintv_adfree_activation');
+      localStorage.removeItem(ENTITLEMENT_STORAGE_KEYS.adFree);
       return emptyState;
     }
 
     if (data.deviceId && data.deviceId !== deviceId) {
-      localStorage.removeItem('shahintv_adfree_activation');
+      localStorage.removeItem(ENTITLEMENT_STORAGE_KEYS.adFree);
       return emptyState;
     }
 
@@ -213,19 +210,12 @@ export function getStoredAdFreeState(): AdFreeState {
 
     if (!Number.isNaN(expiry.getTime()) && now < expiry) {
       // Honor explicit referral / Camellia reward passes or server-backed sponsor/VIP passes paired with cached entitlement
-      const upperCode = String(data.code || '').trim().toUpperCase();
-      const isReferralReward =
-        upperCode.startsWith('REFERRAL_') ||
-        upperCode.startsWith('REF-WELCOME-') ||
-        upperCode.startsWith('CAMELLIA-REWARD-');
+      const isReferralReward = isReferralRewardCode(upperDataCode);
       if (!isReferralReward && !entitlement) {
         return emptyState;
       }
       if (!isReferralReward && entitlement?.token) {
-        try {
-          document.cookie = `mrs_vip_active=1; max-age=2592000; path=/; SameSite=Lax`;
-          if (typeof window !== 'undefined') (window as any).__MRS_IS_VIP = true;
-        } catch {}
+        setVipCookieAndRuntimeFlag(entitlement.expiresAt || data.expiryDate);
       }
       return {
         ...data,
@@ -235,17 +225,11 @@ export function getStoredAdFreeState(): AdFreeState {
       };
     }
 
-    localStorage.removeItem('shahintv_adfree_activation');
-    try {
-      document.cookie = 'mrs_vip_active=0; max-age=0; path=/; SameSite=Lax';
-      if (typeof window !== 'undefined') (window as any).__MRS_IS_VIP = false;
-    } catch {}
+    localStorage.removeItem(ENTITLEMENT_STORAGE_KEYS.adFree);
+    clearVipCookieAndRuntimeFlag();
     return emptyState;
   } catch {
-    try {
-      document.cookie = 'mrs_vip_active=0; max-age=0; path=/; SameSite=Lax';
-      if (typeof window !== 'undefined') (window as any).__MRS_IS_VIP = false;
-    } catch {}
+    clearVipCookieAndRuntimeFlag();
     return emptyState;
   }
 }
@@ -292,13 +276,8 @@ export async function activateAdFreeCode(
         expiryDate: redeemRes.expiresAt,
         durationMonths: duration,
       };
-      localStorage.setItem('shahintv_adfree_activation', JSON.stringify(newState));
-      try {
-        const expMs = new Date(redeemRes.expiresAt).getTime();
-        const maxAgeSec = Math.max(3600, Math.round((expMs - Date.now()) / 1000));
-        document.cookie = `mrs_vip_active=1; max-age=${maxAgeSec}; path=/; SameSite=Lax`;
-        if (typeof window !== 'undefined') (window as any).__MRS_IS_VIP = true;
-      } catch {}
+      localStorage.setItem(ENTITLEMENT_STORAGE_KEYS.adFree, JSON.stringify(newState));
+      setVipCookieAndRuntimeFlag(redeemRes.expiresAt);
       return {
         success: true,
         message: `VIP mode activated (${redeemRes.planLabel || `${duration} Month`}). Expires on ${new Date(redeemRes.expiresAt).toLocaleDateString()}.`,

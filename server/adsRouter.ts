@@ -4,13 +4,16 @@ import { db, get, all, run, nowIso, tx } from './mrs-iptv-backend/src/db.js';
 import {
   blacklistDevice,
   cleanupExpiredRewardArtifacts,
+  evaluateRewardDeviceEligibility,
   expireOpenSessionsForDevice,
+  expireStaleRewardSessionIfNeeded,
   getDeviceBlacklistEntry,
   getDeviceRevocationStatus,
   getDhakaDayWindow,
   hashDevice,
   issueDailyPassToken,
   listBlacklistedDevices,
+  maybeCleanupExpiredRewardArtifacts,
   resolveRequestTier,
   sanitizeDeviceId,
   signToken,
@@ -1153,6 +1156,11 @@ export function createAdsRouter() {
 
   // 2. Daily Free TV Gate Endpoints (/api/daily/*)
   router.get('/api/daily/status', rateLimitDaily, (req: Request, res: Response) => {
+    try {
+      maybeCleanupExpiredRewardArtifacts();
+    } catch {
+      // Non-fatal opportunistic cleanup
+    }
     const { deviceId } = extractTokensAndDevice(req);
     const cleanDevice = sanitizeDeviceId(deviceId);
     const resolved = resolveRequestTierFromRequest(req);
@@ -2076,95 +2084,39 @@ export function createAdsRouter() {
     const devHash = hashDevice(deviceId);
     const ipHash = hashClientIp(getTrustedClientIp(req));
     const nowMs = Date.now();
-    const now = new Date(nowMs).toISOString();
-    const dayAgoIso = new Date(nowMs - 86_400_000).toISOString();
+    try {
+      maybeCleanupExpiredRewardArtifacts({ nowMs });
+    } catch {
+      // Non-fatal opportunistic cleanup
+    }
 
-    const blacklistEntry = getDeviceBlacklistEntry(devHash);
-    const revocation = getDeviceRevocationStatus(devHash);
-    const isRevoked = revocation.revoked;
-
-    const activeGrant = isRevoked
-      ? undefined
-      : (get(
-          `SELECT id, network, granted_at, expires_at FROM reward_grants
-           WHERE device_hash = ? AND revoked_at IS NULL AND expires_at > ?
-           ORDER BY id DESC LIMIT 1`,
-          devHash,
-          now
-        ) as { id: number; network: string; granted_at: string; expires_at: string } | undefined);
-
-    const latestGrant = get(
-      `SELECT expires_at, revoked_at FROM reward_grants
-       WHERE device_hash = ? ORDER BY id DESC LIMIT 1`,
-      devHash
-    ) as { expires_at: string; revoked_at: string | null } | undefined;
-
-    const devDayRow = get(
-      `SELECT COUNT(*) AS cnt FROM reward_grants WHERE device_hash = ? AND granted_at >= ?`,
-      devHash,
-      dayAgoIso
-    ) as { cnt: number };
-    const ipDayRow = get(
-      `SELECT COUNT(*) AS cnt FROM reward_grants WHERE ip_hash = ? AND granted_at >= ?`,
+    const eligibility = evaluateRewardDeviceEligibility({
+      deviceHash: devHash,
       ipHash,
-      dayAgoIso
-    ) as { cnt: number };
-
-    const maxPerDevicePerDay = Number(rewardsCfg.maxPerDevicePerDay || 3);
-    const maxPerIpPerDay = Number(rewardsCfg.maxPerIpPerDay || 6);
-    const devCountToday = Number(devDayRow?.cnt || 0);
-    const ipCountToday = Number(ipDayRow?.cnt || 0);
-    const remainingToday = Math.max(0, maxPerDevicePerDay - devCountToday);
-
-    let cooldownMinutes = 0;
-    let availableAt: string | null = null;
-    if (!activeGrant && latestGrant && !latestGrant.revoked_at && !isRevoked) {
-      const cooldownMs = Math.max(0, Number(rewardsCfg.cooldownMinutes || 180)) * 60_000;
-      const availMs = Date.parse(latestGrant.expires_at) + cooldownMs;
-      if (cooldownMs > 0 && nowMs < availMs) {
-        cooldownMinutes = Math.max(1, Math.ceil((availMs - nowMs) / 60_000));
-        availableAt = new Date(availMs).toISOString();
-      }
-    }
-
-    let eligible = true;
-    let reason: string | null = null;
-    if (isRevoked) {
-      eligible = false;
-      reason = 'device_revoked';
-    } else if (activeVip || activeGrant) {
-      eligible = false;
-      reason = 'vip_active';
-    } else if (!rewardEnabled) {
-      eligible = false;
-      reason = 'reward_disabled';
-    } else if (cooldownMinutes > 0) {
-      eligible = false;
-      reason = 'reward_cooldown';
-    } else if (remainingToday <= 0) {
-      eligible = false;
-      reason = 'device_daily_cap';
-    } else if (ipCountToday >= maxPerIpPerDay) {
-      eligible = false;
-      reason = 'ip_daily_cap';
-    }
+      rewardsCfg,
+      rewardEnabled,
+      activeVip,
+      nowMs,
+    });
 
     return res.json({
       ok: true,
       data: {
-        eligible,
-        reason,
-        revoked: isRevoked,
-        blacklisted: isRevoked,
-        blacklistReason: blacklistEntry?.reason || (isRevoked ? revocation.reason : null),
-        blacklistExpiresAt: blacklistEntry?.expires_at || null,
-        activeVip,
-        activeGrant: Boolean(activeGrant),
-        activeExpiresAt: activeGrant?.expires_at || null,
-        cooldownMinutes,
-        availableAt,
-        remainingToday,
-        maxPerDevicePerDay,
+        eligible: eligibility.eligible,
+        reason: eligibility.reason,
+        revoked: eligibility.isRevoked,
+        blacklisted: eligibility.isRevoked,
+        blacklistReason:
+          eligibility.blacklistEntry?.reason ||
+          (eligibility.isRevoked ? eligibility.revocation.reason : null),
+        blacklistExpiresAt: eligibility.blacklistEntry?.expires_at || null,
+        activeVip: eligibility.activeVip,
+        activeGrant: Boolean(eligibility.activeGrant),
+        activeExpiresAt: eligibility.activeGrant?.expires_at || null,
+        cooldownMinutes: eligibility.cooldownMinutes,
+        availableAt: eligibility.availableAt,
+        remainingToday: eligibility.remainingToday,
+        maxPerDevicePerDay: eligibility.maxPerDevicePerDay,
         durationMinutes: Number(rewardsCfg.durationMinutes || 60),
         minWatchMs: Math.max(1000, Number(rewardsCfg.minWatchMs ?? 15000)),
         unlocksVipChannels: Boolean(rewardsCfg.unlocksVipChannels ?? true),
@@ -2236,7 +2188,8 @@ export function createAdsRouter() {
       }
     }
 
-    if (isVipRequest(req)) {
+    const activeVip = isVipRequest(req);
+    if (activeVip) {
       return res.status(409).json({
         ok: false,
         data: null,
@@ -2245,8 +2198,20 @@ export function createAdsRouter() {
     }
 
     const devHash = hashDevice(deviceId);
-    const startRevocation = getDeviceRevocationStatus(devHash);
-    if (startRevocation.revoked) {
+    const ipHash = hashClientIp(getTrustedClientIp(req));
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
+
+    const eligibility = evaluateRewardDeviceEligibility({
+      deviceHash: devHash,
+      ipHash,
+      rewardsCfg,
+      rewardEnabled: rewardResolution.rewardAvailableForUsers,
+      activeVip,
+      nowMs,
+    });
+
+    if (eligibility.isRevoked) {
       expireOpenSessionsForDevice(devHash);
       return res.status(403).json({
         ok: false,
@@ -2254,63 +2219,33 @@ export function createAdsRouter() {
         error: { code: 'device_revoked', message: 'Reward access for this device has been revoked due to policy limits.' },
       });
     }
-    const ipHash = hashClientIp(getTrustedClientIp(req));
-    const nowMs = Date.now();
-    const now = new Date(nowMs).toISOString();
 
-    const activeGrant = get(
-      `SELECT id, expires_at FROM reward_grants
-       WHERE device_hash = ? AND revoked_at IS NULL AND expires_at > ?
-       ORDER BY id DESC LIMIT 1`,
-      devHash,
-      now
-    ) as { id: number; expires_at: string } | undefined;
-
-    if (activeGrant) {
+    if (eligibility.activeGrant) {
       return res.status(409).json({
         ok: false,
         data: null,
         error: {
           code: 'already_active_reward',
           message: 'You already have an active 1-hour free VIP pass.',
-          expiresAt: activeGrant.expires_at,
+          expiresAt: eligibility.activeGrant.expires_at,
         },
       });
     }
 
-    const latestGrant = get(
-      `SELECT expires_at, revoked_at FROM reward_grants
-       WHERE device_hash = ? ORDER BY id DESC LIMIT 1`,
-      devHash
-    ) as { expires_at: string; revoked_at: string | null } | undefined;
-
-    if (latestGrant && !latestGrant.revoked_at) {
-      const cooldownMs = Math.max(0, Number(rewardsCfg.cooldownMinutes || 180)) * 60_000;
-      const availableAtMs = Date.parse(latestGrant.expires_at) + cooldownMs;
-      if (cooldownMs > 0 && nowMs < availableAtMs) {
-        const waitMinutes = Math.max(1, Math.ceil((availableAtMs - nowMs) / 60_000));
-        return res.status(429).json({
-          ok: false,
-          data: null,
-          error: {
-            code: 'reward_cooldown',
-            message: `Cooldown active. You can watch another rewarded ad in ${waitMinutes} minute(s).`,
-            retryAfterMinutes: waitMinutes,
-            availableAt: new Date(availableAtMs).toISOString(),
-          },
-        });
-      }
+    if (eligibility.cooldownMinutes > 0 && eligibility.availableAt) {
+      return res.status(429).json({
+        ok: false,
+        data: null,
+        error: {
+          code: 'reward_cooldown',
+          message: `Cooldown active. You can watch another rewarded ad in ${eligibility.cooldownMinutes} minute(s).`,
+          retryAfterMinutes: eligibility.cooldownMinutes,
+          availableAt: eligibility.availableAt,
+        },
+      });
     }
 
-    const dayAgoIso = new Date(nowMs - 86_400_000).toISOString();
-    const hourAgoIso = new Date(nowMs - 3_600_000).toISOString();
-
-    const devDayRow = get(
-      `SELECT COUNT(*) AS cnt FROM reward_grants WHERE device_hash = ? AND granted_at >= ?`,
-      devHash,
-      dayAgoIso
-    ) as { cnt: number };
-    if ((devDayRow?.cnt || 0) >= (rewardsCfg.maxPerDevicePerDay || 3)) {
+    if (eligibility.remainingToday <= 0) {
       return res.status(429).json({
         ok: false,
         data: null,
@@ -2322,12 +2257,7 @@ export function createAdsRouter() {
       });
     }
 
-    const ipDayRow = get(
-      `SELECT COUNT(*) AS cnt FROM reward_grants WHERE ip_hash = ? AND granted_at >= ?`,
-      ipHash,
-      dayAgoIso
-    ) as { cnt: number };
-    if ((ipDayRow?.cnt || 0) >= (rewardsCfg.maxPerIpPerDay || 6)) {
+    if (eligibility.ipCountToday >= eligibility.maxPerIpPerDay) {
       return res.status(429).json({
         ok: false,
         data: null,
@@ -2339,6 +2269,7 @@ export function createAdsRouter() {
       });
     }
 
+    const hourAgoIso = new Date(nowMs - 3_600_000).toISOString();
     const ipHourStartsRow = get(
       `SELECT COUNT(*) AS cnt FROM reward_sessions WHERE ip_hash = ? AND created_at >= ?`,
       ipHash,
@@ -2495,16 +2426,15 @@ export function createAdsRouter() {
         }
 
         const nowMs = Date.now();
-        const createdMs = Date.parse(session.created_at);
-        if (Number.isNaN(createdMs) || nowMs - createdMs > 10 * 60_000) {
-          run("UPDATE reward_sessions SET status='expired' WHERE id=?", session.id);
+        const expiryState = expireStaleRewardSessionIfNeeded(session, { maxAgeMs: 10 * 60_000, nowMs });
+        if (expiryState.expired) {
           return {
             ok: false as const,
             error: new AdPolicyValidationError(410, 'session_expired', 'Reward session expired (older than 10 minutes).'),
           };
         }
 
-        const elapsedMs = nowMs - createdMs;
+        const elapsedMs = expiryState.elapsedMs;
         if (elapsedMs < minWatchMs) {
           const remainingMs = Math.max(1, minWatchMs - elapsedMs);
           return {
@@ -2793,9 +2723,8 @@ export function createAdsRouter() {
         error: { code: 'nonce_already_used', message: 'This reward session has already been claimed.' },
       });
     }
-    const createdMs = Date.parse(session.created_at);
-    if (Number.isNaN(createdMs) || Date.now() - createdMs > 10 * 60_000) {
-      run("UPDATE reward_sessions SET status='expired' WHERE id = ?", session.id);
+    const staleCheck = expireStaleRewardSessionIfNeeded(session, { maxAgeMs: 10 * 60_000 });
+    if (staleCheck.expired) {
       return res.status(410).json({
         ok: false,
         data: null,
@@ -3086,6 +3015,49 @@ export function createAdsRouter() {
   };
   router.post('/admin/rewards/toggle', requireAdmin, rewardsToggleHandler);
   router.post('/api/admin/rewards/toggle', requireAdmin, rewardsToggleHandler);
+
+  const rewardsCleanupHandler = (req: Request, res: Response) => {
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+    const retentionDaysRaw = body.retentionDays ?? req.query.retentionDays;
+    const artifactRetentionDaysRaw = body.artifactRetentionDays ?? req.query.artifactRetentionDays;
+
+    let retentionDays = 7;
+    if (retentionDaysRaw !== undefined && retentionDaysRaw !== null && retentionDaysRaw !== '') {
+      const parsed = Number.parseInt(String(retentionDaysRaw), 10);
+      if (!Number.isFinite(parsed) || parsed < 1 || parsed > 90) {
+        return res.status(400).json({
+          ok: false,
+          data: null,
+          error: { code: 'invalid_retention_days', message: 'retentionDays must be an integer between 1 and 90.' },
+        });
+      }
+      retentionDays = parsed;
+    }
+
+    let artifactRetentionDays = 90;
+    if (artifactRetentionDaysRaw !== undefined && artifactRetentionDaysRaw !== null && artifactRetentionDaysRaw !== '') {
+      const parsed = Number.parseInt(String(artifactRetentionDaysRaw), 10);
+      if (!Number.isFinite(parsed) || parsed < 7 || parsed > 365) {
+        return res.status(400).json({
+          ok: false,
+          data: null,
+          error: {
+            code: 'invalid_artifact_retention_days',
+            message: 'artifactRetentionDays must be an integer between 7 and 365.',
+          },
+        });
+      }
+      artifactRetentionDays = parsed;
+    }
+
+    const cleanupResult = cleanupExpiredRewardArtifacts({
+      retentionDays,
+      artifactRetentionDays,
+    });
+    return res.json({ ok: true, data: cleanupResult, error: null });
+  };
+  router.post('/admin/rewards/cleanup', requireAdmin, rewardsCleanupHandler);
+  router.post('/api/admin/rewards/cleanup', requireAdmin, rewardsCleanupHandler);
 
   return router;
 }
