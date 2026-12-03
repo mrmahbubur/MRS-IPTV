@@ -10,6 +10,13 @@ import { config, PLANS } from './config.js';
 import { get, all, run, tx, nowIso, audit } from './db.js';
 import { addMonths, isValidCodeFormat } from './codes.js';
 import { normalizeEmail } from './validators.js';
+import {
+  parseTimestampMs,
+  isTimestampExpired,
+  evaluateSessionExpiration,
+} from '../../../src/lib/timestampHelper.js';
+
+export { parseTimestampMs, isTimestampExpired, evaluateSessionExpiration };
 
 const b64u = (b) => Buffer.from(b).toString('base64url');
 export const DEVICE_ID_REGEX = /^[A-Za-z0-9_-]{12,128}$/;
@@ -226,7 +233,7 @@ export function redeem({ code, deviceId }) {
     }
 
     // already redeemed
-    if (Date.parse(row.expires_at) <= Date.now()) {
+    if (isTimestampExpired(row.expires_at)) {
       return fail(410, 'expired', 'This pass has expired. Get a new VIP Pass to continue.', 'EXPIRED');
     }
     if (!row.device_id) {
@@ -385,7 +392,7 @@ export function activatePass({ code, email, deviceId, deviceLabel = 'Web Browser
     }
 
     const effectiveExpiresAt = ent?.ends_at || row.expires_at;
-    if (!effectiveExpiresAt || Date.parse(effectiveExpiresAt) <= Date.now()) {
+    if (!effectiveExpiresAt || isTimestampExpired(effectiveExpiresAt)) {
       return fail(410, 'EXPIRED', 'This VIP Pass has expired. Renew your plan to continue.');
     }
 
@@ -459,7 +466,7 @@ export function checkEntitlement({ token, deviceId }) {
   if (!p || !cleanDeviceId || p.dev !== hashDevice(cleanDeviceId)) {
     return fail(401, 'invalid_token', 'Invalid pass token', 'INVALID_CODE');
   }
-  if (p.exp !== undefined && Number(p.exp) * 1000 <= Date.now()) {
+  if (p.exp !== undefined && isTimestampExpired(Number(p.exp) * 1000)) {
     return fail(410, 'expired', 'This pass token has expired', 'EXPIRED');
   }
   deviceId = cleanDeviceId;
@@ -478,16 +485,16 @@ export function checkEntitlement({ token, deviceId }) {
       return fail(401, 'invalid_token', 'Invalid daily pass token', 'INVALID_CODE');
     }
     if (p.dayEndAt !== undefined && p.dayEndAt !== null) {
-      const dayEndMs = Date.parse(String(p.dayEndAt));
+      const dayEndMs = parseTimestampMs(String(p.dayEndAt));
       if (Number.isNaN(dayEndMs)) {
         return fail(401, 'invalid_token', 'Invalid daily pass token', 'INVALID_CODE');
       }
-      if (dayEndMs <= Date.now()) {
+      if (isTimestampExpired(dayEndMs)) {
         return fail(410, 'expired', 'Your daily free TV pass has expired', 'EXPIRED');
       }
     }
     const row = get('SELECT * FROM daily_passes WHERE device_hash=? AND day=?', p.dev, dayStr);
-    if (!row || !row.pass_expires_at || Number(row.pass_expires_at) <= Date.now()) {
+    if (!row || !row.pass_expires_at || isTimestampExpired(Number(row.pass_expires_at))) {
       return fail(410, 'expired', 'Your daily free TV pass has expired', 'EXPIRED');
     }
     if (Number(row.ads_done || 0) <= 0 && Number(row.fail_grants_used || 0) <= 0) {
@@ -525,7 +532,7 @@ export function checkEntitlement({ token, deviceId }) {
     if (!grant || grant.revoked_at) {
       return fail(403, 'not_active', 'Reward pass is no longer active', 'REVOKED');
     }
-    if (Date.parse(grant.expires_at) <= Date.now()) {
+    if (isTimestampExpired(grant.expires_at)) {
       return fail(410, 'expired', 'Your 1-hour free VIP pass has expired', 'EXPIRED');
     }
     const resolvedPlan = p.plan === 'sponsor_reward' ? 'sponsor_reward' : 'reward1h';
@@ -557,7 +564,7 @@ export function checkEntitlement({ token, deviceId }) {
   if (p.eid) {
     const ent = get('SELECT * FROM entitlements WHERE id=? AND active=1', p.eid);
     if (!ent) return fail(403, 'not_active', 'This subscription is no longer active', 'REVOKED');
-    if (Date.parse(ent.ends_at) <= Date.now()) return fail(410, 'expired', 'This pass has expired', 'EXPIRED');
+    if (isTimestampExpired(ent.ends_at)) return fail(410, 'expired', 'This pass has expired', 'EXPIRED');
     const devRow = get('SELECT id FROM devices WHERE entitlement_id=? AND device_hash=?', ent.id, p.dev);
     if (!devRow) return fail(403, 'device_removed', 'This device was removed from the account', 'DEVICE_LIMIT');
     run('UPDATE devices SET last_seen=? WHERE id=?', nowIso(), devRow.id);
@@ -576,7 +583,7 @@ export function checkEntitlement({ token, deviceId }) {
   }
 
   if (row.device_id !== deviceId) return fail(403, 'not_active', 'This pass is no longer active', 'DEVICE_LIMIT');
-  if (Date.parse(row.expires_at) <= Date.now()) return fail(410, 'expired', 'This pass has expired', 'EXPIRED');
+  if (isTimestampExpired(row.expires_at)) return fail(410, 'expired', 'This pass has expired', 'EXPIRED');
   return { ok: true, ...entitlement(row, deviceId) };
 }
 
@@ -697,7 +704,7 @@ export function claimOrderVip({ orderId, deviceId }) {
     if (!row) return fail(404, 'not_found', 'VIP code record not found');
     if (row.status === 'revoked') return fail(403, 'revoked', 'This code has been disabled. Contact support.');
     if (row.status !== 'redeemed') return fail(409, 'not_active', 'Pass is not active yet.');
-    if (Date.parse(row.expires_at) <= Date.now()) {
+    if (isTimestampExpired(row.expires_at)) {
       return fail(410, 'expired', 'This pass has expired. Get a new VIP Pass to continue.');
     }
 
@@ -725,11 +732,8 @@ export function getDeviceBlacklistEntry(deviceHash) {
     cleanHash
   );
   if (!row) return null;
-  if (row.expires_at) {
-    const expMs = Date.parse(row.expires_at);
-    if (Number.isFinite(expMs) && expMs <= Date.now()) {
-      return null;
-    }
+  if (row.expires_at && isTimestampExpired(row.expires_at)) {
+    return null;
   }
   return row;
 }
@@ -924,50 +928,73 @@ export function unblacklistDevice(deviceHash, actor = 'admin') {
 
 let lastRewardArtifactCleanupMs = 0;
 
+function expireStaleSessionRecord(
+  session,
+  {
+    tableName,
+    activeStatuses,
+    terminalStatuses,
+    requirePositiveTimestamp = false,
+    maxAgeMs = 10 * 60_000,
+    nowMs = Date.now(),
+  }
+) {
+  if (!session || typeof session !== 'object') {
+    return { expired: false, invalidated: false, createdMs: NaN, elapsedMs: NaN, expiresAtMs: NaN };
+  }
+  const evaluation = evaluateSessionExpiration(session.created_at, {
+    maxAgeMs,
+    nowMs,
+    status: session.status,
+    activeStatuses,
+    terminalStatuses,
+    requirePositiveTimestamp,
+  });
+  let invalidated = false;
+  if (evaluation.shouldInvalidate && session.id !== undefined && session.id !== null) {
+    const placeholders = activeStatuses.map(() => '?').join(', ');
+    const updateRes = run(
+      `UPDATE ${tableName} SET status = 'expired' WHERE id = ? AND status IN (${placeholders})`,
+      session.id,
+      ...activeStatuses
+    );
+    invalidated = Number(updateRes?.changes || 0) > 0;
+  }
+  return {
+    expired: evaluation.expired,
+    invalidated,
+    createdMs: evaluation.createdMs,
+    elapsedMs: evaluation.elapsedMs,
+    expiresAtMs: evaluation.expiresAtMs,
+  };
+}
+
 export function expireStaleRewardSessionIfNeeded(
   session,
   { maxAgeMs = 10 * 60_000, nowMs = Date.now() } = {}
 ) {
-  if (!session || typeof session !== 'object') {
-    return { expired: false, createdMs: NaN, elapsedMs: NaN };
-  }
-  const createdMs = Date.parse(session.created_at);
-  const elapsedMs = Number.isFinite(createdMs) ? nowMs - createdMs : NaN;
-  const isStale = !Number.isFinite(createdMs) || elapsedMs > maxAgeMs;
-  if (isStale && (session.status === 'started' || session.status === 'verified')) {
-    run(
-      `UPDATE reward_sessions SET status = 'expired' WHERE id = ? AND status IN ('started', 'verified')`,
-      session.id
-    );
-  }
-  return {
-    expired: session.status === 'expired' || isStale,
-    createdMs,
-    elapsedMs,
-  };
+  return expireStaleSessionRecord(session, {
+    tableName: 'reward_sessions',
+    activeStatuses: ['started', 'verified'],
+    terminalStatuses: ['claimed'],
+    requirePositiveTimestamp: false,
+    maxAgeMs,
+    nowMs,
+  });
 }
 
 export function expireStaleDailySessionIfNeeded(
   session,
   { maxAgeMs = 10 * 60_000, nowMs = Date.now() } = {}
 ) {
-  if (!session || typeof session !== 'object') {
-    return { expired: false, createdMs: NaN, elapsedMs: NaN };
-  }
-  const createdMs = Number(session.created_at || 0);
-  const elapsedMs = Number.isFinite(createdMs) && createdMs > 0 ? nowMs - createdMs : NaN;
-  const isStale = !Number.isFinite(createdMs) || createdMs <= 0 || elapsedMs > maxAgeMs;
-  if (isStale && session.status === 'started') {
-    run(
-      `UPDATE daily_ad_sessions SET status = 'expired' WHERE id = ? AND status = 'started'`,
-      session.id
-    );
-  }
-  return {
-    expired: session.status === 'expired' || isStale,
-    createdMs,
-    elapsedMs,
-  };
+  return expireStaleSessionRecord(session, {
+    tableName: 'daily_ad_sessions',
+    activeStatuses: ['started'],
+    terminalStatuses: ['completed'],
+    requirePositiveTimestamp: true,
+    maxAgeMs,
+    nowMs,
+  });
 }
 
 export function evaluateRewardDeviceEligibility({
@@ -1029,7 +1056,7 @@ export function evaluateRewardDeviceEligibility({
   let availableAt = null;
   if (!activeGrant && latestGrant && !latestGrant.revoked_at && !isRevoked) {
     const cooldownMs = cooldownSettingMins * 60_000;
-    const availMs = Date.parse(latestGrant.expires_at) + cooldownMs;
+    const availMs = parseTimestampMs(latestGrant.expires_at) + cooldownMs;
     if (cooldownMs > 0 && Number.isFinite(availMs) && safeNowMs < availMs) {
       cooldownMinutes = Math.max(1, Math.ceil((availMs - safeNowMs) / 60_000));
       availableAt = new Date(availMs).toISOString();

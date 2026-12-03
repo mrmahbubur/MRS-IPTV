@@ -6,6 +6,14 @@
  */
 
 import { isSafeMonetagZoneUrl, sanitizeMonetagZoneIdStrict } from './monetagConfig';
+import {
+  evaluateSessionExpiration,
+  getRemainingTimestampSeconds,
+  isTimestampExpired as baseIsTimestampExpired,
+  parseTimestampMs as baseParseTimestampMs,
+} from './timestampHelper';
+
+export { evaluateSessionExpiration, getRemainingTimestampSeconds };
 
 export const ENTITLEMENT_STORAGE_KEYS = {
   entitlement: 'mrs_vip_entitlement',
@@ -64,7 +72,9 @@ export interface CleanupRewardSessionOptions {
 }
 
 export interface MrsEntitlementExternalApi {
+  parseTimestampMs?: (tsOrIso: unknown) => number;
   isTimestampExpired?: (tsOrIso: unknown, nowMs?: number) => boolean;
+  evaluateSessionExpiration?: (createdAt: unknown, opts?: Record<string, unknown>) => any;
   isRewardEntitlement?: (ent: unknown) => boolean;
   isPaidVipEntitlement?: (ent: unknown, nowMs?: number) => boolean;
   isRewardAdFreeCode?: (code: unknown) => boolean;
@@ -74,7 +84,7 @@ export interface MrsEntitlementExternalApi {
   validateAdFreeActivationRecord?: (af: unknown, opts?: Record<string, unknown>) => AdFreeValidationResult;
   validateRewardAd?: (payload: unknown, opts?: Record<string, unknown>) => RewardAdValidationResult;
   getSavedEntitlement?: () => any;
-  cleanup?: (opts?: Record<string, unknown>) => number;
+  cleanup?: (opts?: CleanupRewardSessionOptions | Record<string, unknown>) => number;
   cleanupSession?: (opts?: CleanupRewardSessionOptions) => CleanupRewardSessionResult;
   clearStale?: (markExpiredNotice?: boolean, opts?: Record<string, unknown>) => void;
   override?: (overrides: Partial<MrsEntitlementExternalApi>) => MrsEntitlementExternalApi;
@@ -106,19 +116,20 @@ function safeLsRemove(key: string): void {
   }
 }
 
+export function parseTimestampMs(tsOrIso: unknown): number {
+  const shared = getExternalEntitlementApi();
+  if (shared && typeof shared.parseTimestampMs === 'function') {
+    return Number(shared.parseTimestampMs(tsOrIso));
+  }
+  return baseParseTimestampMs(tsOrIso);
+}
+
 export function isTimestampExpired(tsOrIso: unknown, nowMs = Date.now()): boolean {
   const shared = getExternalEntitlementApi();
   if (shared && typeof shared.isTimestampExpired === 'function') {
     return Boolean(shared.isTimestampExpired(tsOrIso, nowMs));
   }
-  if (tsOrIso === null || tsOrIso === undefined || tsOrIso === '') return false;
-  const parsed =
-    typeof tsOrIso === 'number'
-      ? tsOrIso
-      : /^\d{10,16}$/.test(String(tsOrIso).trim())
-        ? Number.parseInt(String(tsOrIso).trim(), 10)
-        : Date.parse(String(tsOrIso));
-  return !Number.isNaN(parsed) && parsed <= nowMs;
+  return baseIsTimestampExpired(tsOrIso, nowMs);
 }
 
 export function isRejectedLegacyRewardCode(code: unknown): boolean {
@@ -426,7 +437,7 @@ export function setVipCookieAndRuntimeFlag(expiresAt?: string): void {
     if (typeof document !== 'undefined') {
       let maxAgeSec = 2592000;
       if (expiresAt) {
-        const expMs = Date.parse(expiresAt);
+        const expMs = parseTimestampMs(expiresAt);
         if (!Number.isNaN(expMs) && expMs > Date.now()) {
           maxAgeSec = Math.max(3600, Math.min(Math.round((expMs - Date.now()) / 1000), 31536000));
         }
@@ -491,6 +502,18 @@ export function cleanupRewardSessionArtifacts(
   };
 }
 
+export function consumeRewardJustUnlockedFlag(): boolean {
+  if (safeLsGet(ENTITLEMENT_STORAGE_KEYS.justUnlocked) === '1') {
+    safeLsRemove(ENTITLEMENT_STORAGE_KEYS.justUnlocked);
+    return true;
+  }
+  return false;
+}
+
+export interface CleanupRewardArtifactsOptions extends CleanupRewardSessionOptions {
+  markFirstTime1hExpiryTip?: boolean;
+}
+
 export interface CleanupRewardArtifactsResult {
   cleanedCount: number;
   expiredTemp1hVip: boolean;
@@ -498,184 +521,216 @@ export interface CleanupRewardArtifactsResult {
   deviceRevoked: boolean;
 }
 
+function sweepExpiredAdFreeArtifact(nowMs: number, deviceRevoked: boolean): {
+  cleaned: number;
+  expiredTemp1hVip: boolean;
+  expiredAdFreePass: boolean;
+} {
+  const rawAfBefore = safeLsGet(ENTITLEMENT_STORAGE_KEYS.adFree);
+  if (!rawAfBefore) {
+    return { cleaned: 0, expiredTemp1hVip: false, expiredAdFreePass: false };
+  }
+  try {
+    const af = JSON.parse(rawAfBefore);
+    const afCode = String(af?.code || '').trim().toUpperCase();
+    const afCheck = validateAdFreeActivationRecord(af, { nowMs, deviceRevoked });
+    const isTimeExpired = afCheck.reason === 'expired' && Boolean(af?.expiryDate || af?.expiresAt);
+    const isTemp1h =
+      afCheck.isRewardCode ||
+      afCode.startsWith('CAMELLIA-REWARD-') ||
+      Number(af?.durationMonths) === 0;
+
+    if (
+      !afCheck.valid &&
+      (afCheck.isRewardCode ||
+        afCheck.reason === 'legacy_rejected' ||
+        afCheck.reason === 'malformed' ||
+        afCheck.reason === 'expired' ||
+        afCheck.reason === 'revoked')
+    ) {
+      safeLsRemove(ENTITLEMENT_STORAGE_KEYS.adFree);
+      return {
+        cleaned: 1,
+        expiredTemp1hVip: Boolean(isTimeExpired && isTemp1h),
+        expiredAdFreePass: true,
+      };
+    }
+    return { cleaned: 0, expiredTemp1hVip: false, expiredAdFreePass: false };
+  } catch {
+    safeLsRemove(ENTITLEMENT_STORAGE_KEYS.adFree);
+    return { cleaned: 1, expiredTemp1hVip: false, expiredAdFreePass: true };
+  }
+}
+
+function sweepStandaloneRewardStorage(
+  nowMs: number,
+  deviceRevoked: boolean,
+  rawEntBefore: string | null,
+  sessionOpts: CleanupRewardSessionOptions
+): number {
+  let cleanedCount = 0;
+  let parsedEntBefore: any = null;
+  if (rawEntBefore) {
+    try {
+      parsedEntBefore = JSON.parse(rawEntBefore);
+    } catch {
+      parsedEntBefore = null;
+    }
+  }
+
+  if (deviceRevoked) {
+    const hasValidPaidVip = Boolean(parsedEntBefore && isPaidVipEntitlementRecord(parsedEntBefore, nowMs));
+    if (!hasValidPaidVip) {
+      if (safeLsGet(ENTITLEMENT_STORAGE_KEYS.entitlement) !== null) cleanedCount += 1;
+      if (safeLsGet(ENTITLEMENT_STORAGE_KEYS.hint) !== null) cleanedCount += 1;
+      safeLsRemove(ENTITLEMENT_STORAGE_KEYS.entitlement);
+      safeLsRemove(ENTITLEMENT_STORAGE_KEYS.hint);
+      clearVipCookieAndRuntimeFlag();
+    }
+    for (const k of [ENTITLEMENT_STORAGE_KEYS.sponsorReward, ENTITLEMENT_STORAGE_KEYS.dailyPass]) {
+      if (safeLsGet(k) !== null) {
+        safeLsRemove(k);
+        cleanedCount += 1;
+      }
+    }
+    const sessRes = cleanupRewardSessionArtifacts({
+      ...sessionOpts,
+      nowMs,
+      clearExpiredNotice: true,
+      closeModal: sessionOpts.closeModal !== undefined ? sessionOpts.closeModal : true,
+    });
+    return cleanedCount + sessRes.cleanedCount;
+  }
+
+  if (rawEntBefore) {
+    if (!parsedEntBefore || typeof parsedEntBefore !== 'object') {
+      safeLsRemove(ENTITLEMENT_STORAGE_KEYS.entitlement);
+      cleanedCount += 1;
+    } else if (isRewardEntitlementRecord(parsedEntBefore)) {
+      const entCheck = validateEntitlementRecord(parsedEntBefore, {
+        nowMs,
+        allowMissingToken: true,
+        deviceRevoked: false,
+      });
+      if (!entCheck.valid) {
+        safeLsRemove(ENTITLEMENT_STORAGE_KEYS.entitlement);
+        safeLsRemove(ENTITLEMENT_STORAGE_KEYS.hint);
+        safeLsRemove(ENTITLEMENT_STORAGE_KEYS.justUnlocked);
+        clearVipCookieAndRuntimeFlag();
+        cleanedCount += 1;
+      }
+    }
+  }
+
+  const rawHint = safeLsGet(ENTITLEMENT_STORAGE_KEYS.hint);
+  if (rawHint && !safeLsGet(ENTITLEMENT_STORAGE_KEYS.entitlement)) {
+    try {
+      const parsedHint = JSON.parse(rawHint);
+      if (
+        !parsedHint ||
+        !parsedHint.expiresAt ||
+        isTimestampExpired(parsedHint.expiresAt, nowMs) ||
+        Number.isNaN(parseTimestampMs(parsedHint.expiresAt))
+      ) {
+        safeLsRemove(ENTITLEMENT_STORAGE_KEYS.hint);
+        cleanedCount += 1;
+      }
+    } catch {
+      safeLsRemove(ENTITLEMENT_STORAGE_KEYS.hint);
+      cleanedCount += 1;
+    }
+  }
+
+  const rawSponsor = safeLsGet(ENTITLEMENT_STORAGE_KEYS.sponsorReward);
+  if (rawSponsor) {
+    try {
+      const sr = JSON.parse(rawSponsor);
+      const srCheck = validateSponsorRewardRecord(sr, { nowMs });
+      if (!srCheck.valid) {
+        safeLsRemove(ENTITLEMENT_STORAGE_KEYS.sponsorReward);
+        cleanedCount += 1;
+      }
+    } catch {
+      safeLsRemove(ENTITLEMENT_STORAGE_KEYS.sponsorReward);
+      cleanedCount += 1;
+    }
+  }
+
+  const rawDaily = safeLsGet(ENTITLEMENT_STORAGE_KEYS.dailyPass);
+  if (rawDaily) {
+    try {
+      const daily = JSON.parse(rawDaily);
+      const dailyExpRaw = daily?.expiresAt || daily?.dayEndAt;
+      if (!daily || (dailyExpRaw && isTimestampExpired(dailyExpRaw, nowMs))) {
+        safeLsRemove(ENTITLEMENT_STORAGE_KEYS.dailyPass);
+        cleanedCount += 1;
+      }
+    } catch {
+      safeLsRemove(ENTITLEMENT_STORAGE_KEYS.dailyPass);
+      cleanedCount += 1;
+    }
+  }
+
+  const sessRes = cleanupRewardSessionArtifacts({
+    ...sessionOpts,
+    nowMs,
+    keepJustUnlocked:
+      sessionOpts.keepJustUnlocked !== undefined
+        ? sessionOpts.keepJustUnlocked
+        : Boolean(safeLsGet(ENTITLEMENT_STORAGE_KEYS.entitlement)),
+    clearExpiredNotice:
+      sessionOpts.clearExpiredNotice !== undefined
+        ? sessionOpts.clearExpiredNotice
+        : isPaidVipEntitlementRecord(parsedEntBefore, nowMs),
+    closeModal: sessionOpts.closeModal !== undefined ? sessionOpts.closeModal : false,
+  });
+  return cleanedCount + sessRes.cleanedCount;
+}
+
 /**
  * Inspects and purges expired, malformed, or revoked reward credentials from localStorage
  * while preserving valid, unexpired paid VIP passes and referral passes.
  */
-export function cleanupExpiredOrRevokedRewardArtifacts(options: {
-  nowMs?: number;
-  markFirstTime1hExpiryTip?: boolean;
-} = {}): CleanupRewardArtifactsResult {
-  const nowMs = typeof options.nowMs === 'number' && Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+export function cleanupExpiredOrRevokedRewardArtifacts(
+  options: CleanupRewardArtifactsOptions = {}
+): CleanupRewardArtifactsResult {
+  const nowMs =
+    typeof options.nowMs === 'number' && Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
   const deviceRevoked = safeLsGet(ENTITLEMENT_STORAGE_KEYS.revoked) === '1';
 
-  let cleanedCount = 0;
-  let expiredTemp1hVip = false;
-  let expiredAdFreePass = false;
-
-  // Inspect legacy shahintv_adfree_activation before/during cleanup so UI can detect expired 1h passes cleanly
-  const rawAfBefore = safeLsGet(ENTITLEMENT_STORAGE_KEYS.adFree);
-  if (rawAfBefore) {
-    try {
-      const af = JSON.parse(rawAfBefore);
-      const afCode = String(af?.code || '').trim().toUpperCase();
-      const afCheck = validateAdFreeActivationRecord(af, { nowMs, deviceRevoked });
-      const isTimeExpired = afCheck.reason === 'expired' && Boolean(af?.expiryDate || af?.expiresAt);
-      const isTemp1h =
-        afCheck.isRewardCode ||
-        afCode.startsWith('CAMELLIA-REWARD-') ||
-        Number(af?.durationMonths) === 0;
-
-      if (!afCheck.valid && (afCheck.isRewardCode || afCheck.reason === 'legacy_rejected' || afCheck.reason === 'malformed' || afCheck.reason === 'expired' || afCheck.reason === 'revoked')) {
-        if (isTimeExpired && isTemp1h) {
-          expiredTemp1hVip = true;
-        }
-        expiredAdFreePass = true;
-        safeLsRemove(ENTITLEMENT_STORAGE_KEYS.adFree);
-        cleanedCount += 1;
-      }
-    } catch {
-      expiredAdFreePass = true;
-      safeLsRemove(ENTITLEMENT_STORAGE_KEYS.adFree);
-      cleanedCount += 1;
-    }
-  }
+  const adFreeSweep = sweepExpiredAdFreeArtifact(nowMs, deviceRevoked);
+  let cleanedCount = adFreeSweep.cleaned;
+  let expiredTemp1hVip = adFreeSweep.expiredTemp1hVip;
+  const expiredAdFreePass = adFreeSweep.expiredAdFreePass;
 
   // Inspect mrs_vip_entitlement before delegating so we know if a 1h reward entitlement just expired
   const rawEntBefore = safeLsGet(ENTITLEMENT_STORAGE_KEYS.entitlement);
   if (rawEntBefore) {
     try {
       const ent = JSON.parse(rawEntBefore);
-      if (isRewardEntitlementRecord(ent)) {
-        if (ent?.expiresAt && isTimestampExpired(ent.expiresAt, nowMs)) {
-          expiredTemp1hVip = true;
-        }
+      if (isRewardEntitlementRecord(ent) && ent?.expiresAt && isTimestampExpired(ent.expiresAt, nowMs)) {
+        expiredTemp1hVip = true;
       }
     } catch {
-      // handled below
+      // handled in cleanup pass
     }
   }
+
+  const sessionOpts: CleanupRewardSessionOptions = {
+    nowMs,
+    keepJustUnlocked: options.keepJustUnlocked,
+    clearExpiredNotice: options.clearExpiredNotice,
+    clearAdExpiredNotice: options.clearAdExpiredNotice,
+    clearCooldown: options.clearCooldown,
+    closeModal: options.closeModal,
+  };
 
   // Delegate to ad-gate.js / external MRS_ENTITLEMENT cleaner if active in browser
   const sharedApi = getExternalEntitlementApi();
   if (sharedApi && typeof sharedApi.cleanup === 'function') {
-    const sharedCleaned = Number(sharedApi.cleanup({ nowMs }) || 0);
-    cleanedCount += sharedCleaned;
+    cleanedCount += Number(sharedApi.cleanup(sessionOpts) || 0);
   } else {
-    // Standalone fallback when ad-gate.js is absent (e.g. SSR or isolated module tests)
-    if (deviceRevoked) {
-      let hasValidPaidVip = false;
-      if (rawEntBefore) {
-        try {
-          hasValidPaidVip = isPaidVipEntitlementRecord(JSON.parse(rawEntBefore), nowMs);
-        } catch {
-          hasValidPaidVip = false;
-        }
-      }
-      if (!hasValidPaidVip) {
-        if (safeLsGet(ENTITLEMENT_STORAGE_KEYS.entitlement) !== null) cleanedCount += 1;
-        if (safeLsGet(ENTITLEMENT_STORAGE_KEYS.hint) !== null) cleanedCount += 1;
-        safeLsRemove(ENTITLEMENT_STORAGE_KEYS.entitlement);
-        safeLsRemove(ENTITLEMENT_STORAGE_KEYS.hint);
-        clearVipCookieAndRuntimeFlag();
-      }
-      for (const k of [
-        ENTITLEMENT_STORAGE_KEYS.sponsorReward,
-        ENTITLEMENT_STORAGE_KEYS.dailyPass,
-      ]) {
-        if (safeLsGet(k) !== null) {
-          safeLsRemove(k);
-          cleanedCount += 1;
-        }
-      }
-      const sessRes = cleanupRewardSessionArtifacts({
-        nowMs,
-        clearExpiredNotice: true,
-        closeModal: true,
-      });
-      cleanedCount += sessRes.cleanedCount;
-    } else {
-      if (rawEntBefore) {
-        try {
-          const ent = JSON.parse(rawEntBefore);
-          if (!ent || typeof ent !== 'object') {
-            safeLsRemove(ENTITLEMENT_STORAGE_KEYS.entitlement);
-            cleanedCount += 1;
-          } else if (isRewardEntitlementRecord(ent)) {
-            const entCheck = validateEntitlementRecord(ent, {
-              nowMs,
-              allowMissingToken: true,
-              deviceRevoked: false,
-            });
-            if (!entCheck.valid) {
-              safeLsRemove(ENTITLEMENT_STORAGE_KEYS.entitlement);
-              safeLsRemove(ENTITLEMENT_STORAGE_KEYS.hint);
-              safeLsRemove(ENTITLEMENT_STORAGE_KEYS.justUnlocked);
-              clearVipCookieAndRuntimeFlag();
-              cleanedCount += 1;
-            }
-          }
-        } catch {
-          safeLsRemove(ENTITLEMENT_STORAGE_KEYS.entitlement);
-          cleanedCount += 1;
-        }
-      }
-
-      const rawHint = safeLsGet(ENTITLEMENT_STORAGE_KEYS.hint);
-      if (rawHint && !safeLsGet(ENTITLEMENT_STORAGE_KEYS.entitlement)) {
-        try {
-          const parsedHint = JSON.parse(rawHint);
-          if (!parsedHint || !parsedHint.expiresAt || isTimestampExpired(parsedHint.expiresAt, nowMs) || Number.isNaN(Date.parse(parsedHint.expiresAt))) {
-            safeLsRemove(ENTITLEMENT_STORAGE_KEYS.hint);
-            cleanedCount += 1;
-          }
-        } catch {
-          safeLsRemove(ENTITLEMENT_STORAGE_KEYS.hint);
-          cleanedCount += 1;
-        }
-      }
-
-      const rawSponsor = safeLsGet(ENTITLEMENT_STORAGE_KEYS.sponsorReward);
-      if (rawSponsor) {
-        try {
-          const sr = JSON.parse(rawSponsor);
-          const srCheck = validateSponsorRewardRecord(sr, { nowMs });
-          if (!srCheck.valid) {
-            safeLsRemove(ENTITLEMENT_STORAGE_KEYS.sponsorReward);
-            cleanedCount += 1;
-          }
-        } catch {
-          safeLsRemove(ENTITLEMENT_STORAGE_KEYS.sponsorReward);
-          cleanedCount += 1;
-        }
-      }
-
-      const rawDaily = safeLsGet(ENTITLEMENT_STORAGE_KEYS.dailyPass);
-      if (rawDaily) {
-        try {
-          const daily = JSON.parse(rawDaily);
-          const dailyExpRaw = daily?.expiresAt || daily?.dayEndAt;
-          if (!daily || (dailyExpRaw && isTimestampExpired(dailyExpRaw, nowMs))) {
-            safeLsRemove(ENTITLEMENT_STORAGE_KEYS.dailyPass);
-            cleanedCount += 1;
-          }
-        } catch {
-          safeLsRemove(ENTITLEMENT_STORAGE_KEYS.dailyPass);
-          cleanedCount += 1;
-        }
-      }
-
-      const sessRes = cleanupRewardSessionArtifacts({
-        nowMs,
-        keepJustUnlocked: Boolean(safeLsGet(ENTITLEMENT_STORAGE_KEYS.entitlement)),
-        clearExpiredNotice: isPaidVipEntitlementRecord(
-          rawEntBefore ? (() => { try { return JSON.parse(rawEntBefore); } catch { return null; } })() : null,
-          nowMs
-        ),
-        closeModal: false,
-      });
-      cleanedCount += sessRes.cleanedCount;
-    }
+    cleanedCount += sweepStandaloneRewardStorage(nowMs, deviceRevoked, rawEntBefore, sessionOpts);
   }
 
   if (expiredAdFreePass && !safeLsGet(ENTITLEMENT_STORAGE_KEYS.entitlement)) {

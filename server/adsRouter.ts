@@ -12,9 +12,11 @@ import {
   getDeviceRevocationStatus,
   getDhakaDayWindow,
   hashDevice,
+  isTimestampExpired,
   issueDailyPassToken,
   listBlacklistedDevices,
   maybeCleanupExpiredRewardArtifacts,
+  parseTimestampMs,
   resolveRequestTier,
   sanitizeDeviceId,
   signToken,
@@ -967,7 +969,7 @@ export function getDailyStatusSnapshot(params: {
     if (passRow) {
       adsDone = Number(passRow.ads_done || 0);
       stage1At = passRow.stage1_at ? Number(passRow.stage1_at) : null;
-      if (!isBlacklisted && !passExpiresAt && passRow.pass_expires_at && Number(passRow.pass_expires_at) > nowMs) {
+      if (!isBlacklisted && !passExpiresAt && passRow.pass_expires_at && !isTimestampExpired(Number(passRow.pass_expires_at), nowMs)) {
         passExpiresAt = new Date(Number(passRow.pass_expires_at)).toISOString();
       }
     }
@@ -1217,6 +1219,11 @@ export function createAdsRouter() {
 
     const settings = getAdSettings();
     const nowMs = Date.now();
+    try {
+      maybeCleanupExpiredRewardArtifacts({ nowMs });
+    } catch {
+      // Non-fatal opportunistic cleanup
+    }
     const win = getDhakaDayWindow(settings.daily.dayStartHour, nowMs);
     const devHash = hashDevice(deviceId);
     const ipHash = hashClientIp(getTrustedClientIp(req));
@@ -2201,6 +2208,11 @@ export function createAdsRouter() {
     const ipHash = hashClientIp(getTrustedClientIp(req));
     const nowMs = Date.now();
     const now = new Date(nowMs).toISOString();
+    try {
+      maybeCleanupExpiredRewardArtifacts({ nowMs });
+    } catch {
+      // Non-fatal opportunistic cleanup
+    }
 
     const eligibility = evaluateRewardDeviceEligibility({
       deviceHash: devHash,
@@ -2875,8 +2887,8 @@ export function createAdsRouter() {
           error: { code: 'invalid_expires_at', message: 'expiresAt must be a valid ISO timestamp.' },
         });
       }
-      const parsedMs = Date.parse(req.body.expiresAt);
-      if (!Number.isFinite(parsedMs) || parsedMs <= Date.now()) {
+      const parsedMs = parseTimestampMs(req.body.expiresAt);
+      if (!Number.isFinite(parsedMs) || isTimestampExpired(parsedMs)) {
         return res.status(400).json({
           ok: false,
           data: null,

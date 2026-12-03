@@ -38,7 +38,10 @@ import {
   getCachedEntitlement 
 } from './lib/mrsVip';
 import { canTriggerInterstitialAd } from './lib/adSystem';
-import { cleanupExpiredOrRevokedRewardArtifacts } from './lib/rewardEntitlement';
+import {
+  cleanupExpiredOrRevokedRewardArtifacts,
+  consumeRewardJustUnlockedFlag,
+} from './lib/rewardEntitlement';
 import { handleIncomingReferral, sendReferralHeartbeat, syncReferralVipReward } from './lib/referral';
 import { AdFreeState } from './types';
 import { applyEPGToChannels } from './lib/epg';
@@ -611,8 +614,7 @@ export default function App() {
   // Show "VIP unlocked for 1 hour" toast once after enterVipMode() reload
   useEffect(() => {
     try {
-      if (localStorage.getItem('mrs_reward_just_unlocked') === '1') {
-        localStorage.removeItem('mrs_reward_just_unlocked');
+      if (consumeRewardJustUnlockedFlag()) {
         setCacheNotice('VIP unlocked for 1 hour');
         setTimeout(() => setCacheNotice(null), 5000);
       }

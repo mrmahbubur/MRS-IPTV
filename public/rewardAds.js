@@ -141,16 +141,78 @@
     return generated;
   }
 
+  function parseTimestampMs(tsOrIso) {
+    if (win.MRS_ENTITLEMENT && typeof win.MRS_ENTITLEMENT.parseTimestampMs === 'function') {
+      return win.MRS_ENTITLEMENT.parseTimestampMs(tsOrIso);
+    }
+    if (tsOrIso === null || tsOrIso === undefined || tsOrIso === '') return NaN;
+    if (typeof tsOrIso === 'number') {
+      return !isNaN(tsOrIso) && Number.isFinite(tsOrIso) ? tsOrIso : NaN;
+    }
+    if (tsOrIso instanceof Date) {
+      var dms = tsOrIso.getTime();
+      return !isNaN(dms) && Number.isFinite(dms) ? dms : NaN;
+    }
+    if (typeof tsOrIso === 'string') {
+      var trimmed = tsOrIso.trim();
+      if (!trimmed) return NaN;
+      var parsed = /^\d{10,16}$/.test(trimmed)
+        ? parseInt(trimmed, 10)
+        : Date.parse(trimmed);
+      return !isNaN(parsed) && Number.isFinite(parsed) ? parsed : NaN;
+    }
+    return NaN;
+  }
+
+  function evaluateSessionExpiration(createdAt, options) {
+    if (win.MRS_ENTITLEMENT && typeof win.MRS_ENTITLEMENT.evaluateSessionExpiration === 'function') {
+      return win.MRS_ENTITLEMENT.evaluateSessionExpiration(createdAt, options);
+    }
+    var opts = options && typeof options === 'object' ? options : {};
+    var safeNowMs = typeof opts.nowMs === 'number' && !isNaN(opts.nowMs) && Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+    var rawMaxAge = Number(opts.maxAgeMs);
+    var maxAgeMs = !isNaN(rawMaxAge) && Number.isFinite(rawMaxAge) && rawMaxAge >= 0 ? rawMaxAge : (10 * 60 * 1000);
+    var requirePositiveTimestamp = Boolean(opts.requirePositiveTimestamp);
+    var expiredStatus = String(opts.expiredStatus || 'expired').trim().toLowerCase();
+    var normalizedStatus = typeof opts.status === 'string' ? opts.status.trim().toLowerCase() : '';
+    var terminalStatuses = Array.isArray(opts.terminalStatuses)
+      ? opts.terminalStatuses.map(function (s) { return String(s).trim().toLowerCase(); })
+      : ['completed', 'claimed'];
+    var activeStatuses = Array.isArray(opts.activeStatuses)
+      ? opts.activeStatuses.map(function (s) { return String(s).trim().toLowerCase(); })
+      : null;
+
+    var rawCreatedMs = parseTimestampMs(createdAt);
+    var hasValidCreated = !isNaN(rawCreatedMs) && Number.isFinite(rawCreatedMs) && (!requirePositiveTimestamp || rawCreatedMs > 0);
+    var createdMs = hasValidCreated ? rawCreatedMs : NaN;
+    var elapsedMs = hasValidCreated ? (safeNowMs - createdMs) : NaN;
+    var expiresAtMs = hasValidCreated ? (createdMs + maxAgeMs) : NaN;
+    var isExpiredStatus = Boolean(normalizedStatus && normalizedStatus === expiredStatus);
+    var isTerminalDone = Boolean(normalizedStatus && terminalStatuses.indexOf(normalizedStatus) !== -1);
+    var isStale = !hasValidCreated || elapsedMs > maxAgeMs;
+    var isActiveStatus = !activeStatuses || (normalizedStatus !== '' && activeStatuses.indexOf(normalizedStatus) !== -1);
+    var shouldInvalidate = !isExpiredStatus && !isTerminalDone && isStale && isActiveStatus;
+    var expired = isExpiredStatus || (!isTerminalDone && isStale);
+
+    return {
+      expired: expired,
+      isStale: isStale,
+      isExpiredStatus: isExpiredStatus,
+      shouldInvalidate: shouldInvalidate,
+      createdMs: createdMs,
+      elapsedMs: elapsedMs,
+      expiresAtMs: expiresAtMs
+    };
+  }
+
   function isTimestampExpired(tsOrIso, nowMs) {
     if (win.MRS_ENTITLEMENT && typeof win.MRS_ENTITLEMENT.isTimestampExpired === 'function') {
       return win.MRS_ENTITLEMENT.isTimestampExpired(tsOrIso, nowMs);
     }
+    var parsed = parseTimestampMs(tsOrIso);
+    if (isNaN(parsed) || !Number.isFinite(parsed)) return false;
     var refNow = typeof nowMs === 'number' && !isNaN(nowMs) ? nowMs : Date.now();
-    if (tsOrIso === null || tsOrIso === undefined || tsOrIso === '') return false;
-    var parsed = typeof tsOrIso === 'number'
-      ? tsOrIso
-      : (/^\d{10,16}$/.test(String(tsOrIso).trim()) ? parseInt(String(tsOrIso).trim(), 10) : Date.parse(String(tsOrIso)));
-    return !isNaN(parsed) && parsed <= refNow;
+    return parsed <= refNow;
   }
 
   function isRejectedLegacyRewardCode(code) {
@@ -409,7 +471,7 @@
     }
     var cooldownRaw = lsGet(COOLDOWN_UNTIL_KEY);
     if (cooldownRaw !== null) {
-      var cdMs = parseInt(cooldownRaw, 10);
+      var cdMs = parseTimestampMs(cooldownRaw);
       if (options.clearCooldown || isNaN(cdMs) || cdMs <= nowMs) {
         lsRemove(COOLDOWN_UNTIL_KEY);
         clearedKeys.push(COOLDOWN_UNTIL_KEY);
@@ -452,6 +514,40 @@
     return Boolean(check && check.valid && check.isPaidVip);
   }
 
+  function purgeRewardAdFreeRecord(opts) {
+    var options = opts || {};
+    var adFreeRaw = lsGet(ADFREE_KEY);
+    if (!adFreeRaw) return false;
+    if (options.removeAll) {
+      lsRemove(ADFREE_KEY);
+      return true;
+    }
+    try {
+      var parsedAf = JSON.parse(adFreeRaw);
+      if (options.rewardOnly) {
+        var afCode = String((parsedAf && parsedAf.code) || '').trim().toUpperCase();
+        if (!parsedAf || isRewardAdFreeCode(afCode)) {
+          lsRemove(ADFREE_KEY);
+          return true;
+        }
+        return false;
+      }
+      var nowMs = typeof options.nowMs === 'number' && !isNaN(options.nowMs) ? options.nowMs : Date.now();
+      var afCheck = validateAdFreeActivationRecord(parsedAf, {
+        nowMs: nowMs,
+        deviceRevoked: Boolean(options.deviceRevoked)
+      });
+      if (!afCheck || (!afCheck.valid && (afCheck.isRewardCode || afCheck.reason === 'legacy_rejected' || afCheck.reason === 'malformed'))) {
+        lsRemove(ADFREE_KEY);
+        return true;
+      }
+      return false;
+    } catch (e) {
+      lsRemove(ADFREE_KEY);
+      return true;
+    }
+  }
+
   function clearRevokedRewardCredentials() {
     clearExpiryTimer();
     if (win.MRS_ENTITLEMENT && typeof win.MRS_ENTITLEMENT.clearStale === 'function') {
@@ -471,22 +567,10 @@
     }
     cleanupRewardSession({ clearExpiredNotice: true, closeModal: true });
     lsRemove(SPONSOR_REWARD_KEY);
-    var adFreeRaw = lsGet(ADFREE_KEY);
-    if (adFreeRaw) {
-      if (!hasPaidVip) {
-        lsRemove(ADFREE_KEY);
-      } else {
-        try {
-          var parsedAf = JSON.parse(adFreeRaw);
-          var afCode = String((parsedAf && parsedAf.code) || '').trim().toUpperCase();
-          if (!parsedAf || isRewardAdFreeCode(afCode)) {
-            lsRemove(ADFREE_KEY);
-          }
-        } catch (e) {
-          lsRemove(ADFREE_KEY);
-        }
-      }
-    }
+    purgeRewardAdFreeRecord({
+      removeAll: !hasPaidVip,
+      rewardOnly: hasPaidVip
+    });
     if (!hasPaidVip) {
       try {
         if (doc && typeof doc.cookie === 'string') {
@@ -548,7 +632,7 @@
     if (hintRaw && !lsGet(ENTITLE_KEY)) {
       try {
         var parsedHint = JSON.parse(hintRaw);
-        if (!parsedHint || !parsedHint.expiresAt || isTimestampExpired(parsedHint.expiresAt, nowMs) || isNaN(Date.parse(parsedHint.expiresAt))) {
+        if (!parsedHint || !parsedHint.expiresAt || isTimestampExpired(parsedHint.expiresAt, nowMs) || isNaN(parseTimestampMs(parsedHint.expiresAt))) {
           lsRemove(HINT_KEY);
           cleaned += 1;
         }
@@ -558,19 +642,8 @@
       }
     }
 
-    var adFreeRaw = lsGet(ADFREE_KEY);
-    if (adFreeRaw) {
-      try {
-        var parsedAf = JSON.parse(adFreeRaw);
-        var afCheck = validateAdFreeActivationRecord(parsedAf, { nowMs: nowMs, deviceRevoked: isDeviceRevoked });
-        if (!afCheck.valid && (afCheck.isRewardCode || afCheck.reason === 'legacy_rejected' || afCheck.reason === 'malformed')) {
-          lsRemove(ADFREE_KEY);
-          cleaned += 1;
-        }
-      } catch (e) {
-        lsRemove(ADFREE_KEY);
-        cleaned += 1;
-      }
+    if (purgeRewardAdFreeRecord({ nowMs: nowMs, deviceRevoked: isDeviceRevoked })) {
+      cleaned += 1;
     }
 
     var sponsorRaw = lsGet(SPONSOR_REWARD_KEY);
@@ -706,7 +779,7 @@
           if (hintRaw) {
             try {
               var hintParsed = JSON.parse(hintRaw);
-              var hintExpMs = hintParsed && hintParsed.expiresAt ? Date.parse(hintParsed.expiresAt) : NaN;
+              var hintExpMs = hintParsed && hintParsed.expiresAt ? parseTimestampMs(hintParsed.expiresAt) : NaN;
               if (!isNaN(hintExpMs) && hintExpMs > Date.now()) return true;
             } catch (e) {}
           }
@@ -986,8 +1059,8 @@
   function getCooldownRemainingMinutes() {
     var raw = lsGet(COOLDOWN_UNTIL_KEY);
     if (!raw) return 0;
-    var untilMs = parseInt(raw, 10) || 0;
-    if (untilMs <= Date.now()) {
+    var untilMs = parseTimestampMs(raw);
+    if (isNaN(untilMs) || untilMs <= Date.now()) {
       lsRemove(COOLDOWN_UNTIL_KEY);
       return 0;
     }
@@ -1226,7 +1299,7 @@
             clearRevokedRewardCredentials();
           }
           if (errObj && errObj.availableAt) {
-            var availMs = Date.parse(errObj.availableAt);
+            var availMs = parseTimestampMs(errObj.availableAt);
             if (!isNaN(availMs)) lsSet(COOLDOWN_UNTIL_KEY, String(availMs));
           }
           var startErr = new Error((errObj && errObj.message) || 'Could not start rewarded ad session.');
@@ -1374,7 +1447,7 @@
           lsRemove(REVOKED_KEY);
         }
         if (data.availableAt) {
-          var availMs = Date.parse(data.availableAt);
+          var availMs = parseTimestampMs(data.availableAt);
           if (!isNaN(availMs) && availMs > Date.now()) {
             lsSet(COOLDOWN_UNTIL_KEY, String(availMs));
           }
@@ -1395,7 +1468,8 @@
     if (!ent || !ent.token || !ent.expiresAt) return;
     if (!isRewardEntitlement(ent)) return;
 
-    var msLeft = Date.parse(ent.expiresAt) - Date.now();
+    var expMs = parseTimestampMs(ent.expiresAt);
+    var msLeft = !isNaN(expMs) ? (expMs - Date.now()) : NaN;
     var delay = Math.max(1000, isNaN(msLeft) ? 5000 : msLeft + 1500);
 
     expiryTimer = setTimeout(function () {
@@ -1449,6 +1523,8 @@
     scheduleExpiryCheck: scheduleExpiryCheck,
     cleanupCredentials: cleanupExpiredOrRevokedRewardCredentials,
     cleanupSession: cleanupRewardSession,
+    parseTimestampMs: parseTimestampMs,
+    evaluateSessionExpiration: evaluateSessionExpiration,
     validateRewardAd: validateRewardAd,
     validateEntitlementRecord: validateEntitlementRecord
   };

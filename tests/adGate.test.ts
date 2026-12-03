@@ -5977,6 +5977,231 @@ test('47. Reward ad validation helpers, session cleanup lifecycle, MRS_ENTITLEME
   }
 });
 
+test('48. Shared timestampHelper, standardized expireStaleDaily/RewardSessionIfNeeded, consolidated cleanup, and browser parity', async () => {
+  const {
+    parseTimestampMs,
+    isTimestampExpired,
+    getRemainingTimestampSeconds,
+    evaluateSessionExpiration,
+  } = await import('../src/lib/timestampHelper.js');
+  const {
+    hashDevice,
+    expireStaleDailySessionIfNeeded,
+    expireStaleRewardSessionIfNeeded,
+  } = await import('../server/mrs-iptv-backend/src/redeem.js');
+  const {
+    cleanupExpiredOrRevokedRewardArtifacts,
+    consumeRewardJustUnlockedFlag,
+  } = await import('../src/lib/rewardEntitlement.js');
+
+  const now = 1_760_000_000_000;
+
+  // 1. timestampHelper core parsing, expiry, remaining seconds & evaluateSessionExpiration
+  assert.equal(parseTimestampMs(now), now);
+  assert.equal(parseTimestampMs(String(now)), now);
+  assert.equal(parseTimestampMs(new Date(now)), now);
+  assert.equal(parseTimestampMs(new Date(now).toISOString()), now);
+  assert.equal(Number.isNaN(parseTimestampMs('')), true);
+  assert.equal(Number.isNaN(parseTimestampMs('not-a-date')), true);
+
+  assert.equal(isTimestampExpired(now - 1, now), true);
+  assert.equal(isTimestampExpired(now, now), true);
+  assert.equal(isTimestampExpired(now + 1000, now), false);
+  assert.equal(isTimestampExpired(null, now), false);
+
+  assert.equal(getRemainingTimestampSeconds(now + 65_500, now), 65);
+  assert.equal(getRemainingTimestampSeconds(now - 100, now), 0);
+
+  // Stale active session vs terminal completed/claimed vs requirePositiveTimestamp
+  const staleDailyEval = evaluateSessionExpiration(now - 11 * 60_000, {
+    nowMs: now,
+    status: 'started',
+    activeStatuses: ['started'],
+    terminalStatuses: ['completed'],
+    requirePositiveTimestamp: true,
+  });
+  assert.equal(staleDailyEval.expired, true);
+  assert.equal(staleDailyEval.shouldInvalidate, true);
+
+  const completedOldEval = evaluateSessionExpiration(now - 24 * 60 * 60_000, {
+    nowMs: now,
+    status: 'completed',
+    activeStatuses: ['started'],
+    terminalStatuses: ['completed'],
+    requirePositiveTimestamp: true,
+  });
+  assert.equal(completedOldEval.expired, false);
+  assert.equal(completedOldEval.shouldInvalidate, false);
+
+  const zeroDailyEval = evaluateSessionExpiration(0, {
+    nowMs: now,
+    status: 'started',
+    activeStatuses: ['started'],
+    terminalStatuses: ['completed'],
+    requirePositiveTimestamp: true,
+  });
+  assert.equal(zeroDailyEval.expired, true);
+  assert.equal(zeroDailyEval.shouldInvalidate, true);
+
+  // 2. Backend expireStaleDailySessionIfNeeded & expireStaleRewardSessionIfNeeded immunity & invalidation
+  const dev48 = 'ts-session-dev-48';
+  const hash48 = hashDevice(dev48);
+  run('DELETE FROM daily_ad_sessions WHERE device_hash = ?', hash48);
+  run('DELETE FROM reward_sessions WHERE device_hash = ?', hash48);
+
+  const dStale = '1'.repeat(32);
+  const dDone = '2'.repeat(32);
+  run(
+    `INSERT INTO daily_ad_sessions(nonce, device_hash, ip_hash, day, trigger_type, created_at, min_watch_ms, status)
+     VALUES (?, ?, 'ip-48', '2026-12-03', 'first_play', ?, 5000, 'started')`,
+    dStale,
+    hash48,
+    Date.now() - 12 * 60_000
+  );
+  run(
+    `INSERT INTO daily_ad_sessions(nonce, device_hash, ip_hash, day, trigger_type, created_at, min_watch_ms, completed_at, status)
+     VALUES (?, ?, 'ip-48', '2026-12-03', 'first_play', ?, 5000, ?, 'completed')`,
+    dDone,
+    hash48,
+    Date.now() - 60 * 60_000,
+    Date.now() - 59 * 60_000
+  );
+
+  const dStaleRow = get('SELECT * FROM daily_ad_sessions WHERE nonce = ?', dStale) as any;
+  const dDoneRow = get('SELECT * FROM daily_ad_sessions WHERE nonce = ?', dDone) as any;
+  const dStaleRes = expireStaleDailySessionIfNeeded(dStaleRow);
+  const dDoneRes = expireStaleDailySessionIfNeeded(dDoneRow);
+  assert.equal(dStaleRes.expired, true);
+  assert.equal(dStaleRes.invalidated, true);
+  assert.equal(dDoneRes.expired, false);
+  assert.equal(dDoneRes.invalidated, false);
+  assert.equal((get('SELECT status FROM daily_ad_sessions WHERE nonce = ?', dStale) as any).status, 'expired');
+  assert.equal((get('SELECT status FROM daily_ad_sessions WHERE nonce = ?', dDone) as any).status, 'completed');
+
+  const rStale = '3'.repeat(32);
+  const rClaimed = '4'.repeat(32);
+  run(
+    `INSERT INTO reward_sessions(nonce, device_hash, ip_hash, network, created_at, status)
+     VALUES (?, ?, 'ip-48', 'monetag', ?, 'verified')`,
+    rStale,
+    hash48,
+    new Date(Date.now() - 12 * 60_000).toISOString()
+  );
+  run(
+    `INSERT INTO reward_sessions(nonce, device_hash, ip_hash, network, created_at, claimed_at, status)
+     VALUES (?, ?, 'ip-48', 'monetag', ?, ?, 'claimed')`,
+    rClaimed,
+    hash48,
+    new Date(Date.now() - 60 * 60_000).toISOString(),
+    new Date(Date.now() - 59 * 60_000).toISOString()
+  );
+
+  const rStaleRes = expireStaleRewardSessionIfNeeded(get('SELECT * FROM reward_sessions WHERE nonce = ?', rStale));
+  const rClaimedRes = expireStaleRewardSessionIfNeeded(get('SELECT * FROM reward_sessions WHERE nonce = ?', rClaimed));
+  assert.equal(rStaleRes.expired, true);
+  assert.equal(rStaleRes.invalidated, true);
+  assert.equal(rClaimedRes.expired, false);
+  assert.equal(rClaimedRes.invalidated, false);
+  assert.equal((get('SELECT status FROM reward_sessions WHERE nonce = ?', rStale) as any).status, 'expired');
+  assert.equal((get('SELECT status FROM reward_sessions WHERE nonce = ?', rClaimed) as any).status, 'claimed');
+
+  // 3. Browser ad-gate.js & rewardAds.js expose shared parseTimestampMs/evaluateSessionExpiration & TS consolidated cleanup
+  const adGateSource = fs.readFileSync(path.join(process.cwd(), 'public/ad-gate.js'), 'utf8');
+  const rewardAdsSource = fs.readFileSync(path.join(process.cwd(), 'public/rewardAds.js'), 'utf8');
+  const pastExp = new Date(Date.now() - 60_000).toISOString();
+  const futureExp = new Date(Date.now() + 86_400_000).toISOString();
+  const broStore = new Map<string, string>([
+    ['mrs_device_id', 'browser-ts-dev-48'],
+    ['shahintv_adfree_activation', JSON.stringify({ isActive: true, code: 'CAMELLIA-REWARD-48', expiryDate: futureExp })],
+  ]);
+  class MockEl {
+    tagName: string;
+    attributes: Record<string, string> = {};
+    constructor(tag = 'div') { this.tagName = tag; }
+    setAttribute(k: string, v: string) { this.attributes[k] = String(v); }
+    getAttribute(k: string) { return this.attributes[k] ?? null; }
+    appendChild(c: any) { return c; }
+    insertBefore(c: any) { return c; }
+    closest() { return null; }
+  }
+  const broSb: any = {
+    console, Date, Math, JSON, Promise, Error, parseInt, decodeURIComponent, URL,
+    setTimeout: () => 1, clearTimeout: () => {},
+    CustomEvent: class CustomEvent { type: string; detail: any; constructor(t: string, o?: any) { this.type = t; this.detail = o?.detail; } },
+    addEventListener: () => {}, dispatchEvent: () => true,
+    Element: MockEl,
+    navigator: {},
+    MRS_ADS_CONFIG: { apiBaseUrl: '' },
+    __MRS_ADS_SERVER_CONFIG: {},
+    localStorage: {
+      get length() { return broStore.size; },
+      key: (i: number) => Array.from(broStore.keys())[i] ?? null,
+      getItem: (k: string) => (broStore.has(k) ? broStore.get(k)! : null),
+      setItem: (k: string, v: string) => broStore.set(String(k), String(v)),
+      removeItem: (k: string) => broStore.delete(String(k)),
+    },
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, data: { active: false } }) }),
+    document: {
+      readyState: 'complete',
+      visibilityState: 'visible',
+      cookie: '',
+      documentElement: new MockEl('html'),
+      head: new MockEl('head'),
+      body: new MockEl('body'),
+      createElement: (t: string) => new MockEl(t),
+      createTextNode: (t: string) => ({ textContent: t }),
+      getElementById: () => null,
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+    },
+  };
+  broSb.window = broSb;
+  vm.runInNewContext(adGateSource, broSb, { filename: 'ad-gate.js' });
+  vm.runInNewContext(rewardAdsSource, broSb, { filename: 'rewardAds.js' });
+
+  assert.equal(typeof broSb.MRS_ENTITLEMENT.parseTimestampMs, 'function');
+  assert.equal(typeof broSb.MRS_ENTITLEMENT.evaluateSessionExpiration, 'function');
+  assert.equal(typeof broSb.MRS_REWARD_ADS.parseTimestampMs, 'function');
+  assert.equal(typeof broSb.MRS_REWARD_ADS.evaluateSessionExpiration, 'function');
+  assert.equal(broSb.MRS_ENTITLEMENT.parseTimestampMs(String(now)), now);
+  assert.equal(
+    broSb.MRS_ENTITLEMENT.evaluateSessionExpiration(now - 12 * 60_000, { nowMs: now, status: 'started' }).shouldInvalidate,
+    true
+  );
+  // Valid referral pass must survive reward cleanup
+  assert.equal(broStore.has('shahintv_adfree_activation'), true);
+
+  // TS consumeRewardJustUnlockedFlag & consolidated cleanupExpiredOrRevokedRewardArtifacts
+  const origWin = (globalThis as any).window;
+  const origDoc = (globalThis as any).document;
+  const origLs = (globalThis as any).localStorage;
+  const tsMap = new Map<string, string>([
+    ['mrs_reward_just_unlocked', '1'],
+    ['mrs_reward_cooldown_until', String(Date.now() - 1000)],
+    ['mrs_daily_pass', JSON.stringify({ passToken: 'exp-dp', expiresAt: pastExp })],
+  ]);
+  try {
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => (tsMap.has(k) ? tsMap.get(k)! : null),
+      setItem: (k: string, v: string) => tsMap.set(k, String(v)),
+      removeItem: (k: string) => tsMap.delete(k),
+    };
+    (globalThis as any).document = { cookie: '', getElementById: () => null };
+    (globalThis as any).window = {};
+
+    assert.equal(consumeRewardJustUnlockedFlag(), true);
+    assert.equal(consumeRewardJustUnlockedFlag(), false);
+    const cleaned = cleanupExpiredOrRevokedRewardArtifacts({ clearCooldown: true, closeModal: false });
+    assert.equal(cleaned.cleanedCount >= 2, true);
+    assert.equal(tsMap.has('mrs_reward_cooldown_until'), false);
+    assert.equal(tsMap.has('mrs_daily_pass'), false);
+  } finally {
+    (globalThis as any).window = origWin;
+    (globalThis as any).document = origDoc;
+    (globalThis as any).localStorage = origLs;
+  }
+});
+
 
 
 

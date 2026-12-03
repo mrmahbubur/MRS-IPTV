@@ -10,6 +10,8 @@ import {
   clearVipCookieAndRuntimeFlag,
   isReferralRewardCode,
   isRewardEntitlementRecord,
+  isTimestampExpired,
+  parseTimestampMs,
   setVipCookieAndRuntimeFlag,
   validateAdFreeActivationRecord,
 } from './rewardEntitlement';
@@ -156,7 +158,7 @@ export function getStoredAdFreeState(): AdFreeState {
     const isRewardEntitlement = isRewardEntitlementRecord(entitlement);
     if (isRewardRevoked && isRewardEntitlement) {
       try { localStorage.removeItem(ENTITLEMENT_STORAGE_KEYS.entitlement); } catch {}
-    } else if (entitlement && entitlement.active && entitlement.expiresAt && Date.parse(entitlement.expiresAt) > Date.now()) {
+    } else if (entitlement && entitlement.active && entitlement.expiresAt && !isTimestampExpired(entitlement.expiresAt)) {
       setVipCookieAndRuntimeFlag(entitlement.expiresAt);
       const isReward1h = isRewardEntitlement;
       const durMonths = isReward1h
@@ -204,8 +206,8 @@ export function getStoredAdFreeState(): AdFreeState {
     }
 
     const upperDataCode = String(data.code || '').trim().toUpperCase();
-    const expiry = new Date(data.expiryDate);
-    if (!Number.isNaN(expiry.getTime()) && Date.now() < expiry.getTime()) {
+    const expiryMs = parseTimestampMs(data.expiryDate);
+    if (!Number.isNaN(expiryMs) && !isTimestampExpired(expiryMs)) {
       // Honor explicit referral / Camellia reward passes or server-backed sponsor/VIP passes paired with cached entitlement
       const isReferralReward = isReferralRewardCode(upperDataCode);
       if (!isReferralReward && !entitlement) {

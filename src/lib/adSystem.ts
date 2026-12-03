@@ -5,7 +5,7 @@ import { detectClientVipState } from './mrsVip';
 import {
   ENTITLEMENT_STORAGE_KEYS,
   cleanupExpiredOrRevokedRewardArtifacts,
-  cleanupRewardSessionArtifacts,
+  getRemainingTimestampSeconds,
   isSponsorOrTempRewardRecord,
 } from './rewardEntitlement';
 import {
@@ -723,12 +723,15 @@ export function useRealtimeVipCountdown(adFreeState?: AdFreeState) {
         setRemainingSeconds(0);
         return;
       }
-      const diffMs = new Date(target.expiryDate).getTime() - Date.now();
-      if (diffMs <= 0) {
+      const remaining = getRemainingTimestampSeconds(target.expiryDate);
+      if (remaining <= 0) {
         setRemainingSeconds(0);
         try {
-          cleanupExpiredOrRevokedRewardArtifacts({ markFirstTime1hExpiryTip: true });
-          cleanupRewardSessionArtifacts({ clearCooldown: false, closeModal: true });
+          cleanupExpiredOrRevokedRewardArtifacts({
+            markFirstTime1hExpiryTip: true,
+            clearCooldown: false,
+            closeModal: true,
+          });
           const expiredState: AdFreeState = {
             isActive: false,
             isAdFree: false,
@@ -741,7 +744,7 @@ export function useRealtimeVipCountdown(adFreeState?: AdFreeState) {
           window.dispatchEvent(new CustomEvent('shahintv_adfree_updated', { detail: expiredState }));
         } catch {}
       } else {
-        setRemainingSeconds(Math.floor(diffMs / 1000));
+        setRemainingSeconds(remaining);
       }
     };
 

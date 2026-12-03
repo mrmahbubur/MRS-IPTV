@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { getDeviceId } from './codes';
 import { getCachedEntitlement } from './mrsVip';
 import { getAdGateState, getAdRuntimeConfig } from './useAdGate';
+import { isTimestampExpired, parseTimestampMs } from './timestampHelper';
 
 export const DAILY_PASS_STORAGE_KEY = 'mrs_daily_pass';
 const SESSION_GATE_CLEARED_KEY = 'mrs_daily_session_cleared';
@@ -85,9 +86,7 @@ export function getStoredDailyPass(): DailyPassState {
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return defaultState;
 
-    const expMs = parsed.expiresAt ? Date.parse(String(parsed.expiresAt)) : NaN;
-    const dayEndMs = parsed.dayEndAt ? Date.parse(String(parsed.dayEndAt)) : NaN;
-    if ((!Number.isNaN(expMs) && expMs <= Date.now()) || (!Number.isNaN(dayEndMs) && dayEndMs <= Date.now())) {
+    if (isTimestampExpired(parsed.expiresAt) || isTimestampExpired(parsed.dayEndAt)) {
       window.localStorage.removeItem(DAILY_PASS_STORAGE_KEY);
       return defaultState;
     }
@@ -134,13 +133,8 @@ export function saveStoredDailyPass(next: DailyPassState): DailyPassState {
 export function getDailyTokenHeader(): string | null {
   const pass = getStoredDailyPass();
   if (!pass.passToken) return null;
-  if (pass.expiresAt) {
-    const expMs = Date.parse(pass.expiresAt);
-    if (!Number.isNaN(expMs) && expMs <= Date.now()) return null;
-  }
-  if (pass.dayEndAt) {
-    const dayEndMs = Date.parse(pass.dayEndAt);
-    if (!Number.isNaN(dayEndMs) && dayEndMs <= Date.now()) return null;
+  if (isTimestampExpired(pass.expiresAt) || isTimestampExpired(pass.dayEndAt)) {
+    return null;
   }
   return pass.passToken;
 }
@@ -353,11 +347,7 @@ export function evaluateDailyGateNeed(
 
   const s = status || getStoredDailyPass();
   const adsRequired = Math.min(2, Math.max(1, Number(s.adsRequired || 1)));
-  const expMs = s.expiresAt ? Date.parse(s.expiresAt) : NaN;
-  const dayEndMs = s.dayEndAt ? Date.parse(s.dayEndAt) : NaN;
-  const isDailyExpired =
-    (!Number.isNaN(expMs) && expMs <= Date.now()) ||
-    (!Number.isNaN(dayEndMs) && dayEndMs <= Date.now());
+  const isDailyExpired = isTimestampExpired(s.expiresAt) || isTimestampExpired(s.dayEndAt);
   const adsDone = isDailyExpired && s.tier === 'daily' ? 0 : Math.max(0, Number(s.adsDone || 0));
 
   if (s.tier === 'vip' || s.tier === 'reward' || (!isDailyExpired && adsDone >= adsRequired)) {
@@ -371,7 +361,7 @@ export function evaluateDailyGateNeed(
   // adsDone === 1 && adsRequired === 2
   const currentTabId = getSessionTabId();
   const isFreshVisit = Boolean(s.stage1SessionMarker && s.stage1SessionMarker !== currentTabId);
-  const nextGateMs = s.nextGateAt ? Date.parse(s.nextGateAt) : NaN;
+  const nextGateMs = parseTimestampMs(s.nextGateAt);
   const elapsedCooldown = !Number.isNaN(nextGateMs) && Date.now() >= nextGateMs;
 
   if (isFreshVisit) {
@@ -447,7 +437,7 @@ export function useDailyAdGate() {
     if (getAdGateState() !== 'free') return;
     const expiryIso = dailyStatus.dayEndAt || dailyStatus.expiresAt;
     if (!expiryIso) return;
-    const expiryMs = Date.parse(expiryIso);
+    const expiryMs = parseTimestampMs(expiryIso);
     if (Number.isNaN(expiryMs)) return;
     const msLeft = expiryMs - Date.now();
     if (msLeft <= 0) {

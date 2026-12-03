@@ -5,6 +5,7 @@ import {
   isRewardEntitlementRecord,
   isSponsorOrTempRewardRecord,
   isTimestampExpired,
+  parseTimestampMs,
   validateAdFreeActivationRecord,
   validateEntitlementRecord,
   validateSponsorRewardRecord,
@@ -566,8 +567,8 @@ export function detectClientVipState(): ClientVipStateDetails {
         store.del(KEY);
       } else if (entCheck.valid) {
         hasEntToken = true;
-        const expMs = parsedEnt.expiresAt ? Date.parse(parsedEnt.expiresAt) : NaN;
-        if (!Number.isNaN(expMs) && expMs > Date.now()) {
+        const expMs = parsedEnt.expiresAt ? parseTimestampMs(parsedEnt.expiresAt) : NaN;
+        if (!Number.isNaN(expMs) && !isTimestampExpired(expMs)) {
           return {
             isVip: true,
             isPending: false,
@@ -654,8 +655,8 @@ export function detectClientVipState(): ClientVipStateDetails {
       const rawHint = store.get(ADS_HINT_KEY);
       if (rawHint) {
         const parsedHint = JSON.parse(rawHint);
-        const hintMs = parsedHint?.expiresAt ? Date.parse(parsedHint.expiresAt) : NaN;
-        if (!Number.isNaN(hintMs) && hintMs > Date.now()) {
+        const hintMs = parsedHint?.expiresAt ? parseTimestampMs(parsedHint.expiresAt) : NaN;
+        if (!Number.isNaN(hintMs) && !isTimestampExpired(hintMs)) {
           return { isVip: true, isPending: false, isLocked: true, state: 'vip', source: 'hint' };
         }
       }
