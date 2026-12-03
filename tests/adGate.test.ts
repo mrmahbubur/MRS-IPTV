@@ -5682,6 +5682,302 @@ test('46. Consolidated reward entitlement, historical artifact cleanup, admin cl
   }
 });
 
+test('47. Reward ad validation helpers, session cleanup lifecycle, MRS_ENTITLEMENT external overrides, and daily stale session expiry', async () => {
+  const { hashDevice, expireStaleDailySessionIfNeeded } = await import('../server/mrs-iptv-backend/src/redeem.js');
+  const adGateSource = fs.readFileSync(path.join(process.cwd(), 'public/ad-gate.js'), 'utf8');
+  const rewardAdsSource = fs.readFileSync(path.join(process.cwd(), 'public/rewardAds.js'), 'utf8');
+  const {
+    validateRewardAd,
+    validateEntitlementRecord,
+    validateSponsorRewardRecord,
+    validateAdFreeActivationRecord,
+    cleanupRewardSessionArtifacts,
+  } = await import('../src/lib/rewardEntitlement.js');
+  const { detectClientVipState } = await import('../src/lib/mrsVip.js');
+
+  // 1. Pre-load & runtime external overrides via window.MRS_ENTITLEMENT across ad-gate.js + rewardAds.js
+  const futureExp = new Date(Date.now() + 3600_000).toISOString();
+  const pastExp = new Date(Date.now() - 60_000).toISOString();
+  const store = new Map<string, string>([
+    ['mrs_device_id', 'override-test-device-47'],
+    ['mrs_reward_just_unlocked', '1'],
+    ['mrs_reward_expired_notice_pending', '120'],
+    ['mrs_reward_cooldown_until', String(Date.now() - 5000)],
+  ]);
+
+  let preOverrideValidateCalled = 0;
+  let customHookCleared = 0;
+  const intervalFns: Array<() => void> = [];
+  const winListeners: Record<string, Array<(e?: any) => void>> = {};
+  let removedModalCount = 0;
+  const modalNode: any = {
+    id: 'mrs-reward-verify-modal',
+    parentNode: {
+      removeChild: () => {
+        removedModalCount += 1;
+        modalNode.parentNode = null;
+      },
+    },
+  };
+
+  class MockEl {
+    tagName: string;
+    attributes: Record<string, string> = {};
+    constructor(tag = 'div') { this.tagName = tag; }
+    setAttribute(k: string, v: string) { this.attributes[k] = String(v); }
+    getAttribute(k: string) { return this.attributes[k] ?? null; }
+    appendChild(c: any) { return c; }
+    insertBefore(c: any) { return c; }
+    closest() { return null; }
+  }
+
+  let startPayloadOverride: any = null;
+  const sb: any = {
+    console, Date, Math, JSON, Promise, Error, parseInt, decodeURIComponent, URL, isNaN, isFinite,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    setInterval: (fn: () => void) => {
+      intervalFns.push(fn);
+      return { id: intervalFns.length, unref: () => {} };
+    },
+    clearInterval: () => {},
+    CustomEvent: class CustomEvent { type: string; detail: any; constructor(t: string, o?: any) { this.type = t; this.detail = o?.detail; } },
+    addEventListener: (ev: string, fn: (e?: any) => void) => { (winListeners[ev] ||= []).push(fn); },
+    dispatchEvent: (ev: any) => { for (const fn of winListeners[ev?.type] || []) fn(ev); return true; },
+    Element: MockEl,
+    navigator: {},
+    MRS_ADS_CONFIG: { apiBaseUrl: '', monetag: { rewarded: { enabled: true, url: 'https://uplcm.com/4/9912130' } } },
+    __MRS_ADS_SERVER_CONFIG: { monetag: { rewardedEnabled: true }, rewards: { anyRewardedAvailable: true, cooldownMinutes: 180 } },
+    MRS_ENTITLEMENT: {
+      // Pre-load override preserved by ad-gate.js
+      validateEntitlementRecord: (ent: any, opts?: any) => {
+        preOverrideValidateCalled += 1;
+        return sb.MRS_ENTITLEMENT.defaults.validateEntitlementRecord(ent, opts);
+      },
+    },
+    localStorage: {
+      get length() { return store.size; },
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+      setItem: (k: string, v: string) => store.set(String(k), String(v)),
+      removeItem: (k: string) => store.delete(String(k)),
+    },
+    fetch: async (u: string) => {
+      if (u.includes('/api/rewards/start') && startPayloadOverride) {
+        return { ok: true, status: 200, json: async () => ({ ok: true, data: startPayloadOverride }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true, data: { active: false } }) };
+    },
+    document: {
+      readyState: 'complete',
+      visibilityState: 'visible',
+      cookie: '',
+      documentElement: new MockEl('html'),
+      head: new MockEl('head'),
+      body: new MockEl('body'),
+      createElement: (t: string) => new MockEl(t),
+      createTextNode: (t: string) => ({ textContent: t }),
+      getElementById: (id: string) => (id === 'mrs-reward-verify-modal' && modalNode.parentNode ? modalNode : null),
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+    },
+  };
+  sb.window = sb;
+
+  vm.runInNewContext(adGateSource, sb, { filename: 'ad-gate.js' });
+  vm.runInNewContext(rewardAdsSource, sb, { filename: 'rewardAds.js' });
+
+  // Pre-load override survived initialization and was honored during cleanup
+  assert.equal(typeof sb.MRS_ENTITLEMENT.override, 'function');
+  assert.equal(typeof sb.MRS_ENTITLEMENT.resetOverrides, 'function');
+  assert.equal(typeof sb.MRS_ENTITLEMENT.defaults, 'object');
+  assert.equal(typeof sb.MRS_ENTITLEMENT.cleanupSession, 'function');
+  assert.equal(typeof sb.MRS_ENTITLEMENT.validateRewardAd, 'function');
+
+  // Expired cooldown & unlocked artifact cleaned automatically on boot
+  assert.equal(store.has('mrs_reward_just_unlocked'), false);
+  assert.equal(store.has('mrs_reward_cooldown_until'), false);
+
+  // Register custom session cleanup hook + invoke cleanupSession directly
+  const unregisterHook = sb.MRS_ENTITLEMENT.registerSessionCleanupHook(() => {
+    customHookCleared += 1;
+  });
+  store.set('mrs_reward_just_unlocked', '1');
+  store.set('mrs_ads_expired_notice', '1');
+  const sessRes = sb.MRS_REWARD_ADS.cleanupSession({
+    clearExpiredNotice: true,
+    clearAdExpiredNotice: true,
+    closeModal: true,
+  });
+  assert.equal(sessRes.cleanedCount >= 3, true);
+  assert.equal(customHookCleared, 1);
+  assert.equal(removedModalCount, 1);
+  assert.equal(store.has('mrs_reward_expired_notice_pending'), false);
+  assert.equal(store.has('mrs_ads_expired_notice'), false);
+  unregisterHook();
+
+  // Check pre-load override runs during validateEntitlementRecord
+  sb.MRS_ENTITLEMENT.validateEntitlementRecord({ kind: 'vip', plan: '1m', token: 'abc', expiresAt: futureExp });
+  assert.equal(preOverrideValidateCalled >= 1, true);
+
+  // Runtime MRS_ENTITLEMENT.override(...) is honored by both ad-gate.js & rewardAds.js, and resetOverrides restores defaults
+  let customValidateAdCalls = 0;
+  sb.MRS_ENTITLEMENT.override({
+    validateRewardAd: (payload: any, opts: any) => {
+      customValidateAdCalls += 1;
+      if (payload && payload.forceCustomReject) {
+        return { valid: false, reason: 'custom_override_reject', normalizedUrl: null };
+      }
+      return sb.MRS_ENTITLEMENT.defaults.validateRewardAd(payload, opts);
+    },
+  });
+  assert.equal(
+    sb.MRS_REWARD_ADS.validateRewardAd({ network: 'monetag', nonce: 'a'.repeat(32), minWatchMs: 5000, forceCustomReject: true }).reason,
+    'custom_override_reject'
+  );
+  assert.equal(customValidateAdCalls, 1);
+
+  // Even direct mutation on window.MRS_ENTITLEMENT works cleanly and resetOverrides clears everything
+  sb.MRS_ENTITLEMENT.resetOverrides();
+  assert.equal(
+    sb.MRS_REWARD_ADS.validateRewardAd({ network: 'monetag', nonce: 'a'.repeat(32), minWatchMs: 5000, forceCustomReject: true }).valid,
+    true
+  );
+
+  // Malicious server /api/rewards/start session rejected by validateRewardAd inside startAndWatch
+  startPayloadOverride = {
+    network: 'monetag',
+    nonce: 'a'.repeat(32),
+    minWatchMs: 5000,
+    rewardUrl: 'https://evil-domain.example/steal',
+  };
+  await assert.rejects(
+    sb.MRS_REWARD_ADS.startAndWatch('monetag'),
+    (err: any) => err?.code === 'invalid_reward_session'
+  );
+
+  // Guarded focus & periodic interval lifecycle sweep automatically purges expired sponsor reward artifacts
+  store.set('mrs_sponsor_reward_state', JSON.stringify({ active: true, status: 'active', expiresAt: pastExp }));
+  assert.equal(intervalFns.length >= 1, true);
+  intervalFns[0]();
+  assert.equal(store.has('mrs_sponsor_reward_state'), false);
+
+  store.set('mrs_daily_pass', JSON.stringify({ passToken: 'old-47', expiresAt: pastExp }));
+  for (const fn of winListeners['focus'] || []) fn();
+  assert.equal(store.has('mrs_daily_pass'), false);
+
+  // 2. TypeScript validation helpers + external MRS_ENTITLEMENT override delegation
+  assert.equal(validateRewardAd({ network: 'adsterra', nonce: 'a'.repeat(32), minWatchMs: 5000 }).reason, 'unsupported_network');
+  assert.equal(validateRewardAd({ network: 'monetag', nonce: 'bad', minWatchMs: 5000 }).reason, 'invalid_nonce');
+  assert.equal(validateRewardAd({ network: 'monetag', nonce: 'a'.repeat(32), minWatchMs: 0 }).reason, 'invalid_watch_duration');
+  assert.equal(validateRewardAd({ network: 'monetag', nonce: 'a'.repeat(32), minWatchMs: 5000, zoneId: '../bad' }).reason, 'invalid_zone_id');
+  assert.equal(validateRewardAd({ network: 'monetag', nonce: 'a'.repeat(32), minWatchMs: 5000, rewardUrl: 'javascript:alert(1)' }).reason, 'unsafe_reward_url');
+  assert.equal(
+    validateRewardAd({
+      network: 'monetag',
+      nonce: 'a'.repeat(32),
+      minWatchMs: 15000,
+      zoneId: '11242067',
+      rewardUrl: 'https://uplcm.com/4/11242067',
+    }).valid,
+    true
+  );
+
+  assert.equal(validateEntitlementRecord({ kind: 'vip', plan: '1m', token: 'tok', code: 'SPONSOR_REWARD_VIP' }).reason, 'legacy_rejected');
+  assert.equal(validateSponsorRewardRecord({ status: 'active', expiresAt: pastExp }).reason, 'expired');
+  assert.equal(validateAdFreeActivationRecord({ isActive: true, code: 'CAMELLIA-REWARD-1', deviceId: 'devA', expiryDate: futureExp }, { deviceId: 'devB' }).reason, 'device_mismatch');
+
+  const origWin = (globalThis as any).window;
+  const origDoc = (globalThis as any).document;
+  const origLs = (globalThis as any).localStorage;
+  const tsStore = new Map<string, string>([
+    ['mrs_reward_just_unlocked', '1'],
+    ['mrs_reward_expired_notice_pending', '60'],
+    ['mrs_vip_entitlement', JSON.stringify({ active: true, kind: 'vip', plan: '1m', token: 'vip-tok-47', expiresAt: futureExp })],
+  ]);
+  try {
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => (tsStore.has(k) ? tsStore.get(k)! : null),
+      setItem: (k: string, v: string) => tsStore.set(k, String(v)),
+      removeItem: (k: string) => tsStore.delete(k),
+    };
+    (globalThis as any).document = { cookie: '', getElementById: () => null };
+    let tsOverrideHit = 0;
+    (globalThis as any).window = {
+      MRS_ENTITLEMENT: {
+        validateEntitlementRecord: (ent: any) => {
+          tsOverrideHit += 1;
+          return { valid: false, reason: 'forced_external_override', isReward: false, isPaidVip: false, expiresAt: ent?.expiresAt || null };
+        },
+      },
+    };
+    const vipCheck = detectClientVipState();
+    assert.equal(tsOverrideHit >= 1, true);
+    assert.equal(vipCheck.isVip, false);
+
+    // Without override, cleanupRewardSessionArtifacts clears transient session keys
+    (globalThis as any).window = {};
+    const tsSessClean = cleanupRewardSessionArtifacts({ clearExpiredNotice: true });
+    assert.equal(tsSessClean.cleanedCount, 2);
+    assert.equal(tsStore.has('mrs_reward_just_unlocked'), false);
+    assert.equal(tsStore.has('mrs_reward_expired_notice_pending'), false);
+  } finally {
+    (globalThis as any).window = origWin;
+    (globalThis as any).document = origDoc;
+    (globalThis as any).localStorage = origLs;
+  }
+
+  // 3. Server expireStaleDailySessionIfNeeded & /api/daily/complete integration
+  const staleDailyDev = 'stale-daily-session-dev-47';
+  const staleDailyHash = hashDevice(staleDailyDev);
+  run('DELETE FROM daily_ad_sessions WHERE device_hash = ?', staleDailyHash);
+  run('DELETE FROM daily_passes WHERE device_hash = ?', staleDailyHash);
+
+  const staleNonce = 'f'.repeat(32);
+  run(
+    `INSERT INTO daily_ad_sessions(nonce, device_hash, ip_hash, day, trigger_type, created_at, min_watch_ms, status)
+     VALUES (?, ?, 'ip-stale-47', '2026-12-03', 'first_play', ?, 5000, 'started')`,
+    staleNonce,
+    staleDailyHash,
+    Date.now() - 12 * 60_000
+  );
+
+  // Unit check + HTTP /api/daily/complete
+  const directDailyRow = get('SELECT * FROM daily_ad_sessions WHERE nonce = ?', staleNonce) as any;
+  assert.equal(expireStaleDailySessionIfNeeded(directDailyRow).expired, true);
+  assert.equal((get('SELECT status FROM daily_ad_sessions WHERE nonce = ?', staleNonce) as any).status, 'expired');
+
+  const staleDailyNonce2 = 'e'.repeat(32);
+  run(
+    `INSERT INTO daily_ad_sessions(nonce, device_hash, ip_hash, day, trigger_type, created_at, min_watch_ms, status)
+     VALUES (?, ?, 'ip-stale-47', '2026-12-03', 'first_play', ?, 5000, 'started')`,
+    staleDailyNonce2,
+    staleDailyHash,
+    Date.now() - 15 * 60_000
+  );
+
+  const app = express();
+  app.use(express.json());
+  app.use(createAdsRouter());
+  const srv = await new Promise<http.Server>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  try {
+    const port = (srv.address() as any).port;
+    const res = await fetch(`http://127.0.0.1:${port}/api/daily/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: staleDailyDev, nonce: staleDailyNonce2 }),
+    });
+    assert.equal(res.status, 410);
+    assert.equal(((await res.json()) as any).error.code, 'session_expired');
+    assert.equal((get('SELECT status FROM daily_ad_sessions WHERE nonce = ?', staleDailyNonce2) as any).status, 'expired');
+  } finally {
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+  }
+});
+
+
 
 
 

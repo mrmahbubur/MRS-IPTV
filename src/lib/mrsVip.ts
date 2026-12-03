@@ -1,10 +1,13 @@
 import {
   ENTITLEMENT_STORAGE_KEYS,
+  cleanupRewardSessionArtifacts,
   clearVipCookieAndRuntimeFlag,
-  isRejectedLegacyRewardCode,
-  isRewardAdFreeCode,
   isRewardEntitlementRecord,
   isSponsorOrTempRewardRecord,
+  isTimestampExpired,
+  validateAdFreeActivationRecord,
+  validateEntitlementRecord,
+  validateSponsorRewardRecord,
 } from './rewardEntitlement';
 
 // M R S IPTV – VIP Pass & Payment Client SDK (TypeScript)
@@ -484,11 +487,9 @@ export function getCachedEntitlement(): EntitlementData | null {
     const raw = store.get(KEY);
     if (!raw) return null;
     const e = JSON.parse(raw);
-    if (!e || e.active === false || e.revoked === true || e.status === 'revoked' || e.status === 'expired') {
-      return null;
-    }
-    const expMs = e.expiresAt ? Date.parse(e.expiresAt) : NaN;
-    if (!Number.isNaN(expMs) && expMs > Date.now()) {
+    const check = validateEntitlementRecord(e, { allowMissingToken: true });
+    if (!check.valid) return null;
+    if (e.expiresAt && !isTimestampExpired(e.expiresAt)) {
       return { ...e, active: true };
     }
     return null;
@@ -557,17 +558,13 @@ export function detectClientVipState(): ClientVipStateDetails {
     if (rawEnt) {
       const parsedEnt = JSON.parse(rawEnt);
       const isSponsorRewardEnt = isRewardEntitlementRecord(parsedEnt);
+      const entCheck = validateEntitlementRecord(parsedEnt, {
+        allowMissingToken: false,
+        deviceRevoked: isRewardRevoked,
+      });
       if (isRewardRevoked && isSponsorRewardEnt) {
         store.del(KEY);
-      } else if (
-        parsedEnt &&
-        parsedEnt.active !== false &&
-        parsedEnt.revoked !== true &&
-        parsedEnt.status !== 'revoked' &&
-        parsedEnt.status !== 'expired' &&
-        typeof parsedEnt.token === 'string' &&
-        parsedEnt.token.trim().length > 0
-      ) {
+      } else if (entCheck.valid) {
         hasEntToken = true;
         const expMs = parsedEnt.expiresAt ? Date.parse(parsedEnt.expiresAt) : NaN;
         if (!Number.isNaN(expMs) && expMs > Date.now()) {
@@ -579,9 +576,16 @@ export function detectClientVipState(): ClientVipStateDetails {
             source: isSponsorRewardEnt ? 'sponsor_reward' : 'entitlement',
           };
         }
-        if (!parsedEnt.expiresAt || Number.isNaN(expMs)) {
-          return { isVip: false, isPending: true, isLocked: true, state: 'pending', source: 'entitlement' };
-        }
+        return { isVip: false, isPending: true, isLocked: true, state: 'pending', source: 'entitlement' };
+      } else if (
+        entCheck.reason === 'expired' &&
+        parsedEnt &&
+        parsedEnt.active !== false &&
+        parsedEnt.revoked !== true &&
+        typeof parsedEnt.token === 'string' &&
+        parsedEnt.token.trim().length > 0
+      ) {
+        hasEntToken = true;
       }
     }
   } catch {
@@ -589,30 +593,15 @@ export function detectClientVipState(): ClientVipStateDetails {
   }
 
   try {
-    const rawSponsorState = store.get('mrs_sponsor_reward_state');
+    const rawSponsorState = store.get(ENTITLEMENT_STORAGE_KEYS.sponsorReward);
     if (rawSponsorState && !isRewardRevoked) {
       const parsedSr = JSON.parse(rawSponsorState);
-      const statusLower = String(parsedSr?.status || '').trim().toLowerCase();
-      if (
-        parsedSr &&
-        !isRejectedLegacyRewardCode(parsedSr.code) &&
-        parsedSr.active !== false &&
-        parsedSr.revoked !== true &&
-        statusLower !== 'expired' &&
-        statusLower !== 'revoked'
-      ) {
-        if (statusLower === 'pending' && typeof parsedSr.token === 'string' && parsedSr.token.trim()) {
+      const srCheck = validateSponsorRewardRecord(parsedSr, { requireActiveFlag: true });
+      if (srCheck.valid) {
+        if (srCheck.pending) {
           return { isVip: false, isPending: true, isLocked: true, state: 'pending', source: 'sponsor_reward' };
         }
-        const srExpRaw = parsedSr.expiresAt || parsedSr.expiryDate;
-        const srExpMs = srExpRaw ? Date.parse(srExpRaw) : NaN;
-        if (
-          (parsedSr.active === true || statusLower === 'active' || statusLower === 'verified' || statusLower === 'claimed') &&
-          !Number.isNaN(srExpMs) &&
-          srExpMs > Date.now()
-        ) {
-          return { isVip: true, isPending: false, isLocked: true, state: 'vip', source: 'sponsor_reward' };
-        }
+        return { isVip: true, isPending: false, isLocked: true, state: 'vip', source: 'sponsor_reward' };
       }
     }
   } catch {
@@ -620,11 +609,9 @@ export function detectClientVipState(): ClientVipStateDetails {
   }
 
   try {
-    const rawAdFree = store.get('shahintv_adfree_activation');
+    const rawAdFree = store.get(ENTITLEMENT_STORAGE_KEYS.adFree);
     if (rawAdFree) {
       const parsedAf = JSON.parse(rawAdFree);
-      const afStatusLower = String(parsedAf?.status || parsedAf?.rewardStatus || '').trim().toLowerCase();
-      const afCodeUpper = String(parsedAf?.code || '').trim().toUpperCase();
       const primaryDeviceId = store.get('mrs_device_id');
       const legacyDeviceId = store.get('shahintv_device_id');
       let sessionLegacyDeviceId: string | null = null;
@@ -643,27 +630,19 @@ export function detectClientVipState(): ClientVipStateDetails {
         afDev === sessionLegacyDeviceId ||
         (Boolean(legacyDeviceId) && afDev.startsWith('STV_') && afDev.endsWith(`_${legacyDeviceId}`)) ||
         (!sessionLegacyDeviceId && !legacyDeviceId && afDev === 'STV_fp_fallback_device');
-      if (
-        parsedAf &&
-        deviceMatches &&
-        parsedAf.isActive !== false &&
-        parsedAf.revoked !== true &&
-        afStatusLower !== 'expired' &&
-        afStatusLower !== 'revoked' &&
-        !(isRewardRevoked && isRewardAdFreeCode(afCodeUpper)) &&
-        (parsedAf.isActive === true || parsedAf.isAdFree === true || afStatusLower === 'active' || afStatusLower === 'verified' || afStatusLower === 'claimed') &&
-        !isRejectedLegacyRewardCode(parsedAf.code)
-      ) {
-        const afExpMs = parsedAf.expiryDate ? Date.parse(parsedAf.expiryDate) : NaN;
-        if (!Number.isNaN(afExpMs) && afExpMs > Date.now()) {
-          return {
-            isVip: true,
-            isPending: false,
-            isLocked: true,
-            state: 'vip',
-            source: isSponsorRewardRecord(parsedAf) ? 'sponsor_reward' : 'adfree',
-          };
-        }
+
+      const afCheck = validateAdFreeActivationRecord(parsedAf, {
+        deviceRevoked: isRewardRevoked,
+        requireActiveState: true,
+      });
+      if (deviceMatches && afCheck.valid) {
+        return {
+          isVip: true,
+          isPending: false,
+          isLocked: true,
+          state: 'vip',
+          source: isSponsorRewardRecord(parsedAf) ? 'sponsor_reward' : 'adfree',
+        };
       }
     }
   } catch {
@@ -715,7 +694,11 @@ export function clearVipSession() {
   store.del(ADS_HINT_KEY);
   store.del(ENTITLEMENT_STORAGE_KEYS.adFree);
   store.del(ENTITLEMENT_STORAGE_KEYS.sponsorReward);
-  store.del(ENTITLEMENT_STORAGE_KEYS.justUnlocked);
+  cleanupRewardSessionArtifacts({
+    clearExpiredNotice: true,
+    clearCooldown: false,
+    closeModal: true,
+  });
   clearVipCookieAndRuntimeFlag();
   try {
     if (typeof window !== 'undefined') {

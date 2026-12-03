@@ -947,6 +947,29 @@ export function expireStaleRewardSessionIfNeeded(
   };
 }
 
+export function expireStaleDailySessionIfNeeded(
+  session,
+  { maxAgeMs = 10 * 60_000, nowMs = Date.now() } = {}
+) {
+  if (!session || typeof session !== 'object') {
+    return { expired: false, createdMs: NaN, elapsedMs: NaN };
+  }
+  const createdMs = Number(session.created_at || 0);
+  const elapsedMs = Number.isFinite(createdMs) && createdMs > 0 ? nowMs - createdMs : NaN;
+  const isStale = !Number.isFinite(createdMs) || createdMs <= 0 || elapsedMs > maxAgeMs;
+  if (isStale && session.status === 'started') {
+    run(
+      `UPDATE daily_ad_sessions SET status = 'expired' WHERE id = ? AND status = 'started'`,
+      session.id
+    );
+  }
+  return {
+    expired: session.status === 'expired' || isStale,
+    createdMs,
+    elapsedMs,
+  };
+}
+
 export function evaluateRewardDeviceEligibility({
   deviceHash,
   ipHash = null,

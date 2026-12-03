@@ -6,6 +6,7 @@ import {
   cleanupExpiredRewardArtifacts,
   evaluateRewardDeviceEligibility,
   expireOpenSessionsForDevice,
+  expireStaleDailySessionIfNeeded,
   expireStaleRewardSessionIfNeeded,
   getDeviceBlacklistEntry,
   getDeviceRevocationStatus,
@@ -1418,16 +1419,15 @@ export function createAdsRouter() {
         }
 
         const nowMs = Date.now();
-        const createdMs = Number(session.created_at || 0);
-        if (!Number.isFinite(createdMs) || nowMs - createdMs > 10 * 60_000) {
-          run("UPDATE daily_ad_sessions SET status='expired' WHERE id = ?", session.id);
+        const staleCheck = expireStaleDailySessionIfNeeded(session, { nowMs });
+        if (staleCheck.expired) {
           return {
             ok: false as const,
             error: new AdPolicyValidationError(410, 'session_expired', 'Daily ad session expired (older than 10 minutes).'),
           };
         }
-
-        const elapsedMs = nowMs - createdMs;
+        const createdMs = staleCheck.createdMs;
+        const elapsedMs = staleCheck.elapsedMs;
         const requiredWatchMs = Number(session.min_watch_ms || settings.daily.minWatchMs);
         if (elapsedMs < requiredWatchMs) {
           const remainingSec = Math.max(1, Math.ceil((requiredWatchMs - elapsedMs) / 1000));

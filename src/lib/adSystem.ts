@@ -5,6 +5,7 @@ import { detectClientVipState } from './mrsVip';
 import {
   ENTITLEMENT_STORAGE_KEYS,
   cleanupExpiredOrRevokedRewardArtifacts,
+  cleanupRewardSessionArtifacts,
   isSponsorOrTempRewardRecord,
 } from './rewardEntitlement';
 import {
@@ -727,6 +728,7 @@ export function useRealtimeVipCountdown(adFreeState?: AdFreeState) {
         setRemainingSeconds(0);
         try {
           cleanupExpiredOrRevokedRewardArtifacts({ markFirstTime1hExpiryTip: true });
+          cleanupRewardSessionArtifacts({ clearCooldown: false, closeModal: true });
           const expiredState: AdFreeState = {
             isActive: false,
             isAdFree: false,

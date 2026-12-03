@@ -9,10 +9,9 @@ import {
   ENTITLEMENT_STORAGE_KEYS,
   clearVipCookieAndRuntimeFlag,
   isReferralRewardCode,
-  isRejectedLegacyRewardCode,
-  isRewardAdFreeCode,
   isRewardEntitlementRecord,
   setVipCookieAndRuntimeFlag,
+  validateAdFreeActivationRecord,
 } from './rewardEntitlement';
 
 export function getBrowserFingerprint(): string {
@@ -188,27 +187,25 @@ export function getStoredAdFreeState(): AdFreeState {
     if (!data || !data.code || !data.expiryDate || data.isActive === false || data.revoked === true) {
       return emptyState;
     }
-    const statusLower = String(data.status || '').trim().toLowerCase();
+
+    const afCheck = validateAdFreeActivationRecord(data, {
+      deviceRevoked: isRewardRevoked,
+      deviceId,
+      requireActiveState: false,
+    });
+    if (!afCheck.valid) {
+      if (afCheck.reason !== 'inactive') {
+        localStorage.removeItem(ENTITLEMENT_STORAGE_KEYS.adFree);
+        if (afCheck.reason === 'expired') {
+          clearVipCookieAndRuntimeFlag();
+        }
+      }
+      return emptyState;
+    }
+
     const upperDataCode = String(data.code || '').trim().toUpperCase();
-    if (
-      statusLower === 'revoked' ||
-      statusLower === 'expired' ||
-      isRejectedLegacyRewardCode(upperDataCode) ||
-      (isRewardRevoked && isRewardAdFreeCode(upperDataCode))
-    ) {
-      localStorage.removeItem(ENTITLEMENT_STORAGE_KEYS.adFree);
-      return emptyState;
-    }
-
-    if (data.deviceId && data.deviceId !== deviceId) {
-      localStorage.removeItem(ENTITLEMENT_STORAGE_KEYS.adFree);
-      return emptyState;
-    }
-
-    const now = new Date();
     const expiry = new Date(data.expiryDate);
-
-    if (!Number.isNaN(expiry.getTime()) && now < expiry) {
+    if (!Number.isNaN(expiry.getTime()) && Date.now() < expiry.getTime()) {
       // Honor explicit referral / Camellia reward passes or server-backed sponsor/VIP passes paired with cached entitlement
       const isReferralReward = isReferralRewardCode(upperDataCode);
       if (!isReferralReward && !entitlement) {
