@@ -10,8 +10,6 @@ import {
   clearVipCookieAndRuntimeFlag,
   isReferralRewardCode,
   isRewardEntitlementRecord,
-  isTimestampExpired,
-  parseTimestampMs,
   setVipCookieAndRuntimeFlag,
   validateAdFreeActivationRecord,
 } from './rewardEntitlement';
@@ -158,7 +156,7 @@ export function getStoredAdFreeState(): AdFreeState {
     const isRewardEntitlement = isRewardEntitlementRecord(entitlement);
     if (isRewardRevoked && isRewardEntitlement) {
       try { localStorage.removeItem(ENTITLEMENT_STORAGE_KEYS.entitlement); } catch {}
-    } else if (entitlement && entitlement.active && entitlement.expiresAt && !isTimestampExpired(entitlement.expiresAt)) {
+    } else if (entitlement && entitlement.expiresAt) {
       setVipCookieAndRuntimeFlag(entitlement.expiresAt);
       const isReward1h = isRewardEntitlement;
       const durMonths = isReward1h
@@ -186,7 +184,7 @@ export function getStoredAdFreeState(): AdFreeState {
     if (!raw) return emptyState;
 
     const data: AdFreeState & { revoked?: boolean; status?: string } = JSON.parse(raw);
-    if (!data || !data.code || !data.expiryDate || data.isActive === false || data.revoked === true) {
+    if (!data || !data.code || !data.expiryDate) {
       return emptyState;
     }
 
@@ -198,7 +196,7 @@ export function getStoredAdFreeState(): AdFreeState {
     if (!afCheck.valid) {
       if (afCheck.reason !== 'inactive') {
         localStorage.removeItem(ENTITLEMENT_STORAGE_KEYS.adFree);
-        if (afCheck.reason === 'expired') {
+        if (afCheck.reason === 'expired' || afCheck.reason === 'invalid_expiry') {
           clearVipCookieAndRuntimeFlag();
         }
       }
@@ -206,27 +204,20 @@ export function getStoredAdFreeState(): AdFreeState {
     }
 
     const upperDataCode = String(data.code || '').trim().toUpperCase();
-    const expiryMs = parseTimestampMs(data.expiryDate);
-    if (!Number.isNaN(expiryMs) && !isTimestampExpired(expiryMs)) {
-      // Honor explicit referral / Camellia reward passes or server-backed sponsor/VIP passes paired with cached entitlement
-      const isReferralReward = isReferralRewardCode(upperDataCode);
-      if (!isReferralReward && !entitlement) {
-        return emptyState;
-      }
-      if (!isReferralReward && entitlement?.token) {
-        setVipCookieAndRuntimeFlag(entitlement.expiresAt || data.expiryDate);
-      }
-      return {
-        ...data,
-        deviceId,
-        isActive: true,
-        isAdFree: true,
-      };
+    // Honor explicit referral / Camellia reward passes or server-backed sponsor/VIP passes paired with cached entitlement
+    const isReferralReward = isReferralRewardCode(upperDataCode);
+    if (!isReferralReward && !entitlement) {
+      return emptyState;
     }
-
-    localStorage.removeItem(ENTITLEMENT_STORAGE_KEYS.adFree);
-    clearVipCookieAndRuntimeFlag();
-    return emptyState;
+    if (!isReferralReward && entitlement?.token) {
+      setVipCookieAndRuntimeFlag(entitlement.expiresAt || data.expiryDate);
+    }
+    return {
+      ...data,
+      deviceId,
+      isActive: true,
+      isAdFree: true,
+    };
   } catch {
     clearVipCookieAndRuntimeFlag();
     return emptyState;

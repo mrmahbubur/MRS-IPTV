@@ -12,6 +12,7 @@ import {
   getDeviceRevocationStatus,
   getDhakaDayWindow,
   hashDevice,
+  isDailyPassExpired,
   isTimestampExpired,
   issueDailyPassToken,
   listBlacklistedDevices,
@@ -969,7 +970,12 @@ export function getDailyStatusSnapshot(params: {
     if (passRow) {
       adsDone = Number(passRow.ads_done || 0);
       stage1At = passRow.stage1_at ? Number(passRow.stage1_at) : null;
-      if (!isBlacklisted && !passExpiresAt && passRow.pass_expires_at && !isTimestampExpired(Number(passRow.pass_expires_at), nowMs)) {
+      if (
+        !isBlacklisted &&
+        !passExpiresAt &&
+        passRow.pass_expires_at &&
+        !isDailyPassExpired({ pass_expires_at: Number(passRow.pass_expires_at) }, nowMs, { requireExpiry: true })
+      ) {
         passExpiresAt = new Date(Number(passRow.pass_expires_at)).toISOString();
       }
     }
@@ -1412,25 +1418,24 @@ export function createAdsRouter() {
             error: new AdPolicyValidationError(403, 'device_mismatch', 'Device mismatch for daily ad session.'),
           };
         }
-        if (session.status === 'completed') {
+        const nowMs = Date.now();
+        const staleCheck = expireStaleDailySessionIfNeeded(session, { nowMs });
+        if (staleCheck.alreadyUsed) {
           return {
             ok: false as const,
             error: new AdPolicyValidationError(409, 'nonce_already_used', 'This daily ad session has already been completed.'),
           };
         }
-        if (session.status === 'expired') {
-          return {
-            ok: false as const,
-            error: new AdPolicyValidationError(410, 'session_expired', 'Daily ad session has expired.'),
-          };
-        }
-
-        const nowMs = Date.now();
-        const staleCheck = expireStaleDailySessionIfNeeded(session, { nowMs });
         if (staleCheck.expired) {
           return {
             ok: false as const,
-            error: new AdPolicyValidationError(410, 'session_expired', 'Daily ad session expired (older than 10 minutes).'),
+            error: new AdPolicyValidationError(
+              410,
+              'session_expired',
+              staleCheck.isExpiredStatus
+                ? 'Daily ad session has expired.'
+                : 'Daily ad session expired (older than 10 minutes).'
+            ),
           };
         }
         const createdMs = staleCheck.createdMs;
@@ -2424,25 +2429,24 @@ export function createAdsRouter() {
             error: new AdPolicyValidationError(403, 'device_mismatch', 'Device mismatch for reward session.'),
           };
         }
-        if (session.status === 'claimed') {
+        const nowMs = Date.now();
+        const expiryState = expireStaleRewardSessionIfNeeded(session, { maxAgeMs: 10 * 60_000, nowMs });
+        if (expiryState.alreadyUsed) {
           return {
             ok: false as const,
             error: new AdPolicyValidationError(409, 'nonce_already_used', 'This reward session has already been claimed.'),
           };
         }
-        if (session.status === 'expired') {
-          return {
-            ok: false as const,
-            error: new AdPolicyValidationError(410, 'session_expired', 'Reward session has expired.'),
-          };
-        }
-
-        const nowMs = Date.now();
-        const expiryState = expireStaleRewardSessionIfNeeded(session, { maxAgeMs: 10 * 60_000, nowMs });
         if (expiryState.expired) {
           return {
             ok: false as const,
-            error: new AdPolicyValidationError(410, 'session_expired', 'Reward session expired (older than 10 minutes).'),
+            error: new AdPolicyValidationError(
+              410,
+              'session_expired',
+              expiryState.isExpiredStatus
+                ? 'Reward session has expired.'
+                : 'Reward session expired (older than 10 minutes).'
+            ),
           };
         }
 
@@ -2721,26 +2725,24 @@ export function createAdsRouter() {
         error: { code: 'device_revoked', message: 'Reward access for this device has been revoked.' },
       });
     }
-    if (session.status === 'expired') {
-      return res.status(410).json({
-        ok: false,
-        data: null,
-        error: { code: 'session_expired', message: 'Reward session has expired.' },
-      });
-    }
-    if (session.status === 'claimed') {
+    const staleCheck = expireStaleRewardSessionIfNeeded(session, { maxAgeMs: 10 * 60_000 });
+    if (staleCheck.alreadyUsed) {
       return res.status(409).json({
         ok: false,
         data: null,
         error: { code: 'nonce_already_used', message: 'This reward session has already been claimed.' },
       });
     }
-    const staleCheck = expireStaleRewardSessionIfNeeded(session, { maxAgeMs: 10 * 60_000 });
     if (staleCheck.expired) {
       return res.status(410).json({
         ok: false,
         data: null,
-        error: { code: 'session_expired', message: 'Reward session expired (older than 10 minutes).' },
+        error: {
+          code: 'session_expired',
+          message: staleCheck.isExpiredStatus
+            ? 'Reward session has expired.'
+            : 'Reward session expired (older than 10 minutes).',
+        },
       });
     }
 

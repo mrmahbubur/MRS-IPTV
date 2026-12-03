@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { getDeviceId } from './codes';
 import { getCachedEntitlement } from './mrsVip';
 import { getAdGateState, getAdRuntimeConfig } from './useAdGate';
-import { isTimestampExpired, parseTimestampMs } from './timestampHelper';
+import { isDailyPassExpired, parseTimestampMs } from './rewardEntitlement';
 
 export const DAILY_PASS_STORAGE_KEY = 'mrs_daily_pass';
 const SESSION_GATE_CLEARED_KEY = 'mrs_daily_session_cleared';
@@ -86,7 +86,7 @@ export function getStoredDailyPass(): DailyPassState {
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return defaultState;
 
-    if (isTimestampExpired(parsed.expiresAt) || isTimestampExpired(parsed.dayEndAt)) {
+    if (isDailyPassExpired(parsed)) {
       window.localStorage.removeItem(DAILY_PASS_STORAGE_KEY);
       return defaultState;
     }
@@ -133,7 +133,7 @@ export function saveStoredDailyPass(next: DailyPassState): DailyPassState {
 export function getDailyTokenHeader(): string | null {
   const pass = getStoredDailyPass();
   if (!pass.passToken) return null;
-  if (isTimestampExpired(pass.expiresAt) || isTimestampExpired(pass.dayEndAt)) {
+  if (isDailyPassExpired(pass as unknown as Record<string, unknown>)) {
     return null;
   }
   return pass.passToken;
@@ -347,7 +347,7 @@ export function evaluateDailyGateNeed(
 
   const s = status || getStoredDailyPass();
   const adsRequired = Math.min(2, Math.max(1, Number(s.adsRequired || 1)));
-  const isDailyExpired = isTimestampExpired(s.expiresAt) || isTimestampExpired(s.dayEndAt);
+  const isDailyExpired = isDailyPassExpired(s as unknown as Record<string, unknown>);
   const adsDone = isDailyExpired && s.tier === 'daily' ? 0 : Math.max(0, Number(s.adsDone || 0));
 
   if (s.tier === 'vip' || s.tier === 'reward' || (!isDailyExpired && adsDone >= adsRequired)) {

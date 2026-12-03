@@ -2,10 +2,9 @@ import {
   ENTITLEMENT_STORAGE_KEYS,
   cleanupRewardSessionArtifacts,
   clearVipCookieAndRuntimeFlag,
+  evaluatePassExpiration,
   isRewardEntitlementRecord,
   isSponsorOrTempRewardRecord,
-  isTimestampExpired,
-  parseTimestampMs,
   validateAdFreeActivationRecord,
   validateEntitlementRecord,
   validateSponsorRewardRecord,
@@ -490,7 +489,7 @@ export function getCachedEntitlement(): EntitlementData | null {
     const e = JSON.parse(raw);
     const check = validateEntitlementRecord(e, { allowMissingToken: true });
     if (!check.valid) return null;
-    if (e.expiresAt && !isTimestampExpired(e.expiresAt)) {
+    if (e.expiresAt) {
       return { ...e, active: true };
     }
     return null;
@@ -567,8 +566,7 @@ export function detectClientVipState(): ClientVipStateDetails {
         store.del(KEY);
       } else if (entCheck.valid) {
         hasEntToken = true;
-        const expMs = parsedEnt.expiresAt ? parseTimestampMs(parsedEnt.expiresAt) : NaN;
-        if (!Number.isNaN(expMs) && !isTimestampExpired(expMs)) {
+        if (parsedEnt.expiresAt) {
           return {
             isVip: true,
             isPending: false,
@@ -655,8 +653,11 @@ export function detectClientVipState(): ClientVipStateDetails {
       const rawHint = store.get(ADS_HINT_KEY);
       if (rawHint) {
         const parsedHint = JSON.parse(rawHint);
-        const hintMs = parsedHint?.expiresAt ? parseTimestampMs(parsedHint.expiresAt) : NaN;
-        if (!Number.isNaN(hintMs) && !isTimestampExpired(hintMs)) {
+        const hintEval = evaluatePassExpiration(parsedHint, {
+          expiryFields: ['expiresAt'],
+          requireExpiry: true,
+        });
+        if (hintEval.valid) {
           return { isVip: true, isPending: false, isLocked: true, state: 'vip', source: 'hint' };
         }
       }

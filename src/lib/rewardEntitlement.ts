@@ -7,10 +7,17 @@
 
 import { isSafeMonetagZoneUrl, sanitizeMonetagZoneIdStrict } from './monetagConfig';
 import {
+  evaluatePassExpiration as baseEvaluatePassExpiration,
   evaluateSessionExpiration,
   getRemainingTimestampSeconds,
+  isDailyPassExpired as baseIsDailyPassExpired,
   isTimestampExpired as baseIsTimestampExpired,
   parseTimestampMs as baseParseTimestampMs,
+  validateSessionStatus as baseValidateSessionStatus,
+  type PassExpirationEvaluation,
+  type PassExpirationOptions,
+  type SessionExpirationOptions,
+  type SessionStatusValidationResult,
 } from './timestampHelper';
 
 export { evaluateSessionExpiration, getRemainingTimestampSeconds };
@@ -74,7 +81,21 @@ export interface CleanupRewardSessionOptions {
 export interface MrsEntitlementExternalApi {
   parseTimestampMs?: (tsOrIso: unknown) => number;
   isTimestampExpired?: (tsOrIso: unknown, nowMs?: number) => boolean;
+  getRemainingTimestampSeconds?: (tsOrIso: unknown, nowMs?: number) => number;
   evaluateSessionExpiration?: (createdAt: unknown, opts?: Record<string, unknown>) => any;
+  validateSessionStatus?: (
+    session: Record<string, unknown> | null | undefined,
+    opts?: SessionExpirationOptions
+  ) => SessionStatusValidationResult;
+  evaluatePassExpiration?: (
+    record: Record<string, unknown> | null | undefined,
+    opts?: PassExpirationOptions
+  ) => PassExpirationEvaluation;
+  isDailyPassExpired?: (
+    pass: Record<string, unknown> | null | undefined,
+    nowMs?: number,
+    opts?: { requireExpiry?: boolean }
+  ) => boolean;
   isRewardEntitlement?: (ent: unknown) => boolean;
   isPaidVipEntitlement?: (ent: unknown, nowMs?: number) => boolean;
   isRewardAdFreeCode?: (code: unknown) => boolean;
@@ -130,6 +151,40 @@ export function isTimestampExpired(tsOrIso: unknown, nowMs = Date.now()): boolea
     return Boolean(shared.isTimestampExpired(tsOrIso, nowMs));
   }
   return baseIsTimestampExpired(tsOrIso, nowMs);
+}
+
+export function validateSessionStatus(
+  session: Record<string, unknown> | null | undefined,
+  options: SessionExpirationOptions = {}
+): SessionStatusValidationResult {
+  const shared = getExternalEntitlementApi();
+  if (shared && typeof shared.validateSessionStatus === 'function') {
+    return shared.validateSessionStatus(session, options);
+  }
+  return baseValidateSessionStatus(session, options);
+}
+
+export function evaluatePassExpiration(
+  record: Record<string, unknown> | null | undefined,
+  options: PassExpirationOptions = {}
+): PassExpirationEvaluation {
+  const shared = getExternalEntitlementApi();
+  if (shared && typeof shared.evaluatePassExpiration === 'function') {
+    return shared.evaluatePassExpiration(record, options);
+  }
+  return baseEvaluatePassExpiration(record, options);
+}
+
+export function isDailyPassExpired(
+  pass: Record<string, unknown> | null | undefined,
+  nowMs = Date.now(),
+  options: { requireExpiry?: boolean } = {}
+): boolean {
+  const shared = getExternalEntitlementApi();
+  if (shared && typeof shared.isDailyPassExpired === 'function') {
+    return Boolean(shared.isDailyPassExpired(pass, nowMs, options));
+  }
+  return baseIsDailyPassExpired(pass, nowMs, options);
 }
 
 export function isRejectedLegacyRewardCode(code: unknown): boolean {
@@ -212,25 +267,32 @@ export function validateEntitlementRecord(
   if (isRejectedLegacyRewardCode(ent.code)) {
     return { valid: false, reason: 'legacy_rejected', isReward: true, isPaidVip: false, expiresAt: null };
   }
-  const status = String(ent.status || '').trim().toLowerCase();
-  if (ent.active === false || ent.revoked === true || status === 'revoked') {
-    return { valid: false, reason: 'revoked', isReward, isPaidVip: false, expiresAt: ent.expiresAt || null };
+  const passEval = evaluatePassExpiration(ent, { nowMs, expiryFields: ['expiresAt'] });
+  const expVal = (passEval.expiresAtRaw as string | null) || null;
+  if (passEval.revoked) {
+    return { valid: false, reason: 'revoked', isReward, isPaidVip: false, expiresAt: expVal };
   }
-  if (status === 'expired') {
-    return { valid: false, reason: 'expired', isReward, isPaidVip: false, expiresAt: ent.expiresAt || null };
+  if (passEval.status === 'expired') {
+    return { valid: false, reason: 'expired', isReward, isPaidVip: false, expiresAt: expVal };
   }
   const isDeviceRevoked =
     typeof options.deviceRevoked === 'boolean'
       ? options.deviceRevoked
       : safeLsGet(ENTITLEMENT_STORAGE_KEYS.revoked) === '1';
   if (isDeviceRevoked && isReward) {
-    return { valid: false, reason: 'device_revoked', isReward: true, isPaidVip: false, expiresAt: ent.expiresAt || null };
+    return { valid: false, reason: 'device_revoked', isReward: true, isPaidVip: false, expiresAt: expVal };
   }
   if (!options.allowMissingToken && (typeof ent.token !== 'string' || !ent.token.trim())) {
-    return { valid: false, reason: 'missing_token', isReward, isPaidVip: false, expiresAt: ent.expiresAt || null };
+    return { valid: false, reason: 'missing_token', isReward, isPaidVip: false, expiresAt: expVal };
   }
-  if (ent.expiresAt && isTimestampExpired(ent.expiresAt, nowMs)) {
-    return { valid: false, reason: 'expired', isReward, isPaidVip: false, expiresAt: ent.expiresAt };
+  if (!passEval.valid) {
+    return {
+      valid: false,
+      reason: passEval.expired ? 'expired' : passEval.reason || 'expired',
+      isReward,
+      isPaidVip: false,
+      expiresAt: expVal,
+    };
   }
   const entKind = String(ent.kind || '').trim().toLowerCase();
   const entTier = String(ent.tier || '').trim().toLowerCase();
@@ -254,7 +316,7 @@ export function validateEntitlementRecord(
     reason: isReward || isPaidVip ? null : 'unknown_plan',
     isReward,
     isPaidVip,
-    expiresAt: ent.expiresAt || null,
+    expiresAt: expVal,
   };
 }
 
@@ -273,21 +335,27 @@ export function validateSponsorRewardRecord(
   if (isRejectedLegacyRewardCode(sr.code)) {
     return { valid: false, pending: false, reason: 'legacy_rejected', expiresAt: null };
   }
-  const status = String(sr.status || '').trim().toLowerCase();
-  const expRaw = sr.expiresAt || sr.expiryDate || null;
-  if (sr.active === false || sr.revoked === true || status === 'revoked') {
+  const passEval = evaluatePassExpiration(sr, { nowMs, expiryFields: ['expiresAt', 'expiryDate'] });
+  const expRaw = (passEval.expiresAtRaw as string | null) || null;
+  if (passEval.revoked) {
     return { valid: false, pending: false, reason: 'revoked', expiresAt: expRaw };
   }
-  if (status === 'expired') {
-    return { valid: false, pending: false, reason: 'expired', expiresAt: expRaw };
+  if (!passEval.valid) {
+    return {
+      valid: false,
+      pending: false,
+      reason: passEval.expired ? 'expired' : passEval.reason || 'expired',
+      expiresAt: expRaw,
+    };
   }
-  if (expRaw && isTimestampExpired(expRaw, nowMs)) {
-    return { valid: false, pending: false, reason: 'expired', expiresAt: expRaw };
-  }
-  if (status === 'pending' && typeof sr.token === 'string' && sr.token.trim()) {
+  if (passEval.status === 'pending' && typeof sr.token === 'string' && sr.token.trim()) {
     return { valid: true, pending: true, reason: null, expiresAt: expRaw };
   }
-  const hasActiveFlag = sr.active === true || status === 'active' || status === 'verified' || status === 'claimed';
+  const hasActiveFlag =
+    sr.active === true ||
+    passEval.status === 'active' ||
+    passEval.status === 'verified' ||
+    passEval.status === 'claimed';
   if (options.requireActiveFlag && (!hasActiveFlag || !expRaw)) {
     return { valid: false, pending: false, reason: 'inactive', expiresAt: expRaw };
   }
@@ -316,12 +384,12 @@ export function validateAdFreeActivationRecord(
   if (isRejectedLegacyRewardCode(afCode)) {
     return { valid: false, isRewardCode: true, reason: 'legacy_rejected', expiresAt: null };
   }
-  const afStatus = String(af.status || af.rewardStatus || '').trim().toLowerCase();
-  const expRaw = af.expiryDate || af.expiresAt || null;
-  if (af.isActive === false || af.revoked === true || afStatus === 'revoked') {
+  const passEval = evaluatePassExpiration(af, { nowMs, expiryFields: ['expiryDate', 'expiresAt'] });
+  const expRaw = (passEval.expiresAtRaw as string | null) || null;
+  if (passEval.revoked) {
     return { valid: false, isRewardCode, reason: 'revoked', expiresAt: expRaw };
   }
-  if (afStatus === 'expired') {
+  if (passEval.status === 'expired') {
     return { valid: false, isRewardCode, reason: 'expired', expiresAt: expRaw };
   }
   const isDeviceRevoked =
@@ -334,16 +402,21 @@ export function validateAdFreeActivationRecord(
   if (options.deviceId && af.deviceId && String(af.deviceId) !== String(options.deviceId)) {
     return { valid: false, isRewardCode, reason: 'device_mismatch', expiresAt: expRaw };
   }
-  if (expRaw && isTimestampExpired(expRaw, nowMs)) {
-    return { valid: false, isRewardCode, reason: 'expired', expiresAt: expRaw };
+  if (!passEval.valid) {
+    return {
+      valid: false,
+      isRewardCode,
+      reason: passEval.expired ? 'expired' : passEval.reason || 'expired',
+      expiresAt: expRaw,
+    };
   }
   if (options.requireActiveState) {
     const hasActiveState =
       af.isActive === true ||
       af.isAdFree === true ||
-      afStatus === 'active' ||
-      afStatus === 'verified' ||
-      afStatus === 'claimed';
+      passEval.status === 'active' ||
+      passEval.status === 'verified' ||
+      passEval.status === 'claimed';
     if (!hasActiveState || !expRaw) {
       return { valid: false, isRewardCode, reason: 'inactive', expiresAt: expRaw };
     }
@@ -480,7 +553,7 @@ export function cleanupRewardSessionArtifacts(
   }
   const rawCooldown = safeLsGet(ENTITLEMENT_STORAGE_KEYS.cooldownUntil);
   if (rawCooldown !== null) {
-    const cdMs = Number.parseInt(rawCooldown, 10);
+    const cdMs = parseTimestampMs(rawCooldown);
     if (options.clearCooldown || Number.isNaN(cdMs) || cdMs <= nowMs) {
       safeLsRemove(ENTITLEMENT_STORAGE_KEYS.cooldownUntil);
       clearedKeys.push(ENTITLEMENT_STORAGE_KEYS.cooldownUntil);
@@ -660,8 +733,7 @@ function sweepStandaloneRewardStorage(
   if (rawDaily) {
     try {
       const daily = JSON.parse(rawDaily);
-      const dailyExpRaw = daily?.expiresAt || daily?.dayEndAt;
-      if (!daily || (dailyExpRaw && isTimestampExpired(dailyExpRaw, nowMs))) {
+      if (!daily || isDailyPassExpired(daily, nowMs)) {
         safeLsRemove(ENTITLEMENT_STORAGE_KEYS.dailyPass);
         cleanedCount += 1;
       }

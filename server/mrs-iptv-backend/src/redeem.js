@@ -13,10 +13,22 @@ import { normalizeEmail } from './validators.js';
 import {
   parseTimestampMs,
   isTimestampExpired,
+  getRemainingTimestampSeconds,
   evaluateSessionExpiration,
+  validateSessionStatus,
+  evaluatePassExpiration,
+  isDailyPassExpired,
 } from '../../../src/lib/timestampHelper.js';
 
-export { parseTimestampMs, isTimestampExpired, evaluateSessionExpiration };
+export {
+  parseTimestampMs,
+  isTimestampExpired,
+  getRemainingTimestampSeconds,
+  evaluateSessionExpiration,
+  validateSessionStatus,
+  evaluatePassExpiration,
+  isDailyPassExpired,
+};
 
 const b64u = (b) => Buffer.from(b).toString('base64url');
 export const DEVICE_ID_REGEX = /^[A-Za-z0-9_-]{12,128}$/;
@@ -116,8 +128,11 @@ export function verifyToken(token) {
 const entitlement = (row, deviceId, extra = {}) => {
   const plan = PLANS[row.plan] || PLANS['1m'];
   const expiresIso = row.expires_at || row.ends_at;
-  const exp = Math.floor(Date.parse(expiresIso) / 1000);
-  const daysRemaining = Math.max(0, Math.ceil((Date.parse(expiresIso) - Date.now()) / 86400_000));
+  const expiresMs = parseTimestampMs(expiresIso);
+  const exp = Number.isFinite(expiresMs) ? Math.floor(expiresMs / 1000) : 0;
+  const daysRemaining = Number.isFinite(expiresMs)
+    ? Math.max(0, Math.ceil((expiresMs - Date.now()) / 86400_000))
+    : 0;
   return {
     active: true,
     kind: 'vip',
@@ -485,16 +500,22 @@ export function checkEntitlement({ token, deviceId }) {
       return fail(401, 'invalid_token', 'Invalid daily pass token', 'INVALID_CODE');
     }
     if (p.dayEndAt !== undefined && p.dayEndAt !== null) {
-      const dayEndMs = parseTimestampMs(String(p.dayEndAt));
-      if (Number.isNaN(dayEndMs)) {
+      const dayEndEval = evaluatePassExpiration(
+        { dayEndAt: p.dayEndAt },
+        { expiryFields: ['dayEndAt'], requireExpiry: true }
+      );
+      if (dayEndEval.missingExpiry || dayEndEval.invalidExpiry) {
         return fail(401, 'invalid_token', 'Invalid daily pass token', 'INVALID_CODE');
       }
-      if (isTimestampExpired(dayEndMs)) {
+      if (dayEndEval.expired) {
         return fail(410, 'expired', 'Your daily free TV pass has expired', 'EXPIRED');
       }
     }
     const row = get('SELECT * FROM daily_passes WHERE device_hash=? AND day=?', p.dev, dayStr);
-    if (!row || !row.pass_expires_at || isTimestampExpired(Number(row.pass_expires_at))) {
+    if (
+      !row ||
+      isDailyPassExpired({ pass_expires_at: row.pass_expires_at }, Date.now(), { requireExpiry: true })
+    ) {
       return fail(410, 'expired', 'Your daily free TV pass has expired', 'EXPIRED');
     }
     if (Number(row.ads_done || 0) <= 0 && Number(row.fail_grants_used || 0) <= 0) {
@@ -529,10 +550,15 @@ export function checkEntitlement({ token, deviceId }) {
       return fail(401, 'invalid_token', 'Invalid reward token', 'INVALID_CODE');
     }
     const grant = get('SELECT * FROM reward_grants WHERE id=? AND device_hash=?', grantId, p.dev);
-    if (!grant || grant.revoked_at) {
+    const grantEval = evaluatePassExpiration(grant, {
+      expiryFields: ['expires_at'],
+      requireExpiry: true,
+      treatMissingAsExpired: false,
+    });
+    if (!grant || grantEval.revoked || (!grantEval.valid && !grantEval.expired)) {
       return fail(403, 'not_active', 'Reward pass is no longer active', 'REVOKED');
     }
-    if (isTimestampExpired(grant.expires_at)) {
+    if (grantEval.expired) {
       return fail(410, 'expired', 'Your 1-hour free VIP pass has expired', 'EXPIRED');
     }
     const resolvedPlan = p.plan === 'sponsor_reward' ? 'sponsor_reward' : 'reward1h';
@@ -564,7 +590,8 @@ export function checkEntitlement({ token, deviceId }) {
   if (p.eid) {
     const ent = get('SELECT * FROM entitlements WHERE id=? AND active=1', p.eid);
     if (!ent) return fail(403, 'not_active', 'This subscription is no longer active', 'REVOKED');
-    if (isTimestampExpired(ent.ends_at)) return fail(410, 'expired', 'This pass has expired', 'EXPIRED');
+    const entEval = evaluatePassExpiration(ent, { expiryFields: ['ends_at'], requireExpiry: false });
+    if (entEval.expired) return fail(410, 'expired', 'This pass has expired', 'EXPIRED');
     const devRow = get('SELECT id FROM devices WHERE entitlement_id=? AND device_hash=?', ent.id, p.dev);
     if (!devRow) return fail(403, 'device_removed', 'This device was removed from the account', 'DEVICE_LIMIT');
     run('UPDATE devices SET last_seen=? WHERE id=?', nowIso(), devRow.id);
@@ -583,7 +610,8 @@ export function checkEntitlement({ token, deviceId }) {
   }
 
   if (row.device_id !== deviceId) return fail(403, 'not_active', 'This pass is no longer active', 'DEVICE_LIMIT');
-  if (isTimestampExpired(row.expires_at)) return fail(410, 'expired', 'This pass has expired', 'EXPIRED');
+  const codeEval = evaluatePassExpiration(row, { expiryFields: ['expires_at'], requireExpiry: false });
+  if (codeEval.expired) return fail(410, 'expired', 'This pass has expired', 'EXPIRED');
   return { ok: true, ...entitlement(row, deviceId) };
 }
 
@@ -799,8 +827,8 @@ export function getDeviceRevocationStatus(deviceHash) {
        ORDER BY lifted_at DESC LIMIT 1`,
       cleanHash
     );
-    const revokedMs = Date.parse(revokedGrant.revoked_at);
-    const liftedMs = liftedEntry?.lifted_at ? Date.parse(liftedEntry.lifted_at) : NaN;
+    const revokedMs = parseTimestampMs(revokedGrant.revoked_at);
+    const liftedMs = liftedEntry?.lifted_at ? parseTimestampMs(liftedEntry.lifted_at) : NaN;
     const isLiftedAfterRevocation =
       Number.isFinite(liftedMs) && (!Number.isFinite(revokedMs) || liftedMs >= revokedMs);
     if (!isLiftedAfterRevocation) {
@@ -940,12 +968,20 @@ function expireStaleSessionRecord(
   }
 ) {
   if (!session || typeof session !== 'object') {
-    return { expired: false, invalidated: false, createdMs: NaN, elapsedMs: NaN, expiresAtMs: NaN };
+    return {
+      status: '',
+      alreadyUsed: false,
+      isExpiredStatus: false,
+      expired: false,
+      invalidated: false,
+      createdMs: NaN,
+      elapsedMs: NaN,
+      expiresAtMs: NaN,
+    };
   }
-  const evaluation = evaluateSessionExpiration(session.created_at, {
+  const evaluation = validateSessionStatus(session, {
     maxAgeMs,
     nowMs,
-    status: session.status,
     activeStatuses,
     terminalStatuses,
     requirePositiveTimestamp,
@@ -961,7 +997,10 @@ function expireStaleSessionRecord(
     invalidated = Number(updateRes?.changes || 0) > 0;
   }
   return {
-    expired: evaluation.expired,
+    status: evaluation.status,
+    alreadyUsed: evaluation.isAlreadyUsed,
+    isExpiredStatus: evaluation.isExpiredStatus,
+    expired: evaluation.isExpired,
     invalidated,
     createdMs: evaluation.createdMs,
     elapsedMs: evaluation.elapsedMs,

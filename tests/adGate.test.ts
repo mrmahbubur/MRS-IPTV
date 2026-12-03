@@ -6202,6 +6202,251 @@ test('48. Shared timestampHelper, standardized expireStaleDaily/RewardSessionIfN
   }
 });
 
+test('49. Consolidated expiration utilities stay consistent across timestampHelper, backend, TS frontend, and browser scripts', async () => {
+  const tsMod = await import('../src/lib/timestampHelper.js');
+  const rewardEntMod = await import('../src/lib/rewardEntitlement.js');
+  const redeemMod = await import('../server/mrs-iptv-backend/src/redeem.js');
+  const { getStoredDailyPass, getDailyTokenHeader, evaluateDailyGateNeed } = await import('../src/lib/dailyAdGate.js');
+  const { hashDevice } = redeemMod;
+
+  const now = Date.now();
+  const futureIso = new Date(now + 120_000).toISOString();
+  const pastIso = new Date(now - 10_000).toISOString();
+
+  // 1. validateSessionStatus parity across timestampHelper, rewardEntitlement, redeem
+  for (const fn of [tsMod.validateSessionStatus, rewardEntMod.validateSessionStatus, redeemMod.validateSessionStatus]) {
+    const usedRes = fn({ status: 'completed', created_at: now - 30 * 60_000 }, { nowMs: now, terminalStatuses: ['completed'], activeStatuses: ['started'] });
+    assert.equal(usedRes.isAlreadyUsed, true);
+    assert.equal(usedRes.isExpired, false);
+    assert.equal(usedRes.valid, false);
+
+    const expStatusRes = fn({ status: 'expired', created_at: now }, { nowMs: now });
+    assert.equal(expStatusRes.isExpiredStatus, true);
+    assert.equal(expStatusRes.isExpired, true);
+    assert.equal(expStatusRes.shouldInvalidate, false);
+
+    const staleRes = fn({ status: 'started', created_at: now - 15 * 60_000 }, { nowMs: now, activeStatuses: ['started'], terminalStatuses: ['completed'] });
+    assert.equal(staleRes.isStale, true);
+    assert.equal(staleRes.shouldInvalidate, true);
+    assert.equal(staleRes.valid, false);
+
+    const validRes = fn({ status: 'verified', created_at: now - 1000 }, { nowMs: now });
+    assert.equal(validRes.valid, true);
+    assert.equal(validRes.isExpired, false);
+  }
+
+  // 2. evaluatePassExpiration precedence: revoked & status='expired' override future expiry timestamps
+  for (const evalFn of [tsMod.evaluatePassExpiration, rewardEntMod.evaluatePassExpiration, redeemMod.evaluatePassExpiration]) {
+    const revEval = evalFn({ status: 'revoked', expiresAt: futureIso }, { nowMs: now });
+    assert.equal(revEval.valid, false);
+    assert.equal(revEval.revoked, true);
+    assert.equal(revEval.reason, 'revoked');
+
+    const expStatEval = evalFn({ status: 'expired', expiresAt: futureIso }, { nowMs: now });
+    assert.equal(expStatEval.valid, false);
+    assert.equal(expStatEval.expired, true);
+    assert.equal(expStatEval.reason, 'expired');
+
+    const missingReq = evalFn({}, { nowMs: now, requireExpiry: true, treatMissingAsExpired: true });
+    assert.equal(missingReq.valid, false);
+    assert.equal(missingReq.expired, true);
+
+    const okEval = evalFn({ expiresAt: futureIso }, { nowMs: now });
+    assert.equal(okEval.valid, true);
+    assert.ok(okEval.remainingSeconds >= 119);
+  }
+
+  // 3. isDailyPassExpired checks BOTH expiresAt and dayEndAt and preserves backward-compat unless requireExpiry=true
+  assert.equal(tsMod.isDailyPassExpired({ passToken: 'tmp-daily', tier: 'daily' }, now), false);
+  assert.equal(tsMod.isDailyPassExpired({ passToken: 'tmp-daily', tier: 'daily' }, now, { requireExpiry: true }), true);
+  assert.equal(tsMod.isDailyPassExpired({ expiresAt: futureIso, dayEndAt: pastIso }, now), true);
+  assert.equal(tsMod.isDailyPassExpired({ expiresAt: pastIso, dayEndAt: futureIso }, now), true);
+  assert.equal(tsMod.isDailyPassExpired({ expiresAt: futureIso, dayEndAt: futureIso }, now), false);
+  assert.equal(tsMod.isDailyPassExpired({ pass_expires_at: 0 }, now, { requireExpiry: true }), true);
+  assert.equal(tsMod.isDailyPassExpired({ pass_expires_at: now + 60_000 }, now, { requireExpiry: true }), false);
+
+  // 4. dailyAdGate.ts uses consolidated isDailyPassExpired consistently
+  const origWin = (globalThis as any).window;
+  const origDoc = (globalThis as any).document;
+  const origLs = (globalThis as any).localStorage;
+  const dStore = new Map<string, string>();
+  const sStore = new Map<string, string>();
+  try {
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => (dStore.has(k) ? dStore.get(k)! : null),
+      setItem: (k: string, v: string) => dStore.set(k, String(v)),
+      removeItem: (k: string) => dStore.delete(k),
+    };
+    (globalThis as any).document = { cookie: '', documentElement: { getAttribute: () => 'free' } };
+    (globalThis as any).window = {
+      MRS_AD_STATE: 'free',
+      MRS_ADS: { state: () => 'free', isVip: () => false },
+      localStorage: (globalThis as any).localStorage,
+      sessionStorage: {
+        getItem: (k: string) => (sStore.has(k) ? sStore.get(k)! : null),
+        setItem: (k: string, v: string) => sStore.set(k, String(v)),
+        removeItem: (k: string) => sStore.delete(k),
+      },
+      dispatchEvent: () => true,
+    };
+    dStore.set('mrs_daily_pass', JSON.stringify({
+      passToken: 'mixed-exp-tok',
+      tier: 'daily',
+      adsDone: 1,
+      adsRequired: 1,
+      expiresAt: futureIso,
+      dayEndAt: pastIso,
+    }));
+    const stored = getStoredDailyPass();
+    assert.equal(stored.tier, 'none');
+    assert.equal(stored.passToken, null);
+    assert.equal(dStore.has('mrs_daily_pass'), false);
+    assert.equal(getDailyTokenHeader(), null);
+    assert.equal(
+      evaluateDailyGateNeed({
+        passToken: 'tok-ok',
+        tier: 'daily',
+        adsDone: 1,
+        adsRequired: 1,
+        expiresAt: futureIso,
+        dayEndAt: pastIso,
+        nextGateAt: null,
+        adFailureMode: 'allowOnce',
+        failAllowAvailable: true,
+      }).needed,
+      true
+    );
+  } finally {
+    (globalThis as any).window = origWin;
+    (globalThis as any).document = origDoc;
+    (globalThis as any).localStorage = origLs;
+  }
+
+  // 5. Browser scripts (ad-gate.js & rewardAds.js) expose and enforce identical consolidated helpers
+  const adGateSource = fs.readFileSync(path.join(process.cwd(), 'public/ad-gate.js'), 'utf8');
+  const rewardAdsSource = fs.readFileSync(path.join(process.cwd(), 'public/rewardAds.js'), 'utf8');
+  const broStore = new Map<string, string>([['mrs_device_id', 'browser-exp-dev-49']]);
+  class MockEl {
+    tagName: string;
+    attributes: Record<string, string> = {};
+    constructor(tag = 'div') { this.tagName = tag; }
+    setAttribute(k: string, v: string) { this.attributes[k] = String(v); }
+    getAttribute(k: string) { return this.attributes[k] ?? null; }
+    appendChild(c: any) { return c; }
+    insertBefore(c: any) { return c; }
+    closest() { return null; }
+  }
+  const broSb: any = {
+    console, Date, Math, JSON, Promise, Error, parseInt, decodeURIComponent, URL,
+    setTimeout: () => 1, clearTimeout: () => {},
+    CustomEvent: class CustomEvent { type: string; detail: any; constructor(t: string, o?: any) { this.type = t; this.detail = o?.detail; } },
+    addEventListener: () => {}, dispatchEvent: () => true,
+    Element: MockEl,
+    navigator: {},
+    MRS_ADS_CONFIG: { apiBaseUrl: '' },
+    __MRS_ADS_SERVER_CONFIG: {},
+    localStorage: {
+      get length() { return broStore.size; },
+      key: (i: number) => Array.from(broStore.keys())[i] ?? null,
+      getItem: (k: string) => (broStore.has(k) ? broStore.get(k)! : null),
+      setItem: (k: string, v: string) => broStore.set(String(k), String(v)),
+      removeItem: (k: string) => broStore.delete(String(k)),
+    },
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, data: { active: false } }) }),
+    document: {
+      readyState: 'complete',
+      visibilityState: 'visible',
+      cookie: '',
+      documentElement: new MockEl('html'),
+      head: new MockEl('head'),
+      body: new MockEl('body'),
+      createElement: (t: string) => new MockEl(t),
+      createTextNode: (t: string) => ({ textContent: t }),
+      getElementById: () => null,
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+    },
+  };
+  broSb.window = broSb;
+  vm.runInNewContext(adGateSource, broSb, { filename: 'ad-gate.js' });
+  vm.runInNewContext(rewardAdsSource, broSb, { filename: 'rewardAds.js' });
+
+  for (const api of [broSb.MRS_ENTITLEMENT, broSb.MRS_REWARD_ADS]) {
+    assert.equal(typeof api.validateSessionStatus, 'function');
+    assert.equal(typeof api.evaluatePassExpiration, 'function');
+    assert.equal(typeof api.isDailyPassExpired, 'function');
+    assert.equal(typeof api.getRemainingTimestampSeconds, 'function');
+    assert.equal(api.isDailyPassExpired({ expiresAt: futureIso, dayEndAt: pastIso }, now), true);
+    assert.equal(api.evaluatePassExpiration({ status: 'revoked', expiresAt: futureIso }, { nowMs: now }).revoked, true);
+    assert.equal(api.validateSessionStatus({ status: 'claimed', created_at: pastIso }, { nowMs: now }).isAlreadyUsed, true);
+  }
+
+  // 6. Backend endpoints /api/daily/complete, /api/rewards/claim, /api/rewards/postback honor consolidated status/expiry
+  const dev49 = 'exp-consolidate-dev-49';
+  const hash49 = hashDevice(dev49);
+  run('DELETE FROM daily_ad_sessions WHERE device_hash = ?', hash49);
+  run('DELETE FROM reward_sessions WHERE device_hash = ?', hash49);
+
+  const dUsed = 'a'.repeat(32);
+  const dStale = 'b'.repeat(32);
+  run(
+    `INSERT INTO daily_ad_sessions(nonce, device_hash, ip_hash, day, trigger_type, created_at, min_watch_ms, completed_at, status)
+     VALUES (?, ?, 'ip-49', '2026-12-03', 'first_play', ?, 1000, ?, 'completed')`,
+    dUsed, hash49, now - 30_000, now - 10_000
+  );
+  run(
+    `INSERT INTO daily_ad_sessions(nonce, device_hash, ip_hash, day, trigger_type, created_at, min_watch_ms, status)
+     VALUES (?, ?, 'ip-49', '2026-12-03', 'first_play', ?, 1000, 'started')`,
+    dStale, hash49, now - 15 * 60_000
+  );
+
+  const dailyUsedRes = await fetch(`${baseUrl}/api/daily/complete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nonce: dUsed, deviceId: dev49 }),
+  });
+  assert.equal(dailyUsedRes.status, 409);
+  assert.equal(((await dailyUsedRes.json()) as any).error.code, 'nonce_already_used');
+
+  const dailyStaleRes = await fetch(`${baseUrl}/api/daily/complete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nonce: dStale, deviceId: dev49 }),
+  });
+  assert.equal(dailyStaleRes.status, 410);
+  assert.equal(((await dailyStaleRes.json()) as any).error.code, 'session_expired');
+
+  const rUsed = 'c'.repeat(32);
+  const rStale = 'd'.repeat(32);
+  run(
+    `INSERT INTO reward_sessions(nonce, device_hash, ip_hash, network, created_at, claimed_at, status)
+     VALUES (?, ?, 'ip-49', 'monetag', ?, ?, 'claimed')`,
+    rUsed, hash49, new Date(now - 30_000).toISOString(), new Date(now - 10_000).toISOString()
+  );
+  run(
+    `INSERT INTO reward_sessions(nonce, device_hash, ip_hash, network, created_at, status)
+     VALUES (?, ?, 'ip-49', 'monetag', ?, 'started')`,
+    rStale, hash49, new Date(now - 15 * 60_000).toISOString()
+  );
+
+  const rewardUsedRes = await fetch(`${baseUrl}/api/rewards/claim`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nonce: rUsed, deviceId: dev49 }),
+  });
+  assert.equal(rewardUsedRes.status, 409);
+  assert.equal(((await rewardUsedRes.json()) as any).error.code, 'nonce_already_used');
+
+  const rewardStaleRes = await fetch(`${baseUrl}/api/rewards/claim`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nonce: rStale, deviceId: dev49 }),
+  });
+  assert.equal(rewardStaleRes.status, 410);
+  assert.equal(((await rewardStaleRes.json()) as any).error.code, 'session_expired');
+});
+
+
 
 
 

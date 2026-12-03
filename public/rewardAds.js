@@ -205,6 +205,18 @@
     };
   }
 
+  function getRemainingTimestampSeconds(tsOrIso, nowMs) {
+    if (win.MRS_ENTITLEMENT && typeof win.MRS_ENTITLEMENT.getRemainingTimestampSeconds === 'function') {
+      return win.MRS_ENTITLEMENT.getRemainingTimestampSeconds(tsOrIso, nowMs);
+    }
+    var targetMs = parseTimestampMs(tsOrIso);
+    if (isNaN(targetMs) || !Number.isFinite(targetMs)) return 0;
+    var refNow = typeof nowMs === 'number' && !isNaN(nowMs) && Number.isFinite(nowMs) ? nowMs : Date.now();
+    var diffMs = targetMs - refNow;
+    if (diffMs <= 0) return 0;
+    return Math.max(0, Math.floor(diffMs / 1000));
+  }
+
   function isTimestampExpired(tsOrIso, nowMs) {
     if (win.MRS_ENTITLEMENT && typeof win.MRS_ENTITLEMENT.isTimestampExpired === 'function') {
       return win.MRS_ENTITLEMENT.isTimestampExpired(tsOrIso, nowMs);
@@ -213,6 +225,237 @@
     if (isNaN(parsed) || !Number.isFinite(parsed)) return false;
     var refNow = typeof nowMs === 'number' && !isNaN(nowMs) ? nowMs : Date.now();
     return parsed <= refNow;
+  }
+
+  function validateSessionStatus(session, options) {
+    if (win.MRS_ENTITLEMENT && typeof win.MRS_ENTITLEMENT.validateSessionStatus === 'function') {
+      return win.MRS_ENTITLEMENT.validateSessionStatus(session, options);
+    }
+    var opts = options && typeof options === 'object' ? options : {};
+    if (!session || typeof session !== 'object') {
+      return {
+        status: '',
+        isAlreadyUsed: false,
+        isExpired: false,
+        isExpiredStatus: false,
+        isStale: false,
+        shouldInvalidate: false,
+        valid: false,
+        createdMs: NaN,
+        elapsedMs: NaN,
+        expiresAtMs: NaN
+      };
+    }
+    var normalizedStatus = typeof session.status === 'string' ? session.status.trim().toLowerCase() : '';
+    var terminalStatuses = Array.isArray(opts.terminalStatuses)
+      ? opts.terminalStatuses.map(function (s) { return String(s).trim().toLowerCase(); })
+      : ['completed', 'claimed'];
+    var activeStatuses = Array.isArray(opts.activeStatuses)
+      ? opts.activeStatuses.map(function (s) { return String(s).trim().toLowerCase(); })
+      : ['started', 'verified'];
+    var createdAt = session.created_at !== undefined ? session.created_at : session.createdAt;
+    var evalOpts = {};
+    for (var k in opts) {
+      if (Object.prototype.hasOwnProperty.call(opts, k)) evalOpts[k] = opts[k];
+    }
+    evalOpts.status = normalizedStatus;
+    evalOpts.activeStatuses = activeStatuses;
+    evalOpts.terminalStatuses = terminalStatuses;
+    var evaluation = evaluateSessionExpiration(createdAt, evalOpts);
+    var isAlreadyUsed = Boolean(normalizedStatus && terminalStatuses.indexOf(normalizedStatus) !== -1);
+    var isActiveStatus = !activeStatuses || (normalizedStatus !== '' && activeStatuses.indexOf(normalizedStatus) !== -1);
+    var valid = !isAlreadyUsed && !evaluation.expired && isActiveStatus;
+    return {
+      status: normalizedStatus,
+      isAlreadyUsed: isAlreadyUsed,
+      isExpired: evaluation.expired,
+      isExpiredStatus: evaluation.isExpiredStatus,
+      isStale: evaluation.isStale,
+      shouldInvalidate: evaluation.shouldInvalidate,
+      valid: valid,
+      createdMs: evaluation.createdMs,
+      elapsedMs: evaluation.elapsedMs,
+      expiresAtMs: evaluation.expiresAtMs
+    };
+  }
+
+  function evaluatePassExpiration(record, options) {
+    if (win.MRS_ENTITLEMENT && typeof win.MRS_ENTITLEMENT.evaluatePassExpiration === 'function') {
+      return win.MRS_ENTITLEMENT.evaluatePassExpiration(record, options);
+    }
+    var opts = options && typeof options === 'object' ? options : {};
+    var safeNowMs = typeof opts.nowMs === 'number' && !isNaN(opts.nowMs) && Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+    if (!record || typeof record !== 'object' || Array.isArray(record)) {
+      return {
+        valid: false,
+        expired: false,
+        revoked: false,
+        inactive: false,
+        missingExpiry: true,
+        invalidExpiry: false,
+        status: '',
+        expiresAtRaw: null,
+        expiresAtMs: NaN,
+        remainingSeconds: 0,
+        reason: 'malformed'
+      };
+    }
+    var rawStatus = record.status !== undefined ? record.status : record.rewardStatus;
+    var status = typeof rawStatus === 'string' ? rawStatus.trim().toLowerCase() : '';
+    var expiryFields = Array.isArray(opts.expiryFields)
+      ? opts.expiryFields
+      : ['expiresAt', 'expiryDate', 'dayEndAt', 'expires_at', 'ends_at', 'pass_expires_at'];
+    var expiresAtRaw = null;
+    for (var i = 0; i < expiryFields.length; i++) {
+      var val = record[expiryFields[i]];
+      if (val !== undefined && val !== null && val !== '') {
+        expiresAtRaw = val;
+        break;
+      }
+    }
+    var parsedExpMs = expiresAtRaw !== null ? parseTimestampMs(expiresAtRaw) : NaN;
+    var hasParsedExp = !isNaN(parsedExpMs) && Number.isFinite(parsedExpMs);
+    var remainingSeconds = hasParsedExp ? getRemainingTimestampSeconds(parsedExpMs, safeNowMs) : 0;
+
+    if (
+      record.revoked === true ||
+      Boolean(record.revoked_at) ||
+      status === 'revoked' ||
+      (!opts.ignoreActiveFalse && (record.active === false || record.isActive === false))
+    ) {
+      return {
+        valid: false,
+        expired: false,
+        revoked: true,
+        inactive: false,
+        missingExpiry: expiresAtRaw === null,
+        invalidExpiry: expiresAtRaw !== null && !hasParsedExp,
+        status: status,
+        expiresAtRaw: expiresAtRaw,
+        expiresAtMs: parsedExpMs,
+        remainingSeconds: 0,
+        reason: 'revoked'
+      };
+    }
+    if (status === 'expired') {
+      return {
+        valid: false,
+        expired: true,
+        revoked: false,
+        inactive: false,
+        missingExpiry: expiresAtRaw === null,
+        invalidExpiry: expiresAtRaw !== null && !hasParsedExp,
+        status: status,
+        expiresAtRaw: expiresAtRaw,
+        expiresAtMs: parsedExpMs,
+        remainingSeconds: 0,
+        reason: 'expired'
+      };
+    }
+    if (expiresAtRaw === null) {
+      if (opts.requireExpiry) {
+        return {
+          valid: false,
+          expired: Boolean(opts.treatMissingAsExpired),
+          revoked: false,
+          inactive: !opts.treatMissingAsExpired,
+          missingExpiry: true,
+          invalidExpiry: false,
+          status: status,
+          expiresAtRaw: null,
+          expiresAtMs: NaN,
+          remainingSeconds: 0,
+          reason: opts.treatMissingAsExpired ? 'expired' : 'missing_expiry'
+        };
+      }
+      return {
+        valid: true,
+        expired: false,
+        revoked: false,
+        inactive: false,
+        missingExpiry: true,
+        invalidExpiry: false,
+        status: status,
+        expiresAtRaw: null,
+        expiresAtMs: NaN,
+        remainingSeconds: 0,
+        reason: null
+      };
+    }
+    if (!hasParsedExp || (opts.requirePositiveExpiry && parsedExpMs <= 0)) {
+      return {
+        valid: false,
+        expired: Boolean(opts.treatInvalidAsExpired),
+        revoked: false,
+        inactive: !opts.treatInvalidAsExpired,
+        missingExpiry: false,
+        invalidExpiry: true,
+        status: status,
+        expiresAtRaw: expiresAtRaw,
+        expiresAtMs: NaN,
+        remainingSeconds: 0,
+        reason: opts.treatInvalidAsExpired ? 'expired' : 'invalid_expiry'
+      };
+    }
+    if (isTimestampExpired(parsedExpMs, safeNowMs)) {
+      return {
+        valid: false,
+        expired: true,
+        revoked: false,
+        inactive: false,
+        missingExpiry: false,
+        invalidExpiry: false,
+        status: status,
+        expiresAtRaw: expiresAtRaw,
+        expiresAtMs: parsedExpMs,
+        remainingSeconds: 0,
+        reason: 'expired'
+      };
+    }
+    return {
+      valid: true,
+      expired: false,
+      revoked: false,
+      inactive: false,
+      missingExpiry: false,
+      invalidExpiry: false,
+      status: status,
+      expiresAtRaw: expiresAtRaw,
+      expiresAtMs: parsedExpMs,
+      remainingSeconds: remainingSeconds,
+      reason: null
+    };
+  }
+
+  function isDailyPassExpired(pass, nowMs, options) {
+    if (win.MRS_ENTITLEMENT && typeof win.MRS_ENTITLEMENT.isDailyPassExpired === 'function') {
+      return win.MRS_ENTITLEMENT.isDailyPassExpired(pass, nowMs, options);
+    }
+    var opts = options && typeof options === 'object' ? options : {};
+    var safeNowMs = typeof nowMs === 'number' && !isNaN(nowMs) && Number.isFinite(nowMs) ? nowMs : Date.now();
+    if (!pass || typeof pass !== 'object' || Array.isArray(pass)) {
+      return true;
+    }
+    var evalRes = evaluatePassExpiration(pass, {
+      nowMs: safeNowMs,
+      ignoreActiveFalse: true,
+      expiryFields: ['expiresAt', 'dayEndAt', 'pass_expires_at'],
+      requireExpiry: Boolean(opts.requireExpiry),
+      treatMissingAsExpired: Boolean(opts.requireExpiry),
+      requirePositiveExpiry: pass.pass_expires_at !== undefined && pass.pass_expires_at !== null,
+      treatInvalidAsExpired: Boolean(opts.requireExpiry || pass.pass_expires_at !== undefined)
+    });
+    if (!evalRes.valid) return true;
+    if (pass.expiresAt && isTimestampExpired(pass.expiresAt, safeNowMs)) return true;
+    if (pass.dayEndAt && isTimestampExpired(pass.dayEndAt, safeNowMs)) return true;
+    if (
+      pass.pass_expires_at !== undefined &&
+      pass.pass_expires_at !== null &&
+      (Number(pass.pass_expires_at) <= 0 || isTimestampExpired(Number(pass.pass_expires_at), safeNowMs))
+    ) {
+      return true;
+    }
+    return false;
   }
 
   function isRejectedLegacyRewardCode(code) {
@@ -265,24 +508,31 @@
     if (isRejectedLegacyRewardCode(ent.code)) {
       return { valid: false, reason: 'legacy_rejected', isReward: true, isPaidVip: false, expiresAt: null };
     }
-    var status = String(ent.status || '').trim().toLowerCase();
-    if (ent.active === false || ent.revoked === true || status === 'revoked') {
-      return { valid: false, reason: 'revoked', isReward: isReward, isPaidVip: false, expiresAt: ent.expiresAt || null };
+    var passEval = evaluatePassExpiration(ent, { nowMs: nowMs, expiryFields: ['expiresAt'] });
+    var expVal = (passEval && passEval.expiresAtRaw) || null;
+    if (passEval && passEval.revoked) {
+      return { valid: false, reason: 'revoked', isReward: isReward, isPaidVip: false, expiresAt: expVal };
     }
-    if (status === 'expired') {
-      return { valid: false, reason: 'expired', isReward: isReward, isPaidVip: false, expiresAt: ent.expiresAt || null };
+    if (passEval && passEval.status === 'expired') {
+      return { valid: false, reason: 'expired', isReward: isReward, isPaidVip: false, expiresAt: expVal };
     }
     var isDeviceRevoked = typeof options.deviceRevoked === 'boolean'
       ? options.deviceRevoked
       : (lsGet(REVOKED_KEY) === '1');
     if (isDeviceRevoked && isReward) {
-      return { valid: false, reason: 'device_revoked', isReward: true, isPaidVip: false, expiresAt: ent.expiresAt || null };
+      return { valid: false, reason: 'device_revoked', isReward: true, isPaidVip: false, expiresAt: expVal };
     }
     if (!options.allowMissingToken && (typeof ent.token !== 'string' || !ent.token.trim())) {
-      return { valid: false, reason: 'missing_token', isReward: isReward, isPaidVip: false, expiresAt: ent.expiresAt || null };
+      return { valid: false, reason: 'missing_token', isReward: isReward, isPaidVip: false, expiresAt: expVal };
     }
-    if (ent.expiresAt && isTimestampExpired(ent.expiresAt, nowMs)) {
-      return { valid: false, reason: 'expired', isReward: isReward, isPaidVip: false, expiresAt: ent.expiresAt };
+    if (!passEval || !passEval.valid) {
+      return {
+        valid: false,
+        reason: (passEval && (passEval.expired ? 'expired' : passEval.reason)) || 'expired',
+        isReward: isReward,
+        isPaidVip: false,
+        expiresAt: expVal
+      };
     }
     var entKind = String(ent.kind || '').trim().toLowerCase();
     var entTier = String(ent.tier || '').trim().toLowerCase();
@@ -306,7 +556,7 @@
       reason: (isReward || isPaidVip) ? null : 'unknown_plan',
       isReward: isReward,
       isPaidVip: isPaidVip,
-      expiresAt: ent.expiresAt || null
+      expiresAt: expVal
     };
   }
 
@@ -322,21 +572,23 @@
     if (isRejectedLegacyRewardCode(sr.code)) {
       return { valid: false, pending: false, reason: 'legacy_rejected', expiresAt: null };
     }
-    var status = String(sr.status || '').trim().toLowerCase();
-    if (sr.active === false || sr.revoked === true || status === 'revoked') {
-      return { valid: false, pending: false, reason: 'revoked', expiresAt: sr.expiresAt || sr.expiryDate || null };
+    var passEval = evaluatePassExpiration(sr, { nowMs: nowMs, expiryFields: ['expiresAt', 'expiryDate'] });
+    var expRaw = (passEval && passEval.expiresAtRaw) || null;
+    if (passEval && passEval.revoked) {
+      return { valid: false, pending: false, reason: 'revoked', expiresAt: expRaw };
     }
-    if (status === 'expired') {
-      return { valid: false, pending: false, reason: 'expired', expiresAt: sr.expiresAt || sr.expiryDate || null };
+    if (!passEval || !passEval.valid) {
+      return {
+        valid: false,
+        pending: false,
+        reason: (passEval && (passEval.expired ? 'expired' : passEval.reason)) || 'expired',
+        expiresAt: expRaw
+      };
     }
-    var expRaw = sr.expiresAt || sr.expiryDate || null;
-    if (expRaw && isTimestampExpired(expRaw, nowMs)) {
-      return { valid: false, pending: false, reason: 'expired', expiresAt: expRaw };
-    }
-    if (status === 'pending' && typeof sr.token === 'string' && sr.token.trim()) {
+    if (passEval.status === 'pending' && typeof sr.token === 'string' && sr.token.trim()) {
       return { valid: true, pending: true, reason: null, expiresAt: expRaw };
     }
-    var hasActiveFlag = sr.active === true || status === 'active' || status === 'verified' || status === 'claimed';
+    var hasActiveFlag = sr.active === true || passEval.status === 'active' || passEval.status === 'verified' || passEval.status === 'claimed';
     if (options.requireActiveFlag && (!hasActiveFlag || !expRaw)) {
       return { valid: false, pending: false, reason: 'inactive', expiresAt: expRaw };
     }
@@ -357,33 +609,38 @@
     if (isRejectedLegacyRewardCode(afCode)) {
       return { valid: false, isRewardCode: true, reason: 'legacy_rejected', expiresAt: null };
     }
-    var afStatus = String(af.status || af.rewardStatus || '').trim().toLowerCase();
-    if (af.isActive === false || af.revoked === true || afStatus === 'revoked') {
-      return { valid: false, isRewardCode: isRewardCode, reason: 'revoked', expiresAt: af.expiryDate || null };
+    var passEval = evaluatePassExpiration(af, { nowMs: nowMs, expiryFields: ['expiryDate', 'expiresAt'] });
+    var expRaw = (passEval && passEval.expiresAtRaw) || null;
+    if (passEval && passEval.revoked) {
+      return { valid: false, isRewardCode: isRewardCode, reason: 'revoked', expiresAt: expRaw };
     }
-    if (afStatus === 'expired') {
-      return { valid: false, isRewardCode: isRewardCode, reason: 'expired', expiresAt: af.expiryDate || null };
+    if (passEval && passEval.status === 'expired') {
+      return { valid: false, isRewardCode: isRewardCode, reason: 'expired', expiresAt: expRaw };
     }
     var isDeviceRevoked = typeof options.deviceRevoked === 'boolean'
       ? options.deviceRevoked
       : (lsGet(REVOKED_KEY) === '1');
     if (isDeviceRevoked && isRewardCode) {
-      return { valid: false, isRewardCode: isRewardCode, reason: 'device_revoked', expiresAt: af.expiryDate || null };
+      return { valid: false, isRewardCode: isRewardCode, reason: 'device_revoked', expiresAt: expRaw };
     }
     if (options.deviceId && af.deviceId && String(af.deviceId) !== String(options.deviceId)) {
-      return { valid: false, isRewardCode: isRewardCode, reason: 'device_mismatch', expiresAt: af.expiryDate || null };
+      return { valid: false, isRewardCode: isRewardCode, reason: 'device_mismatch', expiresAt: expRaw };
     }
-    var expRaw = af.expiryDate || af.expiresAt || null;
-    if (expRaw && isTimestampExpired(expRaw, nowMs)) {
-      return { valid: false, isRewardCode: isRewardCode, reason: 'expired', expiresAt: expRaw };
+    if (!passEval || !passEval.valid) {
+      return {
+        valid: false,
+        isRewardCode: isRewardCode,
+        reason: (passEval && (passEval.expired ? 'expired' : passEval.reason)) || 'expired',
+        expiresAt: expRaw
+      };
     }
     if (options.requireActiveState) {
       var hasActiveState =
         af.isActive === true ||
         af.isAdFree === true ||
-        afStatus === 'active' ||
-        afStatus === 'verified' ||
-        afStatus === 'claimed';
+        passEval.status === 'active' ||
+        passEval.status === 'verified' ||
+        passEval.status === 'claimed';
       if (!hasActiveState || !expRaw) {
         return { valid: false, isRewardCode: isRewardCode, reason: 'inactive', expiresAt: expRaw };
       }
@@ -665,8 +922,7 @@
     if (dailyRaw) {
       try {
         var parsedDaily = JSON.parse(dailyRaw);
-        var dailyExpRaw = parsedDaily && (parsedDaily.expiresAt || parsedDaily.dayEndAt);
-        if (!parsedDaily || (dailyExpRaw && isTimestampExpired(dailyExpRaw, nowMs))) {
+        if (!parsedDaily || isDailyPassExpired(parsedDaily, nowMs)) {
           lsRemove(DAILY_PASS_KEY);
           cleaned += 1;
         }
@@ -1524,7 +1780,12 @@
     cleanupCredentials: cleanupExpiredOrRevokedRewardCredentials,
     cleanupSession: cleanupRewardSession,
     parseTimestampMs: parseTimestampMs,
+    getRemainingTimestampSeconds: getRemainingTimestampSeconds,
+    isTimestampExpired: isTimestampExpired,
     evaluateSessionExpiration: evaluateSessionExpiration,
+    validateSessionStatus: validateSessionStatus,
+    evaluatePassExpiration: evaluatePassExpiration,
+    isDailyPassExpired: isDailyPassExpired,
     validateRewardAd: validateRewardAd,
     validateEntitlementRecord: validateEntitlementRecord
   };
