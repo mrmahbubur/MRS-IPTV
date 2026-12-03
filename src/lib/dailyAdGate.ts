@@ -2,7 +2,12 @@ import { useState, useEffect, useCallback } from 'react';
 import { getDeviceId } from './codes';
 import { getCachedEntitlement } from './mrsVip';
 import { getAdGateState, getAdRuntimeConfig } from './useAdGate';
-import { isDailyPassExpired, parseTimestampMs } from './rewardEntitlement';
+import {
+  getRemainingTimestampSeconds,
+  isDailyPassExpired,
+  isTimestampExpired,
+  parseTimestampMs,
+} from './rewardEntitlement';
 
 export const DAILY_PASS_STORAGE_KEY = 'mrs_daily_pass';
 const SESSION_GATE_CLEARED_KEY = 'mrs_daily_session_cleared';
@@ -361,8 +366,7 @@ export function evaluateDailyGateNeed(
   // adsDone === 1 && adsRequired === 2
   const currentTabId = getSessionTabId();
   const isFreshVisit = Boolean(s.stage1SessionMarker && s.stage1SessionMarker !== currentTabId);
-  const nextGateMs = parseTimestampMs(s.nextGateAt);
-  const elapsedCooldown = !Number.isNaN(nextGateMs) && Date.now() >= nextGateMs;
+  const elapsedCooldown = Boolean(s.nextGateAt) && isTimestampExpired(s.nextGateAt);
 
   if (isFreshVisit) {
     return { needed: true, trigger: 'app_open', adNumber: 2, adsRequired: 2 };
@@ -439,16 +443,17 @@ export function useDailyAdGate() {
     if (!expiryIso) return;
     const expiryMs = parseTimestampMs(expiryIso);
     if (Number.isNaN(expiryMs)) return;
-    const msLeft = expiryMs - Date.now();
-    if (msLeft <= 0) {
+    if (isTimestampExpired(expiryMs)) {
       setDailyStatus(getStoredDailyPass());
       refreshDailyStatus().catch(() => {});
       return;
     }
+    const remainingSec = getRemainingTimestampSeconds(expiryMs);
+    const delayMs = remainingSec > 0 ? remainingSec * 1000 + 1500 : 1500;
     const timer = window.setTimeout(() => {
       setDailyStatus(getStoredDailyPass());
       refreshDailyStatus().catch(() => {});
-    }, Math.min(msLeft + 1500, 2_147_483_647));
+    }, Math.min(delayMs, 2_147_483_647));
     return () => window.clearTimeout(timer);
   }, [dailyStatus.dayEndAt, dailyStatus.expiresAt, refreshDailyStatus]);
 

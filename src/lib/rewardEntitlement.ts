@@ -576,7 +576,7 @@ export function cleanupRewardSessionArtifacts(
   const rawCooldown = safeLsGet(ENTITLEMENT_STORAGE_KEYS.cooldownUntil);
   if (rawCooldown !== null) {
     const cdMs = parseTimestampMs(rawCooldown);
-    if (options.clearCooldown || Number.isNaN(cdMs) || cdMs <= nowMs) {
+    if (options.clearCooldown || Number.isNaN(cdMs) || isTimestampExpired(cdMs, nowMs)) {
       safeLsRemove(ENTITLEMENT_STORAGE_KEYS.cooldownUntil);
       clearedKeys.push(ENTITLEMENT_STORAGE_KEYS.cooldownUntil);
     }

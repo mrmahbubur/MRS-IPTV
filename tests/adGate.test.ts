@@ -6585,3 +6585,163 @@ test('50. Unified getRemainingTimestampSeconds, validateSessionStatus & isDailyP
   assert.equal(store.has('mrs_vip_ads_hint'), false);
   assert.equal(sb.MRS_REWARD_ADS.getCooldownRemainingMinutes(), 2);
 });
+
+test('51. Centralized getRemainingTimestampSeconds consistency across internal API, referral sync, revoke validation, and standalone mrsVip.js', async () => {
+  const { getRemainingTimestampSeconds } = await import('../src/lib/timestampHelper.js');
+  const { createInternalRouter } = await import('../server/mrs-iptv-backend/src/internal.js');
+  const { createApiKey } = await import('../server/mrs-iptv-backend/src/apiKeys.js');
+
+  // 1. Internal API /entitlement & /verify daysLeft match Math.ceil(getRemainingTimestampSeconds / 86400)
+  const testUserId = 'usr_test_51';
+  const testEmail = 'test51@example.com';
+  const endsAt = new Date(Date.now() + 5 * 86400_000 + 3600_000).toISOString();
+  run("DELETE FROM entitlements WHERE user_id = ?", testUserId);
+  run("DELETE FROM users WHERE id = ? OR email = ?", testUserId, testEmail);
+  run(
+    "INSERT INTO users(id, email, role, status, created_at) VALUES (?, ?, 'customer', 'active', ?)",
+    testUserId, testEmail, nowIso()
+  );
+  run(
+    `INSERT INTO entitlements(user_id, plan, active, device_limit, starts_at, ends_at, created_at)
+     VALUES (?, '1m', 1, 2, ?, ?, ?)`,
+    testUserId, nowIso(), endsAt, nowIso()
+  );
+
+  const readKey = createApiKey('test-51-reader', ['entitlement:read']);
+  const internalApp = express();
+  internalApp.use(express.json());
+  internalApp.use('/api/internal', createInternalRouter(() => true));
+  const internalServer = await new Promise<http.Server>((resolve) => {
+    const srv = internalApp.listen(0, '127.0.0.1', () => resolve(srv));
+  });
+
+  try {
+    const port = (internalServer.address() as any).port;
+    const internalBase = `http://127.0.0.1:${port}`;
+    const expectedDays = Math.ceil(getRemainingTimestampSeconds(endsAt) / 86400);
+
+    const entRes = await fetch(`${internalBase}/api/internal/entitlement?email=${encodeURIComponent(testEmail)}`, {
+      headers: { Authorization: `Bearer ${readKey.plaintextKey}` },
+    });
+    assert.equal(entRes.status, 200);
+    const entJson = (await entRes.json()) as any;
+    assert.equal(entJson.entitled, true);
+    assert.equal(entJson.entitlement.daysLeft, expectedDays);
+
+    const verRes = await fetch(
+      `${internalBase}/api/internal/verify?email=${encodeURIComponent(testEmail)}&target=${encodeURIComponent('https://stream.example.com/live.m3u8')}`,
+      { headers: { Authorization: `Bearer ${readKey.plaintextKey}` } }
+    );
+    assert.equal(verRes.status, 200);
+    const verJson = (await verRes.json()) as any;
+    assert.equal(verJson.entitled, true);
+    assert.equal(verJson.entitlement.daysLeft, expectedDays);
+  } finally {
+    await new Promise<void>((resolve) => internalServer.close(() => resolve()));
+  }
+
+  // 2. referral.ts syncReferralVipReward validates expiry via getRemainingTimestampSeconds & parseTimestampMs
+  const { syncReferralVipReward } = await import('../src/lib/referral.js');
+  const origWin = (globalThis as any).window;
+  const origLs = (globalThis as any).localStorage;
+  const origSs = (globalThis as any).sessionStorage;
+  const origDoc = (globalThis as any).document;
+  const origFetch = globalThis.fetch;
+
+  const refStore = new Map<string, string>([['mrs_device_id', 'ref-dev-51-0001']]);
+  try {
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => (refStore.has(k) ? refStore.get(k)! : null),
+      setItem: (k: string, v: string) => refStore.set(String(k), String(v)),
+      removeItem: (k: string) => refStore.delete(String(k)),
+    };
+    (globalThis as any).sessionStorage = {
+      getItem: () => 'sess_ref_51',
+      setItem: () => {},
+    };
+    (globalThis as any).document = { cookie: '' };
+    (globalThis as any).window = {};
+
+    const pastIso = new Date(Date.now() - 60_000).toISOString();
+    const soonIso = new Date(Date.now() + 2 * 3600_000).toISOString();
+    const laterIso = new Date(Date.now() + 24 * 3600_000).toISOString();
+
+    // Expired reward ignored
+    globalThis.fetch = (async () => ({
+      ok: true,
+      json: async () => ({ hasActiveReward: true, reward: { rewardType: '1_MONTH_VIP', expiryDate: pastIso } }),
+    })) as any;
+    assert.equal(await syncReferralVipReward(), null);
+    assert.equal(refStore.has('shahintv_adfree_activation'), false);
+
+    // Valid future reward applied
+    globalThis.fetch = (async () => ({
+      ok: true,
+      json: async () => ({ hasActiveReward: true, reward: { rewardType: '1_MONTH_VIP', expiryDate: laterIso } }),
+    })) as any;
+    const synced = await syncReferralVipReward();
+    assert.ok(synced && synced.isActive);
+    assert.equal(synced?.expiryDate, laterIso);
+
+    // Shorter reward does NOT downgrade existing longer local pass
+    globalThis.fetch = (async () => ({
+      ok: true,
+      json: async () => ({ hasActiveReward: true, reward: { rewardType: '1_WEEK_VIP', expiryDate: soonIso } }),
+    })) as any;
+    assert.equal(await syncReferralVipReward(), null);
+    assert.equal(JSON.parse(refStore.get('shahintv_adfree_activation')!).expiryDate, laterIso);
+  } finally {
+    (globalThis as any).window = origWin;
+    (globalThis as any).localStorage = origLs;
+    (globalThis as any).sessionStorage = origSs;
+    (globalThis as any).document = origDoc;
+    globalThis.fetch = origFetch;
+  }
+
+  // 3. /api/admin/rewards/revoke expiresAt validation rejects past/invalid timestamps and accepts future timestamps
+  const revHash = 'ab'.repeat(16);
+  for (const badExp of ['not-a-timestamp', new Date(Date.now() - 10_000).toISOString()]) {
+    const badRes = await fetch(`${baseUrl}/api/admin/rewards/revoke`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-admin-token': 'test-admin-secret-123' },
+      body: JSON.stringify({ deviceHash: revHash, expiresAt: badExp }),
+    });
+    assert.equal(badRes.status, 400);
+    assert.equal(((await badRes.json()) as any).error.code, 'invalid_expires_at');
+  }
+  const okRevRes = await fetch(`${baseUrl}/api/admin/rewards/revoke`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-admin-token': 'test-admin-secret-123' },
+    body: JSON.stringify({ deviceHash: revHash, expiresAt: new Date(Date.now() + 3600_000).toISOString() }),
+  });
+  assert.equal(okRevRes.status, 200);
+  await fetch(`${baseUrl}/api/admin/rewards/unrevoke`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-admin-token': 'test-admin-secret-123' },
+    body: JSON.stringify({ deviceHash: revHash }),
+  });
+
+  // 4. Standalone server/mrs-iptv-backend/frontend/mrsVip.js getCachedEntitlement
+  const sdkStore = new Map<string, string>();
+  const origSdkLs = (globalThis as any).localStorage;
+  const origSdkWin = (globalThis as any).window;
+  try {
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => (sdkStore.has(k) ? sdkStore.get(k)! : null),
+      setItem: (k: string, v: string) => sdkStore.set(String(k), String(v)),
+      removeItem: (k: string) => sdkStore.delete(String(k)),
+    };
+    const sdkMod = await import(`../server/mrs-iptv-backend/frontend/mrsVip.js?v=${Date.now()}`);
+    sdkStore.set('mrs_vip_entitlement', JSON.stringify({
+      plan: '1m',
+      expiresAt: new Date(Date.now() + 120_000).toISOString(),
+      token: 'tok-sdk-51',
+    }));
+    assert.equal(sdkMod.isVip(), true);
+    (globalThis as any).window = { MRS_ENTITLEMENT: { getRemainingTimestampSeconds: () => 0 } };
+    assert.equal(sdkMod.isVip(), false);
+  } finally {
+    (globalThis as any).localStorage = origSdkLs;
+    (globalThis as any).window = origSdkWin;
+  }
+});

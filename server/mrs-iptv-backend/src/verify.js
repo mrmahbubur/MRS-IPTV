@@ -12,6 +12,7 @@ import { get, all, run, tx, nowIso, audit, Abort } from './db.js';
 import { allocateCode, addMonths } from './codes.js';
 import { queueActivationEmail, queueAutoActivatedEmail, queueRejectionEmail, processOutbox } from './mailer.js';
 import { last10, normalizeEmail, normalizeTrxInput } from './validators.js';
+import { parseTimestampMs } from '../../../src/lib/timestampHelper.js';
 
 let aiPaymentVerifier = null;
 
@@ -120,7 +121,7 @@ function evaluate(order) {
   } else if (order.trx_id && order.trx_kind === 'nickname') {
     const cands = all(
       `SELECT * FROM ledger WHERE channel=? AND claimed_by_order IS NULL AND LOWER(sender)=? AND amount_minor>=? AND received_at>=?`,
-      order.channel, order.trx_id, order.expected_minor, new Date(Date.parse(order.created_at) - hours(config.paymentMaxAgeHours)).toISOString());
+      order.channel, order.trx_id, order.expected_minor, new Date(parseTimestampMs(order.created_at) - hours(config.paymentMaxAgeHours)).toISOString());
     if (cands.length > 1) return review('ambiguous_nickname');
     if (cands.length === 1) {
       ledger = cands[0];
@@ -155,7 +156,7 @@ function evaluate(order) {
   }
 
   // 5. Payment must not be stale relative to the order ---------------------------
-  if (Date.parse(ledger.received_at) < Date.parse(order.created_at) - hours(config.paymentMaxAgeHours)) {
+  if (parseTimestampMs(ledger.received_at) < parseTimestampMs(order.created_at) - hours(config.paymentMaxAgeHours)) {
     return review('payment_too_old', { ledgerId: ledger.id });
   }
 

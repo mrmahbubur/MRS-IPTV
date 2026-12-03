@@ -11,6 +11,7 @@ import {
   getDeviceBlacklistEntry,
   getDeviceRevocationStatus,
   getDhakaDayWindow,
+  getRemainingTimestampSeconds,
   hashDevice,
   isDailyPassExpired,
   isTimestampExpired,
@@ -1442,7 +1443,7 @@ export function createAdsRouter() {
         const elapsedMs = staleCheck.elapsedMs;
         const requiredWatchMs = Number(session.min_watch_ms || settings.daily.minWatchMs);
         if (elapsedMs < requiredWatchMs) {
-          const remainingSec = Math.max(1, Math.ceil((requiredWatchMs - elapsedMs) / 1000));
+          const remainingSec = Math.max(1, getRemainingTimestampSeconds(createdMs + requiredWatchMs, nowMs));
           return {
             ok: false as const,
             error: new AdPolicyValidationError(
@@ -2450,15 +2451,16 @@ export function createAdsRouter() {
           };
         }
 
+        const createdMs = expiryState.createdMs;
         const elapsedMs = expiryState.elapsedMs;
         if (elapsedMs < minWatchMs) {
-          const remainingMs = Math.max(1, minWatchMs - elapsedMs);
+          const remainingSec = Math.max(1, getRemainingTimestampSeconds(createdMs + minWatchMs, nowMs));
           return {
             ok: false as const,
             error: new AdPolicyValidationError(
               400,
               'too_early',
-              `Ad watch did not reach minimum duration (${Math.ceil(remainingMs / 1000)}s remaining).`
+              `Ad watch did not reach minimum duration (${remainingSec}s remaining).`
             ),
           };
         }
@@ -2890,7 +2892,7 @@ export function createAdsRouter() {
         });
       }
       const parsedMs = parseTimestampMs(req.body.expiresAt);
-      if (!Number.isFinite(parsedMs) || isTimestampExpired(parsedMs)) {
+      if (!Number.isFinite(parsedMs) || getRemainingTimestampSeconds(parsedMs) <= 0) {
         return res.status(400).json({
           ok: false,
           data: null,

@@ -729,7 +729,7 @@
     var cooldownRaw = lsGet(COOLDOWN_UNTIL_KEY);
     if (cooldownRaw !== null) {
       var cdMs = parseTimestampMs(cooldownRaw);
-      if (options.clearCooldown || isNaN(cdMs) || cdMs <= nowMs) {
+      if (options.clearCooldown || isNaN(cdMs) || isTimestampExpired(cdMs, nowMs)) {
         lsRemove(COOLDOWN_UNTIL_KEY);
         clearedKeys.push(COOLDOWN_UNTIL_KEY);
       }
@@ -1732,9 +1732,10 @@
     if (!ent || !ent.token || !ent.expiresAt) return;
     if (!isRewardEntitlement(ent)) return;
 
-    var expMs = parseTimestampMs(ent.expiresAt);
-    var msLeft = !isNaN(expMs) ? (expMs - Date.now()) : NaN;
-    var delay = Math.max(1000, isNaN(msLeft) ? 5000 : msLeft + 1500);
+    var remSec = getRemainingTimestampSeconds(ent.expiresAt);
+    var delay = remSec > 0
+      ? (remSec * 1000 + 1500)
+      : (isTimestampExpired(ent.expiresAt) ? 1000 : 5000);
 
     expiryTimer = setTimeout(function () {
       expiryTimer = null;

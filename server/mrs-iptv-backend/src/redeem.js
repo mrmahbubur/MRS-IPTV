@@ -47,8 +47,8 @@ export function checkActivationLockout(key) {
   if (!key) return { blocked: false };
   const entry = failedAttempts.get(key);
   if (!entry) return { blocked: false };
-  if (entry.lockUntil && entry.lockUntil > Date.now()) {
-    return { blocked: true, retryAfterSeconds: Math.ceil((entry.lockUntil - Date.now()) / 1000) };
+  if (entry.lockUntil && !isTimestampExpired(entry.lockUntil)) {
+    return { blocked: true, retryAfterSeconds: Math.max(1, getRemainingTimestampSeconds(entry.lockUntil)) };
   }
   if (Date.now() - entry.firstAt > 15 * 60_000) {
     failedAttempts.delete(key);
@@ -1095,8 +1095,9 @@ export function evaluateRewardDeviceEligibility({
   if (!activeGrant && latestGrant && !latestGrant.revoked_at && !isRevoked) {
     const cooldownMs = cooldownSettingMins * 60_000;
     const availMs = parseTimestampMs(latestGrant.expires_at) + cooldownMs;
-    if (cooldownMs > 0 && Number.isFinite(availMs) && safeNowMs < availMs) {
-      cooldownMinutes = Math.max(1, Math.ceil((availMs - safeNowMs) / 60_000));
+    const remCooldownSec = Number.isFinite(availMs) ? getRemainingTimestampSeconds(availMs, safeNowMs) : 0;
+    if (cooldownMs > 0 && Number.isFinite(availMs) && !isTimestampExpired(availMs, safeNowMs)) {
+      cooldownMinutes = Math.max(1, Math.ceil(remCooldownSec / 60));
       availableAt = new Date(availMs).toISOString();
     }
   }

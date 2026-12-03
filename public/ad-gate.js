@@ -752,7 +752,7 @@
     var rawCooldown = safeStorageGet(COOLDOWN_UNTIL_KEY);
     if (rawCooldown !== null) {
       var cdMs = parseTimestampMs(rawCooldown);
-      if (options.clearCooldown || isNaN(cdMs) || cdMs <= nowMs) {
+      if (options.clearCooldown || isNaN(cdMs) || isTimestampExpired(cdMs, nowMs)) {
         safeStorageRemove(COOLDOWN_UNTIL_KEY);
         clearedKeys.push(COOLDOWN_UNTIL_KEY);
       }

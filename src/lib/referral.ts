@@ -1,4 +1,5 @@
 import { getDeviceId, getBrowserFingerprint } from './codes';
+import { getRemainingTimestampSeconds, parseTimestampMs } from './rewardEntitlement';
 import { ReferralStats, AdFreeState } from '../types';
 
 const REFERRAL_CODE_KEY = 'mrs_user_referral_code';
@@ -221,10 +222,9 @@ export async function syncReferralVipReward(onUpdate?: (state: AdFreeState) => v
     const data = await res.json();
 
     if (data.hasActiveReward && data.reward) {
-      const now = new Date();
-      const expiry = new Date(data.reward.expiryDate);
+      const newExpMs = parseTimestampMs(data.reward.expiryDate);
 
-      if (now < expiry) {
+      if (getRemainingTimestampSeconds(newExpMs) > 0) {
         const rawLocal = localStorage.getItem('shahintv_adfree_activation');
         let currentLocal: AdFreeState | null = null;
         if (rawLocal) {
@@ -234,10 +234,10 @@ export async function syncReferralVipReward(onUpdate?: (state: AdFreeState) => v
         }
 
         // Only override if current local pass is inactive or expires sooner than the referral reward
-        const currentExp = currentLocal?.expiryDate ? new Date(currentLocal.expiryDate).getTime() : 0;
-        const newExp = expiry.getTime();
+        const parsedCurrentExp = currentLocal?.expiryDate ? parseTimestampMs(currentLocal.expiryDate) : 0;
+        const currentExp = Number.isFinite(parsedCurrentExp) ? parsedCurrentExp : 0;
 
-        if (!currentLocal?.isActive || newExp > currentExp) {
+        if (!currentLocal?.isActive || newExpMs > currentExp) {
           const newState: AdFreeState = {
             isActive: true,
             isAdFree: true,

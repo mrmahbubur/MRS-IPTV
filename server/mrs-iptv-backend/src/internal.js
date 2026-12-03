@@ -7,9 +7,14 @@ import { verifyApiKey } from './apiKeys.js';
 import { normalizeEmail } from './validators.js';
 import { generateCodes, stock, addMonths } from './codes.js';
 import { queueActivationEmail } from './mailer.js';
+import { getRemainingTimestampSeconds, parseTimestampMs } from './redeem.js';
 
 export function createInternalRouter(channelLookupFn = null) {
   const router = express.Router();
+  const computeDaysLeft = (expiresAt) => {
+    const remSec = getRemainingTimestampSeconds(expiresAt);
+    return remSec > 0 ? Math.ceil(remSec / 86400) : 0;
+  };
 
   // Helper: Extract machine API key from Authorization header or x-api-key
   const extractKey = (req) =>
@@ -169,7 +174,8 @@ export function createInternalRouter(channelLookupFn = null) {
     }
 
     // Check expiry
-    const orderAgeMs = Date.now() - Date.parse(order.created_at);
+    const orderCreatedMs = parseTimestampMs(order.created_at);
+    const orderAgeMs = Number.isFinite(orderCreatedMs) ? Date.now() - orderCreatedMs : Infinity;
     if (order.status === 'expired' || orderAgeMs > config.orderTtlMinutes * 60 * 1000 + 300_000) {
       return res.status(409).json({ error: { code: 'conflict', message: 'Order has expired. Create a new order.' } });
     }
@@ -333,7 +339,7 @@ export function createInternalRouter(channelLookupFn = null) {
       : null;
 
     if (activeEnt) {
-      const daysLeft = Math.max(0, Math.ceil((Date.parse(activeEnt.ends_at) - Date.now()) / (86400 * 1000)));
+      const daysLeft = computeDaysLeft(activeEnt.ends_at);
       return res.json({
         entitled: true,
         userId: user?.id || null,
@@ -362,7 +368,7 @@ export function createInternalRouter(channelLookupFn = null) {
       : null;
 
     if (codeEnt) {
-      const daysLeft = Math.max(0, Math.ceil((Date.parse(codeEnt.expires_at) - Date.now()) / (86400 * 1000)));
+      const daysLeft = computeDaysLeft(codeEnt.expires_at);
       return res.json({
         entitled: true,
         userId: user?.id || null,
@@ -439,7 +445,7 @@ export function createInternalRouter(channelLookupFn = null) {
         );
 
     if (activeEnt) {
-      const daysLeft = Math.max(0, Math.ceil((Date.parse(activeEnt.ends_at) - Date.now()) / (86400 * 1000)));
+      const daysLeft = computeDaysLeft(activeEnt.ends_at);
       return res.json({
         entitled: true,
         entitlement: {
@@ -464,7 +470,7 @@ export function createInternalRouter(channelLookupFn = null) {
       : null;
 
     if (codeEnt) {
-      const daysLeft = Math.max(0, Math.ceil((Date.parse(codeEnt.expires_at) - Date.now()) / (86400 * 1000)));
+      const daysLeft = computeDaysLeft(codeEnt.expires_at);
       return res.json({
         entitled: true,
         entitlement: {

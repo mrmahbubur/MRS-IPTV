@@ -199,8 +199,20 @@ export async function waitForVerification(orderId, { onUpdate, intervalMs = 5000
 const KEY = 'mrs_vip_entitlement';
 const save = (e) => store.set(KEY, JSON.stringify({ plan: e.plan, planLabel: e.planLabel, expiresAt: e.expiresAt, token: e.token }));
 
+function getRemainingTimestampSeconds(tsOrIso) {
+  const shared = typeof window !== 'undefined' ? window.MRS_ENTITLEMENT : null;
+  if (shared && typeof shared.getRemainingTimestampSeconds === 'function') {
+    const val = Number(shared.getRemainingTimestampSeconds(tsOrIso));
+    return Number.isFinite(val) ? Math.max(0, val) : 0;
+  }
+  const targetMs = typeof tsOrIso === 'number' ? tsOrIso : Date.parse(tsOrIso);
+  if (!Number.isFinite(targetMs)) return 0;
+  const diffMs = targetMs - Date.now();
+  return diffMs > 0 ? Math.floor(diffMs / 1000) : 0;
+}
+
 export function getCachedEntitlement() {
-  try { const e = JSON.parse(store.get(KEY) || 'null'); return e && Date.parse(e.expiresAt) > Date.now() ? { active: true, ...e } : null; }
+  try { const e = JSON.parse(store.get(KEY) || 'null'); return e && getRemainingTimestampSeconds(e.expiresAt) > 0 ? { active: true, ...e } : null; }
   catch { return null; }
 }
 /** Synchronous VIP flag for gating ads / 4K streams. Call refreshEntitlement() on startup to keep it honest. */
