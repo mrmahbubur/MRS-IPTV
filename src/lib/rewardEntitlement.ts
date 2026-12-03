@@ -8,19 +8,18 @@
 import { isSafeMonetagZoneUrl, sanitizeMonetagZoneIdStrict } from './monetagConfig';
 import {
   evaluatePassExpiration as baseEvaluatePassExpiration,
-  evaluateSessionExpiration,
-  getRemainingTimestampSeconds,
+  evaluateSessionExpiration as baseEvaluateSessionExpiration,
+  getRemainingTimestampSeconds as baseGetRemainingTimestampSeconds,
   isDailyPassExpired as baseIsDailyPassExpired,
   isTimestampExpired as baseIsTimestampExpired,
   parseTimestampMs as baseParseTimestampMs,
   validateSessionStatus as baseValidateSessionStatus,
   type PassExpirationEvaluation,
   type PassExpirationOptions,
+  type SessionExpirationEvaluation,
   type SessionExpirationOptions,
   type SessionStatusValidationResult,
 } from './timestampHelper';
-
-export { evaluateSessionExpiration, getRemainingTimestampSeconds };
 
 export const ENTITLEMENT_STORAGE_KEYS = {
   entitlement: 'mrs_vip_entitlement',
@@ -82,7 +81,10 @@ export interface MrsEntitlementExternalApi {
   parseTimestampMs?: (tsOrIso: unknown) => number;
   isTimestampExpired?: (tsOrIso: unknown, nowMs?: number) => boolean;
   getRemainingTimestampSeconds?: (tsOrIso: unknown, nowMs?: number) => number;
-  evaluateSessionExpiration?: (createdAt: unknown, opts?: Record<string, unknown>) => any;
+  evaluateSessionExpiration?: (
+    createdAt: unknown,
+    opts?: SessionExpirationOptions
+  ) => SessionExpirationEvaluation;
   validateSessionStatus?: (
     session: Record<string, unknown> | null | undefined,
     opts?: SessionExpirationOptions
@@ -143,6 +145,26 @@ export function parseTimestampMs(tsOrIso: unknown): number {
     return Number(shared.parseTimestampMs(tsOrIso));
   }
   return baseParseTimestampMs(tsOrIso);
+}
+
+export function getRemainingTimestampSeconds(tsOrIso: unknown, nowMs = Date.now()): number {
+  const shared = getExternalEntitlementApi();
+  if (shared && typeof shared.getRemainingTimestampSeconds === 'function') {
+    const val = Number(shared.getRemainingTimestampSeconds(tsOrIso, nowMs));
+    return Number.isFinite(val) ? Math.max(0, val) : 0;
+  }
+  return baseGetRemainingTimestampSeconds(tsOrIso, nowMs);
+}
+
+export function evaluateSessionExpiration(
+  createdAt: unknown,
+  options: SessionExpirationOptions = {}
+): SessionExpirationEvaluation {
+  const shared = getExternalEntitlementApi();
+  if (shared && typeof shared.evaluateSessionExpiration === 'function') {
+    return shared.evaluateSessionExpiration(createdAt, options);
+  }
+  return baseEvaluateSessionExpiration(createdAt, options);
 }
 
 export function isTimestampExpired(tsOrIso: unknown, nowMs = Date.now()): boolean {
@@ -510,9 +532,9 @@ export function setVipCookieAndRuntimeFlag(expiresAt?: string): void {
     if (typeof document !== 'undefined') {
       let maxAgeSec = 2592000;
       if (expiresAt) {
-        const expMs = parseTimestampMs(expiresAt);
-        if (!Number.isNaN(expMs) && expMs > Date.now()) {
-          maxAgeSec = Math.max(3600, Math.min(Math.round((expMs - Date.now()) / 1000), 31536000));
+        const remSec = getRemainingTimestampSeconds(expiresAt);
+        if (remSec > 0) {
+          maxAgeSec = Math.max(3600, Math.min(remSec, 31536000));
         }
       }
       document.cookie = `mrs_vip_active=1; max-age=${maxAgeSec}; path=/; SameSite=Lax`;
@@ -699,12 +721,12 @@ function sweepStandaloneRewardStorage(
   if (rawHint && !safeLsGet(ENTITLEMENT_STORAGE_KEYS.entitlement)) {
     try {
       const parsedHint = JSON.parse(rawHint);
-      if (
-        !parsedHint ||
-        !parsedHint.expiresAt ||
-        isTimestampExpired(parsedHint.expiresAt, nowMs) ||
-        Number.isNaN(parseTimestampMs(parsedHint.expiresAt))
-      ) {
+      const hintEval = evaluatePassExpiration(parsedHint, {
+        nowMs,
+        expiryFields: ['expiresAt'],
+        requireExpiry: true,
+      });
+      if (!hintEval.valid) {
         safeLsRemove(ENTITLEMENT_STORAGE_KEYS.hint);
         cleanedCount += 1;
       }

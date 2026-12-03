@@ -889,7 +889,12 @@
     if (hintRaw && !lsGet(ENTITLE_KEY)) {
       try {
         var parsedHint = JSON.parse(hintRaw);
-        if (!parsedHint || !parsedHint.expiresAt || isTimestampExpired(parsedHint.expiresAt, nowMs) || isNaN(parseTimestampMs(parsedHint.expiresAt))) {
+        var hintEval = evaluatePassExpiration(parsedHint, {
+          nowMs: nowMs,
+          expiryFields: ['expiresAt'],
+          requireExpiry: true
+        });
+        if (!hintEval || !hintEval.valid) {
           lsRemove(HINT_KEY);
           cleaned += 1;
         }
@@ -1035,8 +1040,11 @@
           if (hintRaw) {
             try {
               var hintParsed = JSON.parse(hintRaw);
-              var hintExpMs = hintParsed && hintParsed.expiresAt ? parseTimestampMs(hintParsed.expiresAt) : NaN;
-              if (!isNaN(hintExpMs) && hintExpMs > Date.now()) return true;
+              var hintEval2 = evaluatePassExpiration(hintParsed, {
+                expiryFields: ['expiresAt'],
+                requireExpiry: true
+              });
+              if (hintEval2 && hintEval2.valid) return true;
             } catch (e) {}
           }
         }
@@ -1315,12 +1323,12 @@
   function getCooldownRemainingMinutes() {
     var raw = lsGet(COOLDOWN_UNTIL_KEY);
     if (!raw) return 0;
-    var untilMs = parseTimestampMs(raw);
-    if (isNaN(untilMs) || untilMs <= Date.now()) {
+    var remSec = getRemainingTimestampSeconds(raw);
+    if (remSec <= 0) {
       lsRemove(COOLDOWN_UNTIL_KEY);
       return 0;
     }
-    return Math.max(1, Math.ceil((untilMs - Date.now()) / 60000));
+    return Math.max(1, Math.ceil(remSec / 60));
   }
 
   function isAvailable() {

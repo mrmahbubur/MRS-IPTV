@@ -28,6 +28,7 @@ import {
   removeDevice,
   submitSupportContact,
 } from '../lib/mrsVip';
+import { getRemainingTimestampSeconds } from '../lib/rewardEntitlement';
 
 interface AccountSupportModalProps {
   isOpen: boolean;
@@ -113,9 +114,9 @@ export const AccountSupportModal: React.FC<AccountSupportModalProps> = ({
 
   const isVip = Boolean(statusData?.active || adFreeState.isActive || adFreeState.isAdFree);
   const expiryIso = statusData?.expiresAt || adFreeState.expiryDate;
+  const remainingSeconds = expiryIso ? getRemainingTimestampSeconds(expiryIso) : 0;
   const daysRemaining =
-    statusData?.daysRemaining ??
-    (expiryIso ? Math.max(0, Math.ceil((Date.parse(expiryIso) - Date.now()) / 86400_000)) : 0);
+    statusData?.daysRemaining ?? (remainingSeconds > 0 ? Math.ceil(remainingSeconds / 86400) : 0);
 
   const handleRemoveDevice = async (deviceHash: string) => {
     setRemovingHash(deviceHash);

@@ -6446,20 +6446,142 @@ test('49. Consolidated expiration utilities stay consistent across timestampHelp
   assert.equal(((await rewardStaleRes.json()) as any).error.code, 'session_expired');
 });
 
+test('50. Unified getRemainingTimestampSeconds, validateSessionStatus & isDailyPassExpired parity and delegation', async () => {
+  const tsMod = await import('../src/lib/timestampHelper.js');
+  const rewardEntMod = await import('../src/lib/rewardEntitlement.js');
+  const adSysMod = await import('../src/lib/adSystem.js');
+  const redeemMod = await import('../server/mrs-iptv-backend/src/redeem.js');
 
+  const now = Date.now();
+  const inTwoMinIso = new Date(now + 125_000).toISOString();
+  const pastIso = new Date(now - 5_000).toISOString();
 
+  // 1. getRemainingTimestampSeconds parity across timestampHelper, rewardEntitlement, redeem
+  for (const remFn of [
+    tsMod.getRemainingTimestampSeconds,
+    rewardEntMod.getRemainingTimestampSeconds,
+    redeemMod.getRemainingTimestampSeconds,
+  ]) {
+    assert.equal(remFn(now + 65_900, now), 65);
+    assert.equal(remFn(now - 1, now), 0);
+    assert.equal(remFn('invalid-date', now), 0);
+  }
 
+  // 2. adSystem getRemainingVipMinutes & getRemainingVipSeconds consistency
+  assert.equal(
+    adSysMod.getRemainingVipMinutes({
+      isActive: true,
+      code: 'VIP_PASS',
+      deviceId: 'd50',
+      activatedAt: pastIso,
+      expiryDate: inTwoMinIso,
+      durationMonths: 1,
+    }),
+    3
+  );
+  assert.ok(
+    adSysMod.getRemainingVipSeconds({
+      isActive: true,
+      code: 'VIP_PASS',
+      deviceId: 'd50',
+      activatedAt: pastIso,
+      expiryDate: inTwoMinIso,
+      durationMonths: 1,
+    }) >= 124
+  );
+  assert.equal(
+    adSysMod.getRemainingVipMinutes({
+      isActive: true,
+      code: 'VIP_PASS',
+      deviceId: 'd50',
+      activatedAt: pastIso,
+      expiryDate: pastIso,
+      durationMonths: 1,
+    }),
+    0
+  );
 
+  // 3. MRS_ENTITLEMENT delegation for getRemainingTimestampSeconds, validateSessionStatus & isDailyPassExpired
+  const origWin = (globalThis as any).window;
+  try {
+    (globalThis as any).window = {
+      MRS_ENTITLEMENT: {
+        getRemainingTimestampSeconds: () => 42,
+        validateSessionStatus: () => ({
+          status: 'custom',
+          isAlreadyUsed: false,
+          isExpired: false,
+          isExpiredStatus: false,
+          isStale: false,
+          shouldInvalidate: false,
+          valid: true,
+          createdMs: now,
+          elapsedMs: 0,
+          expiresAtMs: now + 42_000,
+        }),
+        isDailyPassExpired: () => true,
+      },
+    };
+    assert.equal(rewardEntMod.getRemainingTimestampSeconds(inTwoMinIso, now), 42);
+    assert.equal(rewardEntMod.validateSessionStatus({ status: 'expired' }).status, 'custom');
+    assert.equal(rewardEntMod.isDailyPassExpired({ expiresAt: inTwoMinIso }, now), true);
+  } finally {
+    (globalThis as any).window = origWin;
+  }
 
+  // 4. Browser ad-gate.js & rewardAds.js sweep expired hint & compute cooldown via shared helpers
+  const adGateSource = fs.readFileSync(path.join(process.cwd(), 'public/ad-gate.js'), 'utf8');
+  const rewardAdsSource = fs.readFileSync(path.join(process.cwd(), 'public/rewardAds.js'), 'utf8');
+  const store = new Map<string, string>([
+    ['mrs_device_id', 'browser-dev-50'],
+    ['mrs_vip_ads_hint', JSON.stringify({ expiresAt: pastIso })],
+    ['mrs_reward_cooldown_until', String(Date.now() + 90_000)],
+  ]);
+  class MockEl {
+    tagName: string;
+    attributes: Record<string, string> = {};
+    constructor(tag = 'div') { this.tagName = tag; }
+    setAttribute(k: string, v: string) { this.attributes[k] = String(v); }
+    getAttribute(k: string) { return this.attributes[k] ?? null; }
+    appendChild(c: any) { return c; }
+    insertBefore(c: any) { return c; }
+    closest() { return null; }
+  }
+  const sb: any = {
+    console, Date, Math, JSON, Promise, Error, parseInt, decodeURIComponent, URL,
+    setTimeout: () => 1, clearTimeout: () => {},
+    CustomEvent: class CustomEvent { type: string; detail: any; constructor(t: string, o?: any) { this.type = t; this.detail = o?.detail; } },
+    addEventListener: () => {}, dispatchEvent: () => true,
+    Element: MockEl,
+    navigator: {},
+    MRS_ADS_CONFIG: { apiBaseUrl: '' },
+    __MRS_ADS_SERVER_CONFIG: {},
+    localStorage: {
+      get length() { return store.size; },
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+      setItem: (k: string, v: string) => store.set(String(k), String(v)),
+      removeItem: (k: string) => store.delete(String(k)),
+    },
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, data: { active: false } }) }),
+    document: {
+      readyState: 'complete',
+      visibilityState: 'visible',
+      cookie: '',
+      documentElement: new MockEl('html'),
+      head: new MockEl('head'),
+      body: new MockEl('body'),
+      createElement: (t: string) => new MockEl(t),
+      createTextNode: (t: string) => ({ textContent: t }),
+      getElementById: () => null,
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+    },
+  };
+  sb.window = sb;
+  vm.runInNewContext(adGateSource, sb, { filename: 'ad-gate.js' });
+  vm.runInNewContext(rewardAdsSource, sb, { filename: 'rewardAds.js' });
 
-
-
-
-
-
-
-
-
-
-
-
+  assert.equal(store.has('mrs_vip_ads_hint'), false);
+  assert.equal(sb.MRS_REWARD_ADS.getCooldownRemainingMinutes(), 2);
+});

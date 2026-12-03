@@ -130,9 +130,8 @@ const entitlement = (row, deviceId, extra = {}) => {
   const expiresIso = row.expires_at || row.ends_at;
   const expiresMs = parseTimestampMs(expiresIso);
   const exp = Number.isFinite(expiresMs) ? Math.floor(expiresMs / 1000) : 0;
-  const daysRemaining = Number.isFinite(expiresMs)
-    ? Math.max(0, Math.ceil((expiresMs - Date.now()) / 86400_000))
-    : 0;
+  const remainingSec = getRemainingTimestampSeconds(expiresIso);
+  const daysRemaining = remainingSec > 0 ? Math.ceil(remainingSec / 86400) : 0;
   return {
     active: true,
     kind: 'vip',

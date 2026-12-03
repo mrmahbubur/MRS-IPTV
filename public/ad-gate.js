@@ -711,9 +711,8 @@
       }
       var maxAge = 2592000;
       if (expiresAt) {
-        var expMs = parseTimestampMs(expiresAt);
-        var diffSec = !isNaN(expMs) ? Math.floor((expMs - Date.now()) / 1000) : NaN;
-        if (!isNaN(diffSec) && diffSec > 0) {
+        var diffSec = getRemainingTimestampSeconds(expiresAt);
+        if (diffSec > 0) {
           maxAge = Math.max(60, Math.min(diffSec, 31536000));
         }
       }
@@ -925,7 +924,12 @@
     if (rawHint && !safeStorageGet(ENTITLE_KEY)) {
       try {
         var parsedHint = JSON.parse(rawHint);
-        if (!parsedHint || !parsedHint.expiresAt || isTimestampExpired(parsedHint.expiresAt, nowMs) || isNaN(parseTimestampMs(parsedHint.expiresAt))) {
+        var hintEval = callEntitlementHook('evaluatePassExpiration', evaluatePassExpiration, [parsedHint, {
+          nowMs: nowMs,
+          expiryFields: ['expiresAt'],
+          requireExpiry: true
+        }]);
+        if (!hintEval || !hintEval.valid) {
           safeStorageRemove(HINT_KEY);
           cleaned += 1;
         }
@@ -1433,7 +1437,7 @@
   function handleStatusFailureWithToken() {
     // Fail closed: NEVER show ads while a token exists and status check fails/times out.
     var hint = getSavedExpiryHint();
-    if (hint && hint.ms > Date.now()) {
+    if (hint && getRemainingTimestampSeconds(hint.ms) > 0) {
       debugMeta.usedFailClosedHint = true;
       return setAdState('vip');
     }

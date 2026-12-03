@@ -7,7 +7,6 @@ import {
   cleanupExpiredOrRevokedRewardArtifacts,
   getRemainingTimestampSeconds,
   isSponsorOrTempRewardRecord,
-  parseTimestampMs,
 } from './rewardEntitlement';
 import {
   MONETAG_CANONICAL_ZONES,
@@ -676,11 +675,8 @@ export function hasUserViewedAdInLastHour(): boolean {
 export function getRemainingVipMinutes(state?: AdFreeState): number {
   const target = state || getStoredAdFreeState();
   if (!target?.isActive || !target?.expiryDate) return 0;
-  const targetMs = parseTimestampMs(target.expiryDate);
-  if (!Number.isFinite(targetMs)) return 0;
-  const diffMs = targetMs - Date.now();
-  if (diffMs <= 0) return 0;
-  return Math.ceil(diffMs / 60000);
+  const remainingSeconds = getRemainingTimestampSeconds(target.expiryDate);
+  return remainingSeconds > 0 ? Math.ceil(remainingSeconds / 60) : 0;
 }
 
 /**
