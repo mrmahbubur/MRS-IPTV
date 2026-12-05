@@ -7143,4 +7143,35 @@ test('54. Standardized isTimestampExpired usage, centralized CSP_CONNECT_HOSTS, 
   assert.ok(securitySrc.includes('...CSP_CONNECT_HOSTS,'));
 });
 
+test('55. Manual timestamp comparisons in server.ts, adsRouter.ts, redeem.js, and verify.js standardized with isTimestampExpired', async () => {
+  const serverSrc = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8');
+  const adsRouterSrc = fs.readFileSync(path.join(process.cwd(), 'server/adsRouter.ts'), 'utf8');
+  const verifySrc = fs.readFileSync(path.join(process.cwd(), 'server/mrs-iptv-backend/src/verify.js'), 'utf8');
+  const redeemSrc = fs.readFileSync(path.join(process.cwd(), 'server/mrs-iptv-backend/src/redeem.js'), 'utf8');
+
+  assert.equal(serverSrc.includes('Date.parse('), false, 'server.ts should not call raw Date.parse(');
+  assert.ok(serverSrc.includes("from \"./src/lib/timestampHelper.js\""), 'server.ts should import shared timestampHelper');
+  assert.ok(serverSrc.includes('isTimestampExpired(val.expiresAt, now)'));
+  assert.ok(serverSrc.includes('isTimestampExpired(record.expiryDate, nowMs)'));
+  assert.ok(serverSrc.includes('!isTimestampExpired(cached.expiresAt)'));
+  assert.ok(serverSrc.includes('getRemainingTimestampSeconds(sqlResult.expiresAt)'));
+
+  assert.ok(adsRouterSrc.includes('!isTimestampExpired(createdMs + requiredWatchMs, nowMs)'));
+  assert.ok(adsRouterSrc.includes('!isTimestampExpired(createdMs + minWatchMs, nowMs)'));
+  assert.ok(adsRouterSrc.includes('isTimestampExpired(parsedMs)'));
+
+  assert.ok(verifySrc.includes("import { isTimestampExpired, parseTimestampMs } from '../../../src/lib/timestampHelper.js'"));
+  assert.ok(verifySrc.includes('isTimestampExpired(receivedMs + hours(config.paymentMaxAgeHours), createdMs)'));
+
+  assert.ok(redeemSrc.includes('isTimestampExpired(revokedMs, liftedMs)'));
+
+  const { isTimestampExpired } = await import('../src/lib/timestampHelper.js');
+  const base = 1_780_000_000_000;
+  assert.equal(isTimestampExpired(base, base), true);
+  assert.equal(isTimestampExpired(base + 1, base), false);
+  assert.equal(isTimestampExpired(base - 1, base), true);
+  assert.equal(isTimestampExpired('not-a-timestamp', base), false);
+});
+
+
 

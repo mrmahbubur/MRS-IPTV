@@ -12,7 +12,7 @@ import { get, all, run, tx, nowIso, audit, Abort } from './db.js';
 import { allocateCode, addMonths } from './codes.js';
 import { queueActivationEmail, queueAutoActivatedEmail, queueRejectionEmail, processOutbox } from './mailer.js';
 import { last10, normalizeEmail, normalizeTrxInput } from './validators.js';
-import { parseTimestampMs } from '../../../src/lib/timestampHelper.js';
+import { isTimestampExpired, parseTimestampMs } from '../../../src/lib/timestampHelper.js';
 
 let aiPaymentVerifier = null;
 
@@ -156,7 +156,13 @@ function evaluate(order) {
   }
 
   // 5. Payment must not be stale relative to the order ---------------------------
-  if (parseTimestampMs(ledger.received_at) < parseTimestampMs(order.created_at) - hours(config.paymentMaxAgeHours)) {
+  const receivedMs = parseTimestampMs(ledger.received_at);
+  const createdMs = parseTimestampMs(order.created_at);
+  if (
+    Number.isFinite(receivedMs) &&
+    Number.isFinite(createdMs) &&
+    isTimestampExpired(receivedMs + hours(config.paymentMaxAgeHours), createdMs)
+  ) {
     return review('payment_too_old', { ledgerId: ledger.id });
   }
 

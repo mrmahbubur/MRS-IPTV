@@ -1440,9 +1440,8 @@ export function createAdsRouter() {
           };
         }
         const createdMs = staleCheck.createdMs;
-        const elapsedMs = staleCheck.elapsedMs;
         const requiredWatchMs = Number(session.min_watch_ms || settings.daily.minWatchMs);
-        if (elapsedMs < requiredWatchMs) {
+        if (!Number.isFinite(createdMs) || !isTimestampExpired(createdMs + requiredWatchMs, nowMs)) {
           const remainingSec = Math.max(1, getRemainingTimestampSeconds(createdMs + requiredWatchMs, nowMs));
           return {
             ok: false as const,
@@ -2452,8 +2451,7 @@ export function createAdsRouter() {
         }
 
         const createdMs = expiryState.createdMs;
-        const elapsedMs = expiryState.elapsedMs;
-        if (elapsedMs < minWatchMs) {
+        if (!Number.isFinite(createdMs) || !isTimestampExpired(createdMs + minWatchMs, nowMs)) {
           const remainingSec = Math.max(1, getRemainingTimestampSeconds(createdMs + minWatchMs, nowMs));
           return {
             ok: false as const,
@@ -2892,7 +2890,7 @@ export function createAdsRouter() {
         });
       }
       const parsedMs = parseTimestampMs(req.body.expiresAt);
-      if (!Number.isFinite(parsedMs) || getRemainingTimestampSeconds(parsedMs) <= 0) {
+      if (!Number.isFinite(parsedMs) || isTimestampExpired(parsedMs)) {
         return res.status(400).json({
           ok: false,
           data: null,

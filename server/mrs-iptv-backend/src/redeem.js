@@ -830,7 +830,7 @@ export function getDeviceRevocationStatus(deviceHash) {
     const revokedMs = parseTimestampMs(revokedGrant.revoked_at);
     const liftedMs = liftedEntry?.lifted_at ? parseTimestampMs(liftedEntry.lifted_at) : NaN;
     const isLiftedAfterRevocation =
-      Number.isFinite(liftedMs) && (!Number.isFinite(revokedMs) || liftedMs >= revokedMs);
+      Number.isFinite(liftedMs) && (!Number.isFinite(revokedMs) || isTimestampExpired(revokedMs, liftedMs));
     if (!isLiftedAfterRevocation) {
       return {
         revoked: true,

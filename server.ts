@@ -106,6 +106,11 @@ import {
   isPrivateIpAddress,
   getProxyTelemetrySummary
 } from "./server/clientIp";
+import {
+  getRemainingTimestampSeconds,
+  isTimestampExpired,
+  parseTimestampMs,
+} from "./src/lib/timestampHelper.js";
 
 // Disable SSL certificate verification for proxying external streaming sources
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
@@ -477,13 +482,13 @@ async function startServer() {
     if (!token) return false;
     const p = verifyToken(token);
     if (!p || !p.cid) return false;
-    if (p.exp && p.exp * 1000 <= Date.now()) return false;
+    if (p.exp && isTimestampExpired(Number(p.exp) * 1000)) return false;
     const row = dbGet('SELECT status, expires_at FROM codes WHERE id=?', p.cid) as any;
     if (!row || row.status !== 'redeemed') return false;
-    if (row.expires_at && Date.parse(row.expires_at) <= Date.now()) return false;
+    if (row.expires_at && isTimestampExpired(row.expires_at)) return false;
     if (p.eid) {
       const ent = dbGet('SELECT active, ends_at FROM entitlements WHERE id=?', p.eid) as any;
-      if (!ent || !ent.active || Date.parse(ent.ends_at) <= Date.now()) return false;
+      if (!ent || !ent.active || isTimestampExpired(ent.ends_at)) return false;
     }
     return true;
   }
@@ -569,7 +574,7 @@ async function startServer() {
   setInterval(() => {
     const now = Date.now();
     for (const [key, val] of proxyCache.entries()) {
-      if (now > val.expiresAt) {
+      if (isTimestampExpired(val.expiresAt, now)) {
         proxyCache.delete(key);
       }
     }
@@ -596,7 +601,7 @@ async function startServer() {
   function verifyProxyChildSignature(urlStr: string, pt?: string, pe?: string): boolean {
     if (!pt || !pe) return false;
     const expUnix = Number.parseInt(pe, 10);
-    if (!Number.isFinite(expUnix) || expUnix * 1000 < Date.now()) return false;
+    if (!Number.isFinite(expUnix) || isTimestampExpired(expUnix * 1000)) return false;
     const expected = signProxyChildUrl(urlStr, expUnix);
     const a = Buffer.from(pt);
     const b = Buffer.from(expected);
@@ -667,7 +672,7 @@ async function startServer() {
       
       // Serve from cache if available and valid
       const cached = proxyCache.get(cacheKey) || proxyCache.get(targetUrl);
-      if (cached && Date.now() < cached.expiresAt) {
+      if (cached && !isTimestampExpired(cached.expiresAt)) {
         res.setHeader("Access-Control-Allow-Origin", "*");
         res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
         res.setHeader("Access-Control-Allow-Headers", "*");
@@ -974,7 +979,7 @@ async function startServer() {
 
       const cacheKey = `${requestedMode}__${targetUrl}`;
       const cached = proxyCache.get(cacheKey) || proxyCache.get(targetUrl);
-      if (cached && Date.now() < cached.expiresAt) {
+      if (cached && !isTimestampExpired(cached.expiresAt)) {
         return res.json({ ok: true, cached: true, latencyMs: 0 });
       }
 
@@ -1685,7 +1690,7 @@ async function startServer() {
 
       // Check cache first (24 hr TTL)
       const cached = logoMemoryCache.get(targetUrl);
-      if (cached && (Date.now() - cached.cachedAt < 24 * 60 * 60 * 1000)) {
+      if (cached && !isTimestampExpired(cached.cachedAt + 24 * 60 * 60 * 1000)) {
         res.setHeader('Content-Type', cached.contentType);
         res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
         res.setHeader('Access-Control-Allow-Origin', '*');
@@ -1852,7 +1857,7 @@ async function startServer() {
                 const rawCached = fs.readFileSync(localIptvPath, 'utf-8');
                 if (rawCached && rawCached.includes('#EXTINF:')) {
                   cachedIptv = rawCached;
-                  isFreshIptv = Date.now() - stat.mtimeMs < 6 * 60 * 60 * 1000;
+                  isFreshIptv = !isTimestampExpired(stat.mtimeMs + 6 * 60 * 60 * 1000);
                 }
               } catch {}
             }
@@ -1908,7 +1913,7 @@ async function startServer() {
                 const cached = fs.readFileSync(localM3uPath, 'utf-8');
                 if (cached && cached.includes('#EXTINF:')) {
                   cachedSky = cached;
-                  isFreshSky = Date.now() - stat.mtimeMs < 45 * 60 * 1000;
+                  isFreshSky = !isTimestampExpired(stat.mtimeMs + 45 * 60 * 1000);
                 }
               } catch {}
             }
@@ -2898,7 +2903,7 @@ async function startServer() {
   function getVisitorAnalyticsSnapshot() {
     const now = Date.now();
     const allSessions = Array.from(activeVisitorSessions.values());
-    const liveActiveSessions = allSessions.filter(s => now - s.lastActive < 60000);
+    const liveActiveSessions = allSessions.filter(s => !isTimestampExpired(s.lastActive + 60000, now));
 
     const deviceDistribution = {
       'Smart TV': allSessions.filter(s => s.deviceType === 'Smart TV').length,
@@ -3018,9 +3023,9 @@ async function startServer() {
     let totalActiveVipUsers = 0;
     let singleDeviceVerified = 0;
 
-    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
     for (const cRow of sqlRedeemedCodes) {
-      if (!cRow.expires_at || cRow.expires_at > nowIso) {
+      if (!cRow.expires_at || !isTimestampExpired(cRow.expires_at, nowMs)) {
         totalActiveVipUsers++;
         if (cRow.device_id) singleDeviceVerified++;
         const lbl = planLabelMap[cRow.plan] || '1-Month';
@@ -3270,23 +3275,23 @@ async function startServer() {
       }
 
       // Step 4: Daily AI Audit of Premium Activation Codes (Strict 1-Device Lock & Clean Expired)
-      const nowTime = new Date();
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
       let premiumChecked = 0;
       let expiredCleaned = 0;
       let singleDeviceVerified = 0;
 
       for (const [code, record] of Array.from(activatedCodesStore.entries())) {
         premiumChecked++;
-        const expDate = new Date(record.expiryDate);
 
-        if (nowTime > expDate) {
-          console.log(`[Daily Maintenance AI] Archiving expired activation code to blacklist: ${code} (Expired on ${expDate.toISOString()})`);
+        if (isTimestampExpired(record.expiryDate, nowMs)) {
+          console.log(`[Daily Maintenance AI] Archiving expired activation code to blacklist: ${code} (Expired on ${record.expiryDate})`);
           blacklistedCodesStore.set(code, {
             code,
             deviceId: record.deviceId,
             activatedAt: record.activatedAt,
             expiredAt: record.expiryDate,
-            blacklistedAt: nowTime.toISOString(),
+            blacklistedAt: nowIso,
             reason: 'Validation limit expired (Daily AI Audit)'
           });
           activatedCodesStore.delete(code);
@@ -3452,9 +3457,9 @@ async function startServer() {
 
   // Periodically clean up inactive visitor sessions (inactive > 15 mins)
   setInterval(() => {
-    const cutoff = Date.now() - 15 * 60 * 1000;
+    const now = Date.now();
     for (const [id, session] of activeVisitorSessions.entries()) {
-      if (session.lastActive < cutoff) {
+      if (isTimestampExpired(session.lastActive + 15 * 60 * 1000, now)) {
         activeVisitorSessions.delete(id);
       }
     }
@@ -3503,7 +3508,7 @@ async function startServer() {
       }
 
       activeVisitorSessions.set(sid, session);
-      const liveCount = Array.from(activeVisitorSessions.values()).filter(s => now - s.lastActive < 60000).length;
+      const liveCount = Array.from(activeVisitorSessions.values()).filter(s => !isTimestampExpired(s.lastActive + 60000, now)).length;
 
       // Periodically persist visitor counters
       if (totalPageViewCounter % 25 === 0) {
@@ -4021,7 +4026,7 @@ async function startServer() {
   // Strictly Live-Verified Channels Endpoint (Zero dead or unverified channels exposed)
   app.get('/api/all-channels', async (req, res) => {
     try {
-      if (cachedAllChannelsStore.length === 0 || Date.now() - lastChannelsFetchedAt > 2 * 60 * 1000) {
+      if (cachedAllChannelsStore.length === 0 || lastChannelsFetchedAt === 0 || isTimestampExpired(lastChannelsFetchedAt + 2 * 60 * 1000)) {
         await refreshAllChannelsServer();
       }
       const clientCountry = detectClientCountry(req);
@@ -4078,7 +4083,7 @@ async function startServer() {
   // Public Normalized Live-Only Channels Endpoint (supports ?region=&group=&q=&web=1)
   app.get('/api/channels', async (req, res) => {
     try {
-      if (cachedAllChannelsStore.length === 0 || Date.now() - lastChannelsFetchedAt > 2 * 60 * 1000) {
+      if (cachedAllChannelsStore.length === 0 || lastChannelsFetchedAt === 0 || isTimestampExpired(lastChannelsFetchedAt + 2 * 60 * 1000)) {
         await refreshAllChannelsServer();
       }
 
@@ -5471,10 +5476,10 @@ Do you grant permission to include these channels in the official M R S IPTV cat
     } catch {}
 
     // Phase 3: Memory & stale cache compaction
-    const staleCutoff = Date.now();
+    const nowMs = Date.now();
     let cleanedCacheCount = 0;
     for (const [key, item] of proxyCache.entries()) {
-      if (staleCutoff > item.expiresAt) {
+      if (isTimestampExpired(item.expiresAt, nowMs)) {
         proxyCache.delete(key);
         cleanedCacheCount++;
       }
@@ -5484,16 +5489,16 @@ Do you grant permission to include these channels in the official M R S IPTV cat
     // Phase 4: Single-Device VIP Pass Security Audit
     let vipAuditedCount = 0;
     let singleDeviceOk = 0;
-    const nowTime = new Date();
+    const nowIso = new Date(nowMs).toISOString();
     for (const [code, rec] of activatedCodesStore.entries()) {
       vipAuditedCount++;
-      if (nowTime > new Date(rec.expiryDate)) {
+      if (isTimestampExpired(rec.expiryDate, nowMs)) {
         blacklistedCodesStore.set(code, {
           code,
           deviceId: rec.deviceId,
           activatedAt: rec.activatedAt,
           expiredAt: rec.expiryDate,
-          blacklistedAt: nowTime.toISOString(),
+          blacklistedAt: nowIso,
           reason: 'Camellia Auto-Development Security Audit (Expired Pass)'
         });
         activatedCodesStore.delete(code);
@@ -6415,7 +6420,7 @@ M R S IPTV Team
         try {
           handleReferralVipPurchase(String(deviceId), sqlResult.months || 1);
         } catch {}
-        const remainSec = Math.max(3600, Math.round((new Date(sqlResult.expiresAt).getTime() - Date.now()) / 1000));
+        const remainSec = Math.max(3600, getRemainingTimestampSeconds(sqlResult.expiresAt));
         const secureAttr = (req.secure || req.headers['x-forwarded-proto'] === 'https') ? '; Secure' : '';
         res.setHeader('Set-Cookie', `mrs_vip_active=1; Max-Age=${remainSec}; Path=/; SameSite=Lax${secureAttr}`);
         return res.json({
@@ -6477,16 +6482,15 @@ M R S IPTV Team
         }
 
         // Rule 2: Expiration check & auto-blacklist
-        const now = new Date();
-        const exp = new Date(existing.expiryDate);
-        if (now > exp) {
+        const nowMs = Date.now();
+        if (isTimestampExpired(existing.expiryDate, nowMs)) {
           // Move code to blacklist
           blacklistedCodesStore.set(cleanCode, {
             code: cleanCode,
             deviceId: existing.deviceId,
             activatedAt: existing.activatedAt,
             expiredAt: existing.expiryDate,
-            blacklistedAt: now.toISOString(),
+            blacklistedAt: new Date(nowMs).toISOString(),
             reason: 'Validation limit expired'
           });
           activatedCodesStore.delete(cleanCode);
@@ -6494,13 +6498,13 @@ M R S IPTV Team
 
           return res.status(403).json({
             success: false,
-            message: `This VIP activation code expired on ${exp.toLocaleDateString()} and is now blacklisted. It cannot be used again.`
+            message: `This VIP activation code expired on ${new Date(existing.expiryDate).toLocaleDateString()} and is now blacklisted. It cannot be used again.`
           });
         }
 
         // Same device re-activating non-expired code
         clearFailedCodeAttempts(req);
-        const remainSec = Math.max(3600, Math.round((new Date(existing.expiryDate).getTime() - Date.now()) / 1000));
+        const remainSec = Math.max(3600, getRemainingTimestampSeconds(existing.expiryDate, nowMs));
         const secureAttr = (req.secure || req.headers['x-forwarded-proto'] === 'https') ? '; Secure' : '';
         res.setHeader('Set-Cookie', `mrs_vip_active=1; Max-Age=${remainSec}; Path=/; SameSite=Lax${secureAttr}`);
         
@@ -6549,7 +6553,7 @@ M R S IPTV Team
         console.warn("[Referral Hook] Error processing VIP reward:", refErr);
       }
 
-      const totalSec = Math.max(3600, Math.round((expiryDate.getTime() - Date.now()) / 1000));
+      const totalSec = Math.max(3600, getRemainingTimestampSeconds(expiryDate));
       const secureAttr = (req.secure || req.headers['x-forwarded-proto'] === 'https') ? '; Secure' : '';
       res.setHeader('Set-Cookie', `mrs_vip_active=1; Max-Age=${totalSec}; Path=/; SameSite=Lax${secureAttr}`);
       return res.json({
@@ -6590,13 +6594,13 @@ M R S IPTV Team
     const referrerDeviceId = referrerCodeToDeviceIdMap.get(referrerCode) || `DEV_${referrerCode}`;
 
     // Rule 1: Grant 1-Week (7 Days) VIP Pass automatically without code entry
-    const now = new Date();
+    const nowMs = Date.now();
     const existingRewards = referralRewardsStore.get(referrerCode) || [];
     
     // Calculate expiry: if there's already an active reward expiring in the future, extend it by 7 days
-    const currentActiveReward = existingRewards.find(r => r.status === 'active' && new Date(r.expiryDate) > now);
-    const baseDate = currentActiveReward ? new Date(currentActiveReward.expiryDate) : now;
-    const newExpiry = new Date(baseDate.getTime() + 7 * 24 * 60 * 60 * 1000);
+    const currentActiveReward = existingRewards.find(r => r.status === 'active' && !isTimestampExpired(r.expiryDate, nowMs));
+    const baseMs = currentActiveReward ? parseTimestampMs(currentActiveReward.expiryDate) : nowMs;
+    const newExpiry = new Date((Number.isFinite(baseMs) ? baseMs : nowMs) + 7 * 24 * 60 * 60 * 1000);
 
     const newReward: ReferralRewardRecord = {
       id: `RWD_1WK_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
@@ -6604,7 +6608,7 @@ M R S IPTV Team
       referrerDeviceId,
       rewardType: '1_WEEK_VIP',
       durationDays: 7,
-      grantedAt: now.toISOString(),
+      grantedAt: new Date(nowMs).toISOString(),
       expiryDate: newExpiry.toISOString(),
       reason: `Referred friend (Device ${purchaserDeviceId.slice(0, 14)}...) purchased VIP Pass`,
       aiConfirmed: true,
@@ -6644,10 +6648,10 @@ M R S IPTV Team
       if (uniqueCount >= tier.count) {
         const alreadyGrantedTier = existingRewards.some(r => r.id.includes(tier.idTag));
         if (!alreadyGrantedTier) {
-          const now = new Date();
-          const currentActive = existingRewards.find(r => r.status === 'active' && new Date(r.expiryDate) > now);
-          const baseDate = currentActive ? new Date(currentActive.expiryDate) : now;
-          const newExpiry = new Date(baseDate.getTime() + tier.days * 24 * 60 * 60 * 1000);
+          const nowMs = Date.now();
+          const currentActive = existingRewards.find(r => r.status === 'active' && !isTimestampExpired(r.expiryDate, nowMs));
+          const baseMs = currentActive ? parseTimestampMs(currentActive.expiryDate) : nowMs;
+          const newExpiry = new Date((Number.isFinite(baseMs) ? baseMs : nowMs) + tier.days * 24 * 60 * 60 * 1000);
 
           const tierReward: ReferralRewardRecord = {
             id: `RWD_${tier.idTag}_${Date.now()}`,
@@ -6655,7 +6659,7 @@ M R S IPTV Team
             referrerDeviceId: refDevId,
             rewardType: tier.rewardType,
             durationDays: tier.days,
-            grantedAt: now.toISOString(),
+            grantedAt: new Date(nowMs).toISOString(),
             expiryDate: newExpiry.toISOString(),
             reason: `Unlocked ${tier.label} (${uniqueCount} verified friends joined)`,
             aiConfirmed: true,
@@ -7067,8 +7071,8 @@ M R S IPTV Team
       const visits = referralVisitsStore.get(code) || [];
       const rewards = referralRewardsStore.get(code) || referralRewardsStore.get(deviceId) || [];
 
-      const now = new Date();
-      const activeReward = rewards.find(r => r.status === 'active' && new Date(r.expiryDate) > now);
+      const nowMs = Date.now();
+      const activeReward = rewards.find(r => r.status === 'active' && !isTimestampExpired(r.expiryDate, nowMs));
 
       const uniqueDevices = new Set(visits.map(v => v.referredDeviceId));
       const totalUniqueClicks = uniqueDevices.size;
@@ -7079,8 +7083,8 @@ M R S IPTV Team
 
       let daysRemaining = 0;
       if (activeReward) {
-        const diffMs = new Date(activeReward.expiryDate).getTime() - now.getTime();
-        daysRemaining = Math.max(Math.ceil(diffMs / (1000 * 60 * 60 * 24)), 1);
+        const remainSec = getRemainingTimestampSeconds(activeReward.expiryDate, nowMs);
+        daysRemaining = Math.max(Math.ceil(remainSec / (60 * 60 * 24)), 1);
       }
 
       const siteAddress = getPublicSiteAddress(req);
@@ -7155,8 +7159,7 @@ M R S IPTV Team
       const code = String(req.query.code || '').trim().toUpperCase();
 
       const rewards = (code ? referralRewardsStore.get(code) : null) || (deviceId ? referralRewardsStore.get(deviceId) : null) || [];
-      const now = new Date();
-      const active = rewards.find(r => r.status === 'active' && new Date(r.expiryDate) > now);
+      const active = rewards.find(r => r.status === 'active' && !isTimestampExpired(r.expiryDate));
 
       if (active) {
         return res.json({
@@ -7208,7 +7211,7 @@ M R S IPTV Team
         recordFailedCodeAttempt(req);
         return res.json({ isValid: false, reason: "Activation code revoked" });
       }
-      if (sqlRow.expires_at && new Date() > new Date(sqlRow.expires_at)) {
+      if (sqlRow.expires_at && isTimestampExpired(sqlRow.expires_at)) {
         return res.json({ isValid: false, reason: "Activation code expired" });
       }
       if (sqlRow.device_id && deviceId && sqlRow.device_id !== deviceId) {
@@ -7228,7 +7231,7 @@ M R S IPTV Team
       return res.json({ isValid: false, reason: "Device mismatch - Code used on another device" });
     }
 
-    if (new Date() > new Date(record.expiryDate)) {
+    if (isTimestampExpired(record.expiryDate)) {
       // Archive to blacklist
       blacklistedCodesStore.set(cleanCode, {
         code: cleanCode,
