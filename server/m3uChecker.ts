@@ -3,6 +3,7 @@ import path from 'path';
 import { checkStream } from './livecheck/checker.js';
 import { upsertCheckedChannel } from './livecheck/pipeline.js';
 import { validateSsrfTargetAsync, safeFetchWithSsrfGuard } from './security.js';
+import { isTimestampExpired } from '../src/lib/timestampHelper.js';
 
 export interface InspectedChannel {
   id: string;
@@ -41,7 +42,7 @@ setInterval(() => {
   const now = Date.now();
   const maxAge = 30 * 60 * 1000; // 30 minutes
   for (const [batchId, batch] of pendingM3uBatches.entries()) {
-    if (now - batch.createdAt > maxAge) {
+    if (isTimestampExpired(batch.createdAt + maxAge, now)) {
       pendingM3uBatches.delete(batchId);
     }
   }

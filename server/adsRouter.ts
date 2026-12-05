@@ -1044,7 +1044,7 @@ export function createAdsRouter() {
     const ip = getTrustedClientIp(req);
     const now = Date.now();
     const bucket = eventBuckets.get(ip);
-    if (!bucket || bucket.resetAt <= now) {
+    if (!bucket || isTimestampExpired(bucket.resetAt, now)) {
       eventBuckets.set(ip, { count: 1, resetAt: now + 60_000 });
       return next();
     }
@@ -1065,7 +1065,7 @@ export function createAdsRouter() {
     const ip = getTrustedClientIp(req);
     const now = Date.now();
     const bucket = dailyBuckets.get(ip);
-    if (!bucket || bucket.resetAt <= now) {
+    if (!bucket || isTimestampExpired(bucket.resetAt, now)) {
       dailyBuckets.set(ip, { count: 1, resetAt: now + 60_000 });
       return next();
     }

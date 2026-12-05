@@ -20,6 +20,7 @@ import {
   getSecurityMetricsSnapshot,
   formatPrometheusSecurityMetrics,
   parseSafeCspHosts,
+  CSP_CONNECT_HOSTS,
   buildContentSecurityPolicy,
 } from '../server/security';
 
@@ -444,10 +445,18 @@ test('buildContentSecurityPolicy includes partner/CAPTCHA hosts and rejects unsa
     ['https://cdn.example.com', 'https://*.partner.org']
   );
 
+  assert.ok(CSP_CONNECT_HOSTS.includes("'self'"));
+  assert.ok(CSP_CONNECT_HOSTS.includes('https://www.googletagmanager.com'));
+  assert.ok(CSP_CONNECT_HOSTS.includes('https://www.google-analytics.com'));
+  assert.ok(CSP_CONNECT_HOSTS.includes('https://*.analytics.google.com'));
+  assert.ok(CSP_CONNECT_HOSTS.includes('https://*.uplcm.com'));
+  assert.ok(CSP_CONNECT_HOSTS.includes('https://*.monetag.com'));
+
   withEnv(
     {
       CSP_EXTRA_SCRIPT_HOSTS: 'https://tag.example.net, *, https://bad.com;script-src *',
       CSP_EXTRA_FRAME_HOSTS: 'https://widget.example.org, http://plain.example.org',
+      CSP_EXTRA_CONNECT_HOSTS: 'https://relay.example.com, http://plain-connect.example.org, https://bad-connect.com;connect-src *',
     },
     () => {
       const csp = buildContentSecurityPolicy();
@@ -472,10 +481,13 @@ test('buildContentSecurityPolicy includes partner/CAPTCHA hosts and rejects unsa
       assert.match(csp, /connect-src[^;]*https:\/\/www\.googletagmanager\.com/);
       assert.match(csp, /connect-src[^;]*https:\/\/www\.google-analytics\.com/);
       assert.match(csp, /connect-src[^;]*https:\/\/\*\.analytics\.google\.com/);
+      assert.match(csp, /connect-src[^;]*https:\/\/relay\.example\.com/);
       assert.ok(csp.includes('https://tag.example.net'));
       assert.ok(csp.includes('https://widget.example.org'));
       assert.equal(csp.includes('insecure.test'), false);
       assert.equal(csp.includes('plain.example.org'), false);
+      assert.equal(csp.includes('plain-connect.example.org'), false);
+      assert.equal(csp.includes('bad-connect.com'), false);
       assert.equal(csp.includes('bad.com'), false);
     }
   );

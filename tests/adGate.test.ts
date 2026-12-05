@@ -6972,3 +6972,175 @@ test('53. GA4 G-L1NB0LV3VX setup, event-triggered VIP reward prompt rules, deskt
   assert.ok(premiumSrc.includes("trackGaEvent('vip_code_activated'"));
 });
 
+test('54. Standardized isTimestampExpired usage, centralized CSP_CONNECT_HOSTS, and deduplicated GA4 vip_order_completed tracking', async () => {
+  // 1. trackVipOrderCompleted deduplicates per orderId via Set + sessionStorage and fires for distinct IDs
+  const { trackVipOrderCompleted } = await import('../src/lib/analytics.js');
+  const origWin = (globalThis as any).window;
+  const origSession = (globalThis as any).sessionStorage;
+  const sessionStore = new Map<string, string>();
+  const gaCalls: any[][] = [];
+
+  try {
+    (globalThis as any).window = {
+      gtag: (...args: any[]) => {
+        gaCalls.push(args);
+      },
+    };
+    (globalThis as any).sessionStorage = {
+      getItem: (k: string) => (sessionStore.has(k) ? sessionStore.get(k)! : null),
+      setItem: (k: string, v: string) => {
+        sessionStore.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        sessionStore.delete(k);
+      },
+    };
+
+    const orderA = `ord_test_${Date.now()}_a`;
+    const orderB = `ord_test_${Date.now()}_b`;
+
+    const firstA = trackVipOrderCompleted({
+      orderId: orderA,
+      plan: '6m',
+      months: 6,
+      channel: 'bkash',
+      currency: 'BDT',
+      verificationMethod: 'instant',
+      autoActivated: true,
+      source: 'premium_modal_submit',
+    });
+    const dupA = trackVipOrderCompleted({
+      orderId: orderA,
+      plan: '6m',
+      months: 6,
+      channel: 'bkash',
+      currency: 'BDT',
+      verificationMethod: 'polling',
+      autoActivated: true,
+      source: 'boot_sync',
+    });
+    const firstB = trackVipOrderCompleted({
+      orderId: orderB,
+      plan: '12m',
+      months: 12,
+      channel: 'binance',
+      currency: 'USD',
+      verificationMethod: 'instant',
+      autoActivated: false,
+      source: 'android_tv_gate_submit',
+    });
+
+    assert.equal(firstA, true);
+    assert.equal(dupA, false);
+    assert.equal(firstB, true);
+    assert.equal(gaCalls.length, 2);
+    assert.deepEqual(gaCalls[0], [
+      'event',
+      'vip_order_completed',
+      {
+        transaction_id: orderA,
+        plan: '6m',
+        months: 6,
+        channel: 'bkash',
+        currency: 'BDT',
+        verification_method: 'instant',
+        auto_activated: true,
+        source: 'premium_modal_submit',
+      },
+    ]);
+    assert.deepEqual(gaCalls[1], [
+      'event',
+      'vip_order_completed',
+      {
+        transaction_id: orderB,
+        plan: '12m',
+        months: 12,
+        channel: 'binance',
+        currency: 'USD',
+        verification_method: 'instant',
+        auto_activated: false,
+        source: 'android_tv_gate_submit',
+      },
+    ]);
+    assert.equal(sessionStore.get(`mrs_ga_vip_order_completed_${orderA}`), '1');
+  } finally {
+    (globalThis as any).window = origWin;
+    (globalThis as any).sessionStorage = origSession;
+  }
+
+  // 2. PremiumModal, AndroidTvVipGate, and App boot sync wire vip_order_completed tracking
+  const premiumSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/PremiumModal.tsx'), 'utf8');
+  const tvGateSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/AndroidTvVipGate.tsx'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.ok(premiumSrc.includes('trackVipOrderCompleted('));
+  assert.ok(tvGateSrc.includes('trackVipOrderCompleted('));
+  assert.ok(tvGateSrc.includes("trackGaEvent('vip_code_activated'"));
+  assert.ok(appSrc.includes('trackVipOrderCompleted('));
+  assert.ok(appSrc.includes("source: 'boot_auto_claim'"));
+
+  // 3. Backend & frontend mrsVip.js exported isTimestampExpired & getCachedEntitlement behavior
+  const origLocalStorage = (globalThis as any).localStorage;
+  const lsMap = new Map<string, string>();
+  try {
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => (lsMap.has(k) ? lsMap.get(k)! : null),
+      setItem: (k: string, v: string) => lsMap.set(k, String(v)),
+      removeItem: (k: string) => lsMap.delete(k),
+    };
+    const mrsVipJs = await import('../server/mrs-iptv-backend/frontend/mrsVip.js');
+    const nowMs = Date.now();
+    assert.equal(mrsVipJs.isTimestampExpired(nowMs - 1000, nowMs), true);
+    assert.equal(mrsVipJs.isTimestampExpired(nowMs + 60_000, nowMs), false);
+
+    lsMap.set(
+      'mrs_vip_entitlement',
+      JSON.stringify({
+        plan: '1m',
+        planLabel: '1 Month',
+        expiresAt: new Date(nowMs - 5000).toISOString(),
+        token: 'expired-tok',
+      })
+    );
+    assert.equal(mrsVipJs.getCachedEntitlement(), null);
+
+    const futureIso = new Date(nowMs + 120_000).toISOString();
+    lsMap.set(
+      'mrs_vip_entitlement',
+      JSON.stringify({
+        plan: '1m',
+        planLabel: '1 Month',
+        expiresAt: futureIso,
+        token: 'active-tok',
+      })
+    );
+    const cached = mrsVipJs.getCachedEntitlement();
+    assert.ok(cached && cached.active === true && cached.token === 'active-tok');
+  } finally {
+    (globalThis as any).localStorage = origLocalStorage;
+  }
+
+  // 4. Standardized isTimestampExpired across server and client modules + centralized CSP_CONNECT_HOSTS
+  const filesUsingTimestampExpired = [
+    'server/security.ts',
+    'server/adsRouter.ts',
+    'server/m3uChecker.ts',
+    'server/ai.ts',
+    'server/livecheck/pipeline.ts',
+    'server/mrs-iptv-backend/src/checkoutShield.js',
+    'server/mrs-iptv-backend/src/internal.js',
+    'server/mrs-iptv-backend/src/redeem.js',
+    'server/mrs-iptv-backend/src/db.js',
+    'src/lib/mrsVip.ts',
+    'server/mrs-iptv-backend/frontend/mrsVip.js',
+  ];
+  for (const relPath of filesUsingTimestampExpired) {
+    const src = fs.readFileSync(path.join(process.cwd(), relPath), 'utf8');
+    assert.ok(src.includes('isTimestampExpired('), `${relPath} should use centralized isTimestampExpired`);
+  }
+
+  const securitySrc = fs.readFileSync(path.join(process.cwd(), 'server/security.ts'), 'utf8');
+  assert.ok(securitySrc.includes('export const CSP_CONNECT_HOSTS = ['));
+  assert.ok(securitySrc.includes('...CSP_CONNECT_HOSTS,'));
+});
+
+

@@ -3,6 +3,7 @@ import net from "node:net";
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import { beginAiPriorityWindow, endAiPriorityWindow } from "./livecheck/pipeline.js";
 import { validateSsrfTargetAsync, safeFetchWithSsrfGuard } from "./security.js";
+import { isTimestampExpired } from "../src/lib/timestampHelper.js";
 
 dns.setDefaultResultOrder("ipv4first");
 net.setDefaultAutoSelectFamilyAttemptTimeout?.(400);
@@ -78,7 +79,7 @@ const GEMINI_DNS_WARMUP_TTL_MS = 50_000;
 
 export async function warmupGeminiDnsIpv4(force = false) {
   const now = Date.now();
-  if (!force && now - lastGeminiDnsWarmupAt < GEMINI_DNS_WARMUP_TTL_MS) {
+  if (!force && lastGeminiDnsWarmupAt > 0 && !isTimestampExpired(lastGeminiDnsWarmupAt + GEMINI_DNS_WARMUP_TTL_MS, now)) {
     return;
   }
   try {

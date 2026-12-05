@@ -96,7 +96,7 @@ export function endAiPriorityWindow() {
 }
 
 async function waitIfAiActive() {
-  while (activeAiCalls > 0 && Date.now() < aiPriorityUntil) {
+  while (activeAiCalls > 0 && !isTimestampExpired(aiPriorityUntil)) {
     await sleepMs(250);
   }
 }
@@ -1058,7 +1058,7 @@ export function startScheduler(
     progress.lastRunStart = nowMs();
     try {
       const t = nowMs();
-      if (t - lastSchedulerSync > 30 * 60000) {
+      if (lastSchedulerSync === 0 || isTimestampExpired(lastSchedulerSync + 30 * 60000, t)) {
         lastSchedulerSync = t;
         progress.lastSync = t;
         try {

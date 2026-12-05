@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { config } from './config.js';
+import { isTimestampExpired, parseTimestampMs } from '../../../src/lib/timestampHelper.js';
 
 const CHALLENGE_TTL_MS = 10 * 60 * 1000;
 const usedChallengeIds = new Map();
@@ -7,7 +8,7 @@ const usedChallengeIds = new Map();
 function pruneUsedChallenges(now = Date.now()) {
   if (usedChallengeIds.size < 50) return;
   for (const [jti, exp] of usedChallengeIds.entries()) {
-    if (exp <= now) usedChallengeIds.delete(jti);
+    if (isTimestampExpired(exp, now)) usedChallengeIds.delete(jti);
   }
 }
 
@@ -182,7 +183,8 @@ export async function verifyCheckoutSubmission(body = {}, ip = '') {
     }
 
     const now = Date.now();
-    if (!payload?.jti || !payload?.nonce || !payload?.exp || now > Number(payload.exp)) {
+    const parsedExpMs = parseTimestampMs(payload?.exp);
+    if (!payload?.jti || !payload?.nonce || !Number.isFinite(parsedExpMs) || isTimestampExpired(parsedExpMs, now)) {
       return { ok: false, status: 400, code: 'challenge_expired', message: 'Security challenge expired. Please try submitting again.' };
     }
 

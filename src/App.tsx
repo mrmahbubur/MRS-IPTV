@@ -31,6 +31,7 @@ import { LegalPolicyModal } from './components/LegalPolicyModal';
 import { getStoredAdFreeState, getDeviceId } from './lib/codes';
 import { 
   configure as configureMrsVip, 
+  getLastOrderId,
   refreshEntitlement, 
   syncPendingOrderVip,
   getCachedEntitlement 
@@ -57,7 +58,7 @@ import {
   DailyGateTrigger,
   DailyPassState,
 } from './lib/dailyAdGate';
-import { trackGaEvent, trackGaPageView } from './lib/analytics';
+import { trackGaEvent, trackGaPageView, trackVipOrderCompleted } from './lib/analytics';
 import { canPromptRewardedVipOnEvent, isVipChannel } from './lib/channelVip';
 
 
@@ -556,12 +557,26 @@ export default function App() {
     refreshEntitlement().catch(() => {});
     syncPendingOrderVip().then((res) => {
       if (res.claimed && res.entitlement) {
+        const claimedMonths = Number(String(res.order?.plan || '1m').replace('m', '')) || 1;
+        trackVipOrderCompleted({
+          orderId: res.order?.orderId || getLastOrderId(),
+          plan: res.order?.plan || res.entitlement.plan,
+          months: claimedMonths,
+          channel: res.order?.channel,
+          verificationMethod: res.order?.verificationMethod || 'auto_activate',
+          autoActivated: true,
+          source: 'boot_sync',
+        });
+        trackGaEvent('vip_code_activated', {
+          duration_months: claimedMonths,
+          source: 'boot_auto_claim',
+        });
         setAdFreeState({
           isActive: true,
           isAdFree: true,
           activatedAt: res.order?.autoActivatedAt || new Date().toISOString(),
           expiryDate: res.entitlement.expiresAt || '',
-          durationMonths: Number(String(res.order?.plan || '1m').replace('m', '')) || 1,
+          durationMonths: claimedMonths,
           code: 'SERVER_VERIFIED',
           deviceId: getDeviceId()
         });

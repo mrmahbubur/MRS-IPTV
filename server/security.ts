@@ -161,9 +161,9 @@ export function logSecurityEvent(
 
 // Clean up expired threat scores periodically (every 10 minutes)
 setInterval(() => {
-  const cutoff = Date.now() - 60 * 60 * 1000;
+  const now = Date.now();
   for (const [ip, item] of ipThreatScores.entries()) {
-    if (item.lastViolation < cutoff) {
+    if (isTimestampExpired(item.lastViolation + 60 * 60 * 1000, now)) {
       ipThreatScores.delete(ip);
     }
   }
@@ -190,71 +190,83 @@ export function parseSafeCspHosts(raw?: string): string[] {
   return valid;
 }
 
+export const CSP_MONETAG_HOSTS = [
+  'https://uplcm.com',
+  'https://*.uplcm.com',
+  'https://monetag.com',
+  'https://*.monetag.com',
+] as const;
+
+export const CSP_GOOGLE_TAG_HOSTS = [
+  'https://www.googletagmanager.com',
+  'https://*.googletagmanager.com',
+  'https://www.google-analytics.com',
+  'https://*.google-analytics.com',
+] as const;
+
+export const CSP_SCRIPT_HOSTS = [
+  "'self'",
+  "'unsafe-inline'",
+  "'unsafe-eval'",
+  'blob:',
+  'https://apis.google.com',
+  'https://www.gstatic.com',
+  ...CSP_GOOGLE_TAG_HOSTS,
+  'https://*.firebaseapp.com',
+  ...CSP_MONETAG_HOSTS,
+  'https://challenges.cloudflare.com',
+  'https://js.hcaptcha.com',
+  'https://*.hcaptcha.com',
+] as const;
+
+export const CSP_FRAME_HOSTS = [
+  "'self'",
+  'https://accounts.google.com',
+  'https://www.googletagmanager.com',
+  'https://*.firebaseapp.com',
+  ...CSP_MONETAG_HOSTS,
+  'https://challenges.cloudflare.com',
+  'https://*.hcaptcha.com',
+] as const;
+
+export const CSP_CONNECT_HOSTS = [
+  "'self'",
+  'blob:',
+  'https:',
+  'http:',
+  'wss:',
+  'ws:',
+  ...CSP_GOOGLE_TAG_HOSTS,
+  'https://*.analytics.google.com',
+  ...CSP_MONETAG_HOSTS,
+] as const;
+
 export function buildContentSecurityPolicy(): string {
-  const baseScriptHosts = [
-    "'self'",
-    "'unsafe-inline'",
-    "'unsafe-eval'",
-    'blob:',
-    'https://apis.google.com',
-    'https://www.gstatic.com',
-    'https://www.googletagmanager.com',
-    'https://*.googletagmanager.com',
-    'https://www.google-analytics.com',
-    'https://*.google-analytics.com',
-    'https://*.firebaseapp.com',
-    'https://uplcm.com',
-    'https://*.uplcm.com',
-    'https://monetag.com',
-    'https://*.monetag.com',
-    'https://challenges.cloudflare.com',
-    'https://js.hcaptcha.com',
-    'https://*.hcaptcha.com',
+  const scriptHosts = [
+    ...CSP_SCRIPT_HOSTS,
     ...parseSafeCspHosts(process.env.CSP_EXTRA_SCRIPT_HOSTS),
   ];
 
-  const baseFrameHosts = [
-    "'self'",
-    'https://accounts.google.com',
-    'https://www.googletagmanager.com',
-    'https://*.firebaseapp.com',
-    'https://uplcm.com',
-    'https://*.uplcm.com',
-    'https://monetag.com',
-    'https://*.monetag.com',
-    'https://challenges.cloudflare.com',
-    'https://*.hcaptcha.com',
+  const frameHosts = [
+    ...CSP_FRAME_HOSTS,
     ...parseSafeCspHosts(process.env.CSP_EXTRA_FRAME_HOSTS),
   ];
 
-  const baseConnectHosts = [
-    "'self'",
-    'blob:',
-    'https:',
-    'http:',
-    'wss:',
-    'ws:',
-    'https://www.googletagmanager.com',
-    'https://*.googletagmanager.com',
-    'https://www.google-analytics.com',
-    'https://*.google-analytics.com',
-    'https://*.analytics.google.com',
-    'https://uplcm.com',
-    'https://*.uplcm.com',
-    'https://monetag.com',
-    'https://*.monetag.com',
+  const connectHosts = [
+    ...CSP_CONNECT_HOSTS,
+    ...parseSafeCspHosts(process.env.CSP_EXTRA_CONNECT_HOSTS),
   ];
 
   return [
     "default-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:",
-    `script-src ${Array.from(new Set(baseScriptHosts)).join(' ')}`,
+    `script-src ${Array.from(new Set(scriptHosts)).join(' ')}`,
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' data: https://fonts.gstatic.com",
     "img-src 'self' data: blob: https: http:",
     "media-src 'self' data: blob: https: http:",
     "worker-src 'self' blob:",
-    `connect-src ${Array.from(new Set(baseConnectHosts)).join(' ')}`,
-    `frame-src ${Array.from(new Set(baseFrameHosts)).join(' ')}`,
+    `connect-src ${Array.from(new Set(connectHosts)).join(' ')}`,
+    `frame-src ${Array.from(new Set(frameHosts)).join(' ')}`,
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self' https: mailto:"
@@ -735,7 +747,7 @@ export function getRateLimiterTelemetry(): RateLimiterMetricsSnapshot[] {
     let activeTrackedTokens = 0;
     if (state.buckets) {
       for (const bucket of state.buckets.values()) {
-        const activeCount = bucket.tokens.filter((t) => now - t < state.windowMs).length;
+        const activeCount = bucket.tokens.filter((t) => !isTimestampExpired(t + state.windowMs, now)).length;
         if (activeCount > 0) {
           activeBuckets++;
           activeTrackedTokens += activeCount;
@@ -781,7 +793,7 @@ export function createSlidingWindowLimiter(options: {
   setInterval(() => {
     const now = Date.now();
     for (const [key, bucket] of buckets.entries()) {
-      bucket.tokens = bucket.tokens.filter(t => now - t < options.windowMs);
+      bucket.tokens = bucket.tokens.filter(t => !isTimestampExpired(t + options.windowMs, now));
       if (bucket.tokens.length === 0) {
         buckets.delete(key);
       }
@@ -800,7 +812,7 @@ export function createSlidingWindowLimiter(options: {
     }
 
     // Filter tokens within window
-    bucket.tokens = bucket.tokens.filter(t => now - t < options.windowMs);
+    bucket.tokens = bucket.tokens.filter(t => !isTimestampExpired(t + options.windowMs, now));
 
     if (bucket.tokens.length >= options.maxRequests) {
       telemetryState.totalRequestsBlocked++;

@@ -26,7 +26,7 @@ import { useRealtimeVipCountdown } from '../lib/adSystem';
 import { useAdGate } from '../lib/useAdGate';
 import { CaptchaChallengeWidget } from './CaptchaChallengeWidget';
 import { WatchAdVipButton } from './WatchAdVipButton';
-import { trackGaEvent } from '../lib/analytics';
+import { trackGaEvent, trackVipOrderCompleted } from '../lib/analytics';
 
 interface PremiumModalProps {
   isOpen: boolean;
@@ -435,6 +435,20 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
         currency: currencyTab,
       });
 
+      const orderCurrency = currencyTab === 'bd' ? 'BDT' : 'USD';
+      if (order.status === 'verified') {
+        trackVipOrderCompleted({
+          orderId: order.orderId,
+          plan: order.plan || planFromMonths(selectedMonths),
+          months: selectedMonths,
+          channel: mappedChannel,
+          currency: orderCurrency,
+          verificationMethod: order.verificationMethod || 'instant',
+          autoActivated: Boolean(order.autoActivatedAt),
+          source: 'premium_modal_submit',
+        });
+      }
+
       // Start live verification polling if still pending
       if (order.status === 'pending') {
         waitForVerification(order.orderId, {
@@ -452,8 +466,24 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
               autoActivateAt: latest.autoActivateAt || prev.autoActivateAt,
               autoActivatedAt: latest.autoActivatedAt || prev.autoActivatedAt
             } : null);
+            if (latest.status === 'verified') {
+              trackVipOrderCompleted({
+                orderId: order.orderId,
+                plan: latest.plan || planFromMonths(selectedMonths),
+                months: selectedMonths,
+                channel: mappedChannel,
+                currency: orderCurrency,
+                verificationMethod: latest.verificationMethod || 'polling',
+                autoActivated: Boolean(latest.autoActivatedAt),
+                source: 'premium_modal_verified',
+              });
+            }
             if (latest.status === 'verified' && latest.autoActivatedAt) {
               claimAutoActivatedOrder(order.orderId).then(async (ent) => {
+                trackGaEvent('vip_code_activated', {
+                  duration_months: ent.months || selectedMonths,
+                  source: 'auto_claim',
+                });
                 onStateChange({
                   isActive: true,
                   isAdFree: true,

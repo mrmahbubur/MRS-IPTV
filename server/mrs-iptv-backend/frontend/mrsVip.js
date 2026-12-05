@@ -6,6 +6,7 @@
 
 import {
   parseTimestampMs as baseParseTimestampMs,
+  isTimestampExpired as baseIsTimestampExpired,
   getRemainingTimestampSeconds as baseGetRemainingTimestampSeconds,
 } from '../../../src/lib/timestampHelper.js';
 
@@ -195,7 +196,7 @@ export async function waitForVerification(orderId, { onUpdate, intervalMs = 5000
   for (;;) {
     const o = await api(`/api/orders/${encodeURIComponent(orderId)}`);
     onUpdate?.(o);
-    if (o.status !== 'pending' || signal?.aborted || Date.now() - t0 > timeoutMs) return o;
+    if (o.status !== 'pending' || signal?.aborted || isTimestampExpired(t0 + timeoutMs)) return o;
     await new Promise((r) => setTimeout(r, intervalMs));
   }
 }
@@ -213,6 +214,18 @@ export function parseTimestampMs(tsOrIso) {
   return baseParseTimestampMs(tsOrIso);
 }
 
+export function isTimestampExpired(tsOrIso, nowMs = Date.now()) {
+  const shared = typeof window !== 'undefined' ? window.MRS_ENTITLEMENT : null;
+  if (shared && typeof shared.isTimestampExpired === 'function') {
+    return Boolean(shared.isTimestampExpired(tsOrIso, nowMs));
+  }
+  if (arguments.length < 2 && shared && typeof shared.getRemainingTimestampSeconds === 'function') {
+    const rem = Number(shared.getRemainingTimestampSeconds(tsOrIso));
+    return !Number.isFinite(rem) || rem <= 0;
+  }
+  return baseIsTimestampExpired(tsOrIso, nowMs);
+}
+
 export function getRemainingTimestampSeconds(tsOrIso) {
   const shared = typeof window !== 'undefined' ? window.MRS_ENTITLEMENT : null;
   if (shared && typeof shared.getRemainingTimestampSeconds === 'function') {
@@ -223,8 +236,14 @@ export function getRemainingTimestampSeconds(tsOrIso) {
 }
 
 export function getCachedEntitlement() {
-  try { const e = JSON.parse(store.get(KEY) || 'null'); return e && getRemainingTimestampSeconds(e.expiresAt) > 0 ? { active: true, ...e } : null; }
-  catch { return null; }
+  try {
+    const e = JSON.parse(store.get(KEY) || 'null');
+    return e && Number.isFinite(parseTimestampMs(e.expiresAt)) && !isTimestampExpired(e.expiresAt)
+      ? { active: true, ...e }
+      : null;
+  } catch {
+    return null;
+  }
 }
 /** Synchronous VIP flag for gating ads / 4K streams. Call refreshEntitlement() on startup to keep it honest. */
 export const isVip = () => !!getCachedEntitlement();

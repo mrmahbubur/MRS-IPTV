@@ -17,6 +17,7 @@ import {
   submitOrder,
 } from '../lib/mrsVip';
 import { CaptchaChallengeWidget } from './CaptchaChallengeWidget';
+import { trackGaEvent, trackVipOrderCompleted } from '../lib/analytics';
 import { AdFreeState } from '../types';
 
 interface AndroidTvVipGateProps {
@@ -110,6 +111,10 @@ export const AndroidTvVipGate: React.FC<AndroidTvVipGateProps> = ({ onActivated 
     try {
       const res = await activateAdFreeCode(code);
       if (res.success && res.state) {
+        trackGaEvent('vip_code_activated', {
+          duration_months: res.state.durationMonths || 1,
+          source: 'android_tv_gate',
+        });
         setSuccessMessage(res.message || 'VIP Access Unlocked Successfully!');
         onActivated(res.state);
         setTimeout(() => {
@@ -158,6 +163,26 @@ export const AndroidTvVipGate: React.FC<AndroidTvVipGateProps> = ({ onActivated 
         status: order.status || 'pending',
         message: order.message,
       });
+      const tvMonths = Number(proofPackage) || 1;
+      const tvCurrency = activePaymentTab === 'bd' ? 'BDT' : 'USD';
+      trackGaEvent('vip_order_submitted', {
+        months: tvMonths,
+        channel: selectedMethod,
+        currency: activePaymentTab,
+        source: 'android_tv_gate',
+      });
+      if (order.status === 'verified') {
+        trackVipOrderCompleted({
+          orderId: order.orderId,
+          plan: order.plan || planFromMonths(proofPackage),
+          months: tvMonths,
+          channel: selectedMethod,
+          currency: tvCurrency,
+          verificationMethod: order.verificationMethod || 'instant',
+          autoActivated: Boolean(order.autoActivatedAt),
+          source: 'android_tv_gate_submit',
+        });
+      }
       setProofCaptchaToken('');
       setProofCaptchaResetKey((k) => k + 1);
       getCheckoutChallenge().then(setProofChallenge).catch(() => {});

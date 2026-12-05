@@ -7,7 +7,7 @@ import { verifyApiKey } from './apiKeys.js';
 import { normalizeEmail } from './validators.js';
 import { generateCodes, stock, addMonths } from './codes.js';
 import { queueActivationEmail } from './mailer.js';
-import { getRemainingTimestampSeconds, parseTimestampMs } from './redeem.js';
+import { getRemainingTimestampSeconds, isTimestampExpired, parseTimestampMs } from './redeem.js';
 
 export function createInternalRouter(channelLookupFn = null) {
   const router = express.Router();
@@ -175,8 +175,10 @@ export function createInternalRouter(channelLookupFn = null) {
 
     // Check expiry
     const orderCreatedMs = parseTimestampMs(order.created_at);
-    const orderAgeMs = Number.isFinite(orderCreatedMs) ? Date.now() - orderCreatedMs : Infinity;
-    if (order.status === 'expired' || orderAgeMs > config.orderTtlMinutes * 60 * 1000 + 300_000) {
+    const orderExpiryMs = Number.isFinite(orderCreatedMs)
+      ? orderCreatedMs + config.orderTtlMinutes * 60 * 1000 + 300_000
+      : NaN;
+    if (order.status === 'expired' || !Number.isFinite(orderExpiryMs) || isTimestampExpired(orderExpiryMs)) {
       return res.status(409).json({ error: { code: 'conflict', message: 'Order has expired. Create a new order.' } });
     }
 

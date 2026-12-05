@@ -431,7 +431,7 @@ export async function waitForVerification(
   for (;;) {
     const o: OrderResponse = await getOrderStatus(orderId);
     onUpdate?.(o);
-    if (o.status !== 'pending' || signal?.aborted || Date.now() - t0 > timeoutMs) return o;
+    if (o.status !== 'pending' || signal?.aborted || isTimestampExpired(t0 + timeoutMs)) return o;
     await new Promise((r) => setTimeout(r, intervalMs));
   }
 }

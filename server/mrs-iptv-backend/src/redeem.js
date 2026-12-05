@@ -65,8 +65,9 @@ export function recordActivationAttempt(key, ok) {
   }
   const now = Date.now();
   const prev = failedAttempts.get(key);
-  const count = !prev || now - prev.firstAt > 15 * 60_000 ? 1 : prev.count + 1;
-  const firstAt = !prev || now - prev.firstAt > 15 * 60_000 ? now : prev.firstAt;
+  const windowExpired = !prev || isTimestampExpired(prev.firstAt + 15 * 60_000, now);
+  const count = windowExpired ? 1 : prev.count + 1;
+  const firstAt = windowExpired ? now : prev.firstAt;
   const lockUntil = count >= 8 ? now + 15 * 60_000 : null;
   failedAttempts.set(key, { count, firstAt, lockUntil });
 }
@@ -1318,7 +1319,7 @@ export function maybeCleanupExpiredRewardArtifacts({
 } = {}) {
   const safeNowMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
   const interval = Math.max(10_000, Number(minIntervalMs) || 5 * 60_000);
-  if (lastRewardArtifactCleanupMs > 0 && safeNowMs - lastRewardArtifactCleanupMs < interval) {
+  if (lastRewardArtifactCleanupMs > 0 && !isTimestampExpired(lastRewardArtifactCleanupMs + interval, safeNowMs)) {
     return null;
   }
   return cleanupExpiredRewardArtifacts({ nowMs: safeNowMs, retentionDays, artifactRetentionDays });

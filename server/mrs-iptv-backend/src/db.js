@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.js';
+import { isTimestampExpired } from '../../../src/lib/timestampHelper.js';
 
 if (config.dbPath !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(config.dbPath)), { recursive: true });
 
@@ -151,7 +152,7 @@ export function repairChannelsTable() {
 let lastRepairAt = 0;
 export function verifyAndRepairDatabase(force = false) {
   if (config.dbPath === ':memory:') return true;
-  if (!force && Date.now() - lastRepairAt < 5000 && isQuickCheckOk()) return true;
+  if (!force && lastRepairAt > 0 && !isTimestampExpired(lastRepairAt + 5000) && isQuickCheckOk()) return true;
   if (isQuickCheckOk()) return true;
 
   lastRepairAt = Date.now();

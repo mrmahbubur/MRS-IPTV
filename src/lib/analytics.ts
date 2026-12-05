@@ -41,3 +41,47 @@ export function trackGaPageView(pagePath: string, pageTitle?: string): void {
     // Ignore GA dispatch errors
   }
 }
+
+const trackedCompletedOrderIds = new Set<string>();
+
+export interface VipOrderCompletedTrackingParams {
+  orderId?: string | null;
+  plan?: string | null;
+  months?: number | null;
+  channel?: string | null;
+  currency?: string | null;
+  verificationMethod?: string | null;
+  autoActivated?: boolean;
+  source?: string | null;
+}
+
+export function trackVipOrderCompleted(params: VipOrderCompletedTrackingParams): boolean {
+  const cleanOrderId = typeof params.orderId === 'string' ? params.orderId.trim() : '';
+  if (cleanOrderId) {
+    if (trackedCompletedOrderIds.has(cleanOrderId)) return false;
+    try {
+      const storageKey = `mrs_ga_vip_order_completed_${cleanOrderId}`;
+      if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(storageKey) === '1') {
+        trackedCompletedOrderIds.add(cleanOrderId);
+        return false;
+      }
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem(storageKey, '1');
+      }
+    } catch {
+      // Ignore sessionStorage restrictions
+    }
+    trackedCompletedOrderIds.add(cleanOrderId);
+  }
+  trackGaEvent('vip_order_completed', {
+    ...(cleanOrderId ? { transaction_id: cleanOrderId } : {}),
+    ...(params.plan ? { plan: params.plan } : {}),
+    ...(typeof params.months === 'number' && Number.isFinite(params.months) ? { months: params.months } : {}),
+    ...(params.channel ? { channel: params.channel } : {}),
+    ...(params.currency ? { currency: params.currency } : {}),
+    ...(params.verificationMethod ? { verification_method: params.verificationMethod } : {}),
+    ...(typeof params.autoActivated === 'boolean' ? { auto_activated: params.autoActivated } : {}),
+    ...(params.source ? { source: params.source } : {}),
+  });
+  return true;
+}
