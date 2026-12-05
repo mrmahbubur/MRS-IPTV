@@ -469,6 +469,9 @@ test('buildContentSecurityPolicy includes partner/CAPTCHA hosts and rejects unsa
       assert.ok(csp.includes('https://www.googletagmanager.com'));
       assert.ok(csp.includes('https://www.google-analytics.com'));
       assert.ok(csp.includes('https://*.analytics.google.com'));
+      assert.match(csp, /connect-src[^;]*https:\/\/www\.googletagmanager\.com/);
+      assert.match(csp, /connect-src[^;]*https:\/\/www\.google-analytics\.com/);
+      assert.match(csp, /connect-src[^;]*https:\/\/\*\.analytics\.google\.com/);
       assert.ok(csp.includes('https://tag.example.net'));
       assert.ok(csp.includes('https://widget.example.org'));
       assert.equal(csp.includes('insecure.test'), false);

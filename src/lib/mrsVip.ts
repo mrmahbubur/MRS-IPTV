@@ -8,7 +8,12 @@ import {
   validateAdFreeActivationRecord,
   validateEntitlementRecord,
   validateSponsorRewardRecord,
+  parseTimestampMs,
+  getRemainingTimestampSeconds,
+  isTimestampExpired,
 } from './rewardEntitlement';
+
+export { parseTimestampMs, getRemainingTimestampSeconds, isTimestampExpired };
 
 // M R S IPTV – VIP Pass & Payment Client SDK (TypeScript)
 // Point API_BASE_URL (or VITE_API_BASE_URL) at your backend deployment URL when hosting the frontend separately.
@@ -489,7 +494,7 @@ export function getCachedEntitlement(): EntitlementData | null {
     const e = JSON.parse(raw);
     const check = validateEntitlementRecord(e, { allowMissingToken: true });
     if (!check.valid) return null;
-    if (e.expiresAt) {
+    if (Number.isFinite(parseTimestampMs(e.expiresAt)) && !isTimestampExpired(e.expiresAt)) {
       return { ...e, active: true };
     }
     return null;
@@ -566,7 +571,7 @@ export function detectClientVipState(): ClientVipStateDetails {
         store.del(KEY);
       } else if (entCheck.valid) {
         hasEntToken = true;
-        if (parsedEnt.expiresAt) {
+        if (Number.isFinite(parseTimestampMs(parsedEnt.expiresAt)) && !isTimestampExpired(parsedEnt.expiresAt)) {
           return {
             isVip: true,
             isPending: false,

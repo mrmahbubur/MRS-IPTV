@@ -13,6 +13,7 @@ import {
   reportAdFunnelEvent,
   syncDailyStatus,
 } from '../lib/dailyAdGate';
+import { trackGaEvent } from '../lib/analytics';
 
 interface DailyAdGateModalProps {
   isOpen: boolean;
@@ -109,6 +110,11 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
       const updated = await completeDailyAdSession(nonce);
       reportAdFunnelEvent('ad_completed', 'daily', targetChannel?.id, trigger);
       reportAdFunnelEvent('continued_to_channel', 'daily', targetChannel?.id, trigger);
+      trackGaEvent('daily_ad_completed', {
+        trigger,
+        ads_done: updated.adsDone,
+        ads_required: updated.adsRequired,
+      });
       setPhase('unlocked');
       setStatusMessage(
         updated.adsDone >= updated.adsRequired
@@ -132,6 +138,7 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
     try {
       const granted = await claimDailyFailAllow(reason);
       reportAdFunnelEvent('continued_to_channel', 'daily', targetChannel?.id, reason);
+      trackGaEvent('daily_ad_fallback_allow_once', { reason });
       setPhase('unlocked');
       setStatusMessage(granted.message);
       window.setTimeout(() => {

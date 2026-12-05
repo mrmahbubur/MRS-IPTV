@@ -6,6 +6,7 @@ import { db, audit, isDatabaseMalformedError, verifyAndRepairDatabase } from '..
 import { parseM3u, normName } from './m3u.js';
 import { checkStream, prewarmDnsHosts, CheckStreamOverrides, CheckStreamResult, PROFILE_USER_AGENTS } from './checker.js';
 import { validateSsrfTargetAsync, safeFetchWithSsrfGuard } from '../security.js';
+import { isTimestampExpired } from '../../src/lib/timestampHelper.js';
 
 const DATA_ROOT = path.resolve(process.cwd(), 'data');
 
@@ -419,7 +420,7 @@ async function readSource(src: PipelineSource): Promise<string> {
         const ttl = rawUrl.includes('skym3u') ? SKYM3U_CACHE_TTL_MS : IPTV_ORG_CACHE_TTL_MS;
         cachedContent = fs.readFileSync(localCandidate, 'utf8');
         if (isHttp && cachedContent.includes('#EXTINF')) {
-          isFresh = Date.now() - stat.mtimeMs < ttl;
+          isFresh = !isTimestampExpired(stat.mtimeMs + ttl);
         }
       } catch {
         cachedContent = '';
@@ -475,7 +476,7 @@ export function invalidateLiveIndex() {
 }
 
 export function getLiveIndex() {
-  if (cachedLiveIndex && Date.now() - cachedIndexAt < 5000) {
+  if (cachedLiveIndex && cachedIndexAt > 0 && !isTimestampExpired(cachedIndexAt + 5000)) {
     return cachedLiveIndex;
   }
   const rows = withDbRepair(() =>

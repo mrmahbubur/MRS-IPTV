@@ -227,6 +227,24 @@ export function buildContentSecurityPolicy(): string {
     ...parseSafeCspHosts(process.env.CSP_EXTRA_FRAME_HOSTS),
   ];
 
+  const baseConnectHosts = [
+    "'self'",
+    'blob:',
+    'https:',
+    'http:',
+    'wss:',
+    'ws:',
+    'https://www.googletagmanager.com',
+    'https://*.googletagmanager.com',
+    'https://www.google-analytics.com',
+    'https://*.google-analytics.com',
+    'https://*.analytics.google.com',
+    'https://uplcm.com',
+    'https://*.uplcm.com',
+    'https://monetag.com',
+    'https://*.monetag.com',
+  ];
+
   return [
     "default-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:",
     `script-src ${Array.from(new Set(baseScriptHosts)).join(' ')}`,
@@ -235,7 +253,7 @@ export function buildContentSecurityPolicy(): string {
     "img-src 'self' data: blob: https: http:",
     "media-src 'self' data: blob: https: http:",
     "worker-src 'self' blob:",
-    "connect-src 'self' blob: https: http: wss: ws: https://www.google-analytics.com https://*.google-analytics.com https://*.analytics.google.com https://uplcm.com https://*.uplcm.com https://monetag.com https://*.monetag.com",
+    `connect-src ${Array.from(new Set(baseConnectHosts)).join(' ')}`,
     `frame-src ${Array.from(new Set(baseFrameHosts)).join(' ')}`,
     "object-src 'none'",
     "base-uri 'self'",
@@ -406,8 +424,11 @@ async function resolveTargetIps(cleanHost: string): Promise<string[]> {
 
   const now = Date.now();
   const cached = ssrfDnsCache.get(cleanHost);
-  if (cached && !isTimestampExpired(cached.expiresAt, now)) {
-    return cached.ips;
+  if (cached) {
+    if (!isTimestampExpired(cached.expiresAt, now)) {
+      return cached.ips;
+    }
+    ssrfDnsCache.delete(cleanHost);
   }
 
   let timer: ReturnType<typeof setTimeout> | undefined;

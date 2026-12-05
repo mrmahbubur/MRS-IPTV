@@ -6946,5 +6946,29 @@ test('53. GA4 G-L1NB0LV3VX setup, event-triggered VIP reward prompt rules, deskt
 
   assert.ok(premiumSrc.includes('initialMonths'));
   assert.ok(premiumSrc.includes('Save 100 TK · Best Value'));
+
+  // 5. Centralized timestamp parsing across both mrsVip utilities & shared DNS cache timestamp checks
+  const mrsVipTsSrc = fs.readFileSync(path.join(process.cwd(), 'src/lib/mrsVip.ts'), 'utf8');
+  const mrsVipJsSrc = fs.readFileSync(path.join(process.cwd(), 'server/mrs-iptv-backend/frontend/mrsVip.js'), 'utf8');
+  const checkerSrc = fs.readFileSync(path.join(process.cwd(), 'server/livecheck/checker.ts'), 'utf8');
+  const pipelineSrc = fs.readFileSync(path.join(process.cwd(), 'server/livecheck/pipeline.ts'), 'utf8');
+  const securitySrc = fs.readFileSync(path.join(process.cwd(), 'server/security.ts'), 'utf8');
+  const dailyModalSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/DailyAdGateModal.tsx'), 'utf8');
+  const watchBtnSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/WatchAdVipButton.tsx'), 'utf8');
+
+  assert.equal(mrsVipJsSrc.includes('Date.parse('), false, 'mrsVip.js should delegate to shared timestampHelper.js');
+  assert.ok(mrsVipJsSrc.includes("timestampHelper.js'"), 'mrsVip.js should import shared timestampHelper.js');
+  assert.ok(mrsVipTsSrc.includes('parseTimestampMs'), 'mrsVip.ts should use centralized parseTimestampMs');
+  assert.ok(mrsVipTsSrc.includes('isTimestampExpired'), 'mrsVip.ts should use centralized isTimestampExpired');
+
+  assert.ok(checkerSrc.includes('getFreshDnsCacheIps'));
+  assert.ok(checkerSrc.includes('isTimestampExpired(cached.expiresAt'));
+  assert.ok(pipelineSrc.includes('isTimestampExpired(stat.mtimeMs + ttl)'));
+  assert.ok(securitySrc.includes('isTimestampExpired(cached.expiresAt, now)'));
+
+  assert.ok(dailyModalSrc.includes("trackGaEvent('daily_ad_completed'"));
+  assert.ok(watchBtnSrc.includes("trackGaEvent('reward_vip_unlocked'"));
+  assert.ok(premiumSrc.includes("trackGaEvent('vip_order_submitted'"));
+  assert.ok(premiumSrc.includes("trackGaEvent('vip_code_activated'"));
 });
 

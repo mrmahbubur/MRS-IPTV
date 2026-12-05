@@ -72,13 +72,23 @@ const DNS_CACHE_TTL_MS = 60_000;
 const DNS_CACHE_MAX_ENTRIES = 1000;
 const dnsResolutionCache = new Map<string, { ips: string[]; expiresAt: number }>();
 
+function getFreshDnsCacheIps(hostname: string, nowMs = Date.now()): string[] | null {
+  const cached = dnsResolutionCache.get(hostname);
+  if (!cached) return null;
+  if (!isTimestampExpired(cached.expiresAt, nowMs)) {
+    return cached.ips;
+  }
+  dnsResolutionCache.delete(hostname);
+  return null;
+}
+
 async function resolvePublicHostIps(hostname: string): Promise<string[]> {
   if (net.isIP(hostname)) return [hostname];
   const key = hostname.toLowerCase();
   const now = Date.now();
-  const cached = dnsResolutionCache.get(key);
-  if (cached && !isTimestampExpired(cached.expiresAt, now)) {
-    return cached.ips;
+  const cachedIps = getFreshDnsCacheIps(key, now);
+  if (cachedIps) {
+    return cachedIps;
   }
   const ips = await Promise.race([
     dns.lookup(hostname, { all: true }).then((rows) => rows.map((r) => r.address)),
@@ -91,7 +101,7 @@ async function resolvePublicHostIps(hostname: string): Promise<string[]> {
       const oldestKey = dnsResolutionCache.keys().next().value;
       if (oldestKey) dnsResolutionCache.delete(oldestKey);
     }
-    dnsResolutionCache.set(key, { ips, expiresAt: now + DNS_CACHE_TTL_MS });
+    dnsResolutionCache.set(key, { ips, expiresAt: Date.now() + DNS_CACHE_TTL_MS });
   }
   return ips;
 }
@@ -99,8 +109,7 @@ async function resolvePublicHostIps(hostname: string): Promise<string[]> {
 export async function prewarmIpv4Host(hostname: string): Promise<void> {
   const cleanHost = String(hostname || '').replace(/^\[|\]$/g, '').trim().toLowerCase();
   if (!cleanHost || cleanHost === 'localhost' || net.isIP(cleanHost)) return;
-  const cached = dnsResolutionCache.get(cleanHost);
-  if (cached && !isTimestampExpired(cached.expiresAt)) return;
+  if (getFreshDnsCacheIps(cleanHost, Date.now())) return;
   try {
     const res = await Promise.race([
       dns.lookup(cleanHost, { family: 4 }),

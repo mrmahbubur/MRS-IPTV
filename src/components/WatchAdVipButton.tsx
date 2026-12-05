@@ -4,6 +4,7 @@ import { useRealtimeVipCountdown } from '../lib/adSystem';
 import { getStoredAdFreeState } from '../lib/codes';
 import { AdFreeState } from '../types';
 import { useAdGate, detectClientVipState } from '../lib/useAdGate';
+import { trackGaEvent } from '../lib/analytics';
 
 export const WatchAdVipIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
   <svg
@@ -147,6 +148,7 @@ export const WatchAdVipButton: React.FC<WatchAdVipButtonProps> = ({
     setIsWatching(true);
     try {
       await rewardApi.startAndWatch();
+      trackGaEvent('reward_vip_unlocked', { source: variant });
       try {
         onRewardedGranted?.(getStoredAdFreeState());
       } catch {}

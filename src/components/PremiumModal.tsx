@@ -26,6 +26,7 @@ import { useRealtimeVipCountdown } from '../lib/adSystem';
 import { useAdGate } from '../lib/useAdGate';
 import { CaptchaChallengeWidget } from './CaptchaChallengeWidget';
 import { WatchAdVipButton } from './WatchAdVipButton';
+import { trackGaEvent } from '../lib/analytics';
 
 interface PremiumModalProps {
   isOpen: boolean;
@@ -428,6 +429,11 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
 
       setOrderSuccess(successData);
       setVerificationStatus(order);
+      trackGaEvent('vip_order_submitted', {
+        months: selectedMonths,
+        channel: paymentChannel,
+        currency: currencyTab,
+      });
 
       // Start live verification polling if still pending
       if (order.status === 'pending') {
@@ -493,6 +499,9 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
       });
 
       if (res.success && res.state) {
+        trackGaEvent('vip_code_activated', {
+          duration_months: res.state.durationMonths || selectedMonths,
+        });
         onStateChange(res.state);
         await finalizeVipActivationReload(res.state.expiryDate);
       }
