@@ -5,18 +5,18 @@ import {
   Bookmark, ChevronRight, ChevronLeft, Play, ShieldCheck,
   Clapperboard, Tv2, Newspaper, Smile, Music2, Globe, LayoutGrid,
   Trophy, Flame, Radio, ArrowRight, Heart, Compass,
-  Search, RefreshCw, Trash2, History
+  Search, RefreshCw, Trash2, History, Crown
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { usePassiveTouchScroll } from '../hooks/usePassiveTouchScroll';
 import { AiPersonalizedRecommendations } from './AiPersonalizedRecommendations';
 import { useRemoteConfig } from '../hooks/useRemoteConfig';
 import { AdBannerUnit } from './AdBannerUnit';
-import { WatchAdVipButton } from './WatchAdVipButton';
 import { getStoredAdFreeState } from '../lib/codes';
 import { useBroadcastTheme } from '../lib/themeSystem';
 import { LegalPolicyModal } from './LegalPolicyModal';
 import { useAdGate } from '../lib/useAdGate';
+import { isVipChannel } from '../lib/channelVip';
 
 function getChannelStatusMeta(
   perf?: { status: 'live' | 'offline'; latency: number; lastChecked: number }
@@ -145,13 +145,6 @@ const ChannelGrid = ({
 
           {title !== 'Search Results' && title !== 'All Categories' && (
             <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
-              {isFreeMode && (
-                <WatchAdVipButton
-                  variant="header"
-                  adFreeState={adFreeState || getStoredAdFreeState()}
-                  onRewardedGranted={onRewardedGranted}
-                />
-              )}
               <div className="flex items-center gap-1 bg-white/[0.04] p-1 rounded-xl">
                 <button
                   type="button"
@@ -179,15 +172,6 @@ const ChannelGrid = ({
             </div>
           )}
         </div>
-
-        {/* Native Sponsor Banner Unit inside Category / Catalog Grid */}
-        <AdBannerUnit
-          placement="catalog-inline"
-          adFreeState={adFreeState || getStoredAdFreeState()}
-          onRewardedGranted={onRewardedGranted}
-          onOpenVipModal={onOpenVipModal}
-          refreshTrigger={title}
-        />
 
         {/* Channel Cards Grid */}
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 gap-3.5 sm:gap-4">
@@ -255,9 +239,16 @@ const ChannelGrid = ({
                     </h4>
                     <div className="flex items-center justify-between text-[11px] text-[#C9D1E0]/80">
                       <span className="truncate font-medium">{channel.category || 'Live TV'}</span>
-                      <span className="text-emerald-400 font-mono text-[10px] font-bold shrink-0 ml-1">
-                        LIVE
-                      </span>
+                      {isVipChannel(channel) && isFreeMode && !adFreeState?.isActive && !adFreeState?.isAdFree ? (
+                        <span className="inline-flex items-center gap-0.5 text-amber-300 font-mono text-[10px] font-bold shrink-0 ml-1">
+                          <Crown className="w-2.5 h-2.5 shrink-0" />
+                          VIP
+                        </span>
+                      ) : (
+                        <span className="text-emerald-400 font-mono text-[10px] font-bold shrink-0 ml-1">
+                          LIVE
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -325,6 +316,7 @@ const HorizontalCategoryRow = ({
   setActiveView,
   performanceData,
   actionButton,
+  showVipBadges = false,
 }: {
   categoryName: string;
   subtitle: string;
@@ -334,6 +326,7 @@ const HorizontalCategoryRow = ({
   setActiveView: (view: string) => void;
   performanceData?: Record<string, { status: 'live' | 'offline'; latency: number; lastChecked: number }>;
   actionButton?: React.ReactNode;
+  showVipBadges?: boolean;
 }) => {
   const rowRef = useRef<HTMLDivElement>(null);
   usePassiveTouchScroll(rowRef);
@@ -435,10 +428,17 @@ const HorizontalCategoryRow = ({
                 <span className="text-[var(--theme-accent,#38BDF8)] font-bold">
                   {String(idx + 1).padStart(2, '0')}
                 </span>
-                <span className={`font-semibold flex items-center gap-1 ${statusMeta.isOffline ? 'text-amber-400/90' : 'text-emerald-400'}`}>
-                  <Radio strokeWidth={1.75} className="w-2.5 h-2.5 shrink-0" />
-                  {statusMeta.label === 'HD' ? 'LIVE' : statusMeta.label}
-                </span>
+                {showVipBadges && isVipChannel(channel) ? (
+                  <span className="font-semibold flex items-center gap-0.5 text-amber-300">
+                    <Crown strokeWidth={1.75} className="w-2.5 h-2.5 shrink-0" />
+                    VIP
+                  </span>
+                ) : (
+                  <span className={`font-semibold flex items-center gap-1 ${statusMeta.isOffline ? 'text-amber-400/90' : 'text-emerald-400'}`}>
+                    <Radio strokeWidth={1.75} className="w-2.5 h-2.5 shrink-0" />
+                    {statusMeta.label === 'HD' ? 'LIVE' : statusMeta.label}
+                  </span>
+                )}
               </div>
 
               <ChannelThumbnail
@@ -1223,6 +1223,7 @@ export const Home: React.FC<HomeProps> = ({
                 onSelectChannel={onSelectChannel}
                 setActiveView={setActiveView}
                 performanceData={performanceData}
+                showVipBadges={isFreeMode && !adFreeState?.isActive && !adFreeState?.isAdFree}
               />
             );
           })}
@@ -1336,8 +1337,14 @@ export const Home: React.FC<HomeProps> = ({
                             <h4 title={channel.name} className="text-xs sm:text-[13px] font-extrabold text-white group-hover:text-[var(--theme-accent,#38BDF8)] transition-colors truncate">
                               {channel.name}
                             </h4>
-                            <p className="text-[11px] text-[#C9D1E0]/80 truncate font-medium">
-                              {channel.category || 'Live IPTV'}
+                            <p className="text-[11px] text-[#C9D1E0]/80 truncate font-medium flex items-center justify-between gap-1">
+                              <span className="truncate">{channel.category || 'Live IPTV'}</span>
+                              {isVipChannel(channel) && isFreeMode && !adFreeState?.isActive && !adFreeState?.isAdFree && (
+                                <span className="inline-flex items-center gap-0.5 text-amber-300 font-mono text-[10px] font-bold shrink-0">
+                                  <Crown className="w-2.5 h-2.5 shrink-0" />
+                                  VIP
+                                </span>
+                              )}
                             </p>
                           </div>
                         </div>

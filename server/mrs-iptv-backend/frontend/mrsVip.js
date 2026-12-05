@@ -199,13 +199,34 @@ export async function waitForVerification(orderId, { onUpdate, intervalMs = 5000
 const KEY = 'mrs_vip_entitlement';
 const save = (e) => store.set(KEY, JSON.stringify({ plan: e.plan, planLabel: e.planLabel, expiresAt: e.expiresAt, token: e.token }));
 
+function parseTimestampMs(tsOrIso) {
+  const shared = typeof window !== 'undefined' ? window.MRS_ENTITLEMENT : null;
+  if (shared && typeof shared.parseTimestampMs === 'function') {
+    const val = Number(shared.parseTimestampMs(tsOrIso));
+    return Number.isFinite(val) ? val : NaN;
+  }
+  if (tsOrIso === null || tsOrIso === undefined || tsOrIso === '') return NaN;
+  if (typeof tsOrIso === 'number') return Number.isFinite(tsOrIso) ? tsOrIso : NaN;
+  if (tsOrIso instanceof Date) {
+    const dms = tsOrIso.getTime();
+    return Number.isFinite(dms) ? dms : NaN;
+  }
+  if (typeof tsOrIso === 'string') {
+    const trimmed = tsOrIso.trim();
+    if (!trimmed) return NaN;
+    const parsed = /^\d{10,16}$/.test(trimmed) ? Number.parseInt(trimmed, 10) : Date.parse(trimmed);
+    return Number.isFinite(parsed) ? parsed : NaN;
+  }
+  return NaN;
+}
+
 function getRemainingTimestampSeconds(tsOrIso) {
   const shared = typeof window !== 'undefined' ? window.MRS_ENTITLEMENT : null;
   if (shared && typeof shared.getRemainingTimestampSeconds === 'function') {
     const val = Number(shared.getRemainingTimestampSeconds(tsOrIso));
     return Number.isFinite(val) ? Math.max(0, val) : 0;
   }
-  const targetMs = typeof tsOrIso === 'number' ? tsOrIso : Date.parse(tsOrIso);
+  const targetMs = parseTimestampMs(tsOrIso);
   if (!Number.isFinite(targetMs)) return 0;
   const diffMs = targetMs - Date.now();
   return diffMs > 0 ? Math.floor(diffMs / 1000) : 0;

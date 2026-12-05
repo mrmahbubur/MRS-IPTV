@@ -13,6 +13,7 @@ import net from 'node:net';
 import { config } from '../mrs-iptv-backend/src/config.js';
 import { isPrivateIpAddress, normalizeIp } from '../clientIp';
 import { isBlockedSsrfTarget } from '../security.js';
+import { isTimestampExpired } from '../../src/lib/timestampHelper.js';
 
 dnsDefault.setDefaultResultOrder('ipv4first');
 net.setDefaultAutoSelectFamilyAttemptTimeout?.(400);
@@ -76,7 +77,7 @@ async function resolvePublicHostIps(hostname: string): Promise<string[]> {
   const key = hostname.toLowerCase();
   const now = Date.now();
   const cached = dnsResolutionCache.get(key);
-  if (cached && cached.expiresAt > now) {
+  if (cached && !isTimestampExpired(cached.expiresAt, now)) {
     return cached.ips;
   }
   const ips = await Promise.race([
@@ -99,7 +100,7 @@ export async function prewarmIpv4Host(hostname: string): Promise<void> {
   const cleanHost = String(hostname || '').replace(/^\[|\]$/g, '').trim().toLowerCase();
   if (!cleanHost || cleanHost === 'localhost' || net.isIP(cleanHost)) return;
   const cached = dnsResolutionCache.get(cleanHost);
-  if (cached && cached.expiresAt > Date.now()) return;
+  if (cached && !isTimestampExpired(cached.expiresAt)) return;
   try {
     const res = await Promise.race([
       dns.lookup(cleanHost, { family: 4 }),

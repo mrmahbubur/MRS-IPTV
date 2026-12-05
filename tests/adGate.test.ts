@@ -6814,3 +6814,137 @@ test('52. Google Tag placement in index.html and consistent ad cooldowns/thresho
   clearFailedCodeAttempts(fakeReq);
   assert.equal(checkBruteForceLock(fakeReq).locked, false);
 });
+
+test('53. GA4 G-L1NB0LV3VX setup, event-triggered VIP reward prompt rules, desktop-only player-below banner, and multi-month VIP expiry upsell', async () => {
+  // 1. index.html configures GA4 G-L1NB0LV3VX inside the single head tag
+  const indexHtml = fs.readFileSync(path.join(process.cwd(), 'index.html'), 'utf8');
+  assert.ok(indexHtml.includes("gtag('config', 'G-L1NB0LV3VX');"), 'index.html should configure G-L1NB0LV3VX');
+  const gtmMatches = indexHtml.match(/googletagmanager\.com\/gtm\.js\?id=GTM-WMDR725B/g) || [];
+  assert.equal(gtmMatches.length, 1, 'Expected single Google tag in index.html');
+
+  // 2. analytics.ts safe GA4 helper behavior
+  const { GA_MEASUREMENT_ID, trackGaEvent, trackGaPageView } = await import('../src/lib/analytics.js');
+  assert.equal(GA_MEASUREMENT_ID, 'G-L1NB0LV3VX');
+
+  const origWin = (globalThis as any).window;
+  try {
+    (globalThis as any).window = {};
+    // Should not throw when gtag is unavailable
+    assert.doesNotThrow(() => trackGaEvent('test_noop'));
+    assert.doesNotThrow(() => trackGaPageView('/home', 'Home'));
+
+    const gaCalls: any[][] = [];
+    (globalThis as any).window = {
+      gtag: (...args: any[]) => {
+        gaCalls.push(args);
+      },
+    };
+    trackGaEvent('vip_channel_locked_tap', { channel_id: 'ch_vip_1' });
+    trackGaPageView('/live', 'Live Directory');
+    assert.deepEqual(gaCalls[0], [
+      'event',
+      'vip_channel_locked_tap',
+      { channel_id: 'ch_vip_1' },
+    ]);
+    assert.deepEqual(gaCalls[1], [
+      'config',
+      'G-L1NB0LV3VX',
+      { page_path: '/live', page_title: 'Live Directory' },
+    ]);
+  } finally {
+    (globalThis as any).window = origWin;
+  }
+
+  // 3. channelVip.ts event-triggered rewarded prompt gating (never on initial_load)
+  const { isVipChannel, isMajorMatchChannel, canPromptRewardedVipOnEvent } = await import('../src/lib/channelVip.js');
+  const vipCh = { id: 'v1', name: 'Star Sports VIP', category: 'Sports', vipOnly: true };
+  const matchCh = {
+    id: 'm1',
+    name: 'T Sports HD',
+    category: 'Sports',
+    matchSnippet: { teams: 'BAN vs IND', score: '210/4', eventStage: 'Live' },
+  };
+  const newsCh = { id: 'n1', name: 'Channel 24 News', category: 'News' };
+
+  assert.equal(isVipChannel(vipCh), true);
+  assert.equal(isVipChannel(newsCh), false);
+  assert.equal(isMajorMatchChannel(matchCh), true);
+  assert.equal(isMajorMatchChannel(newsCh), false);
+
+  assert.equal(
+    canPromptRewardedVipOnEvent({
+      reason: 'initial_load',
+      isFreeMode: true,
+      isVipActive: false,
+      rewardAvailable: true,
+      channel: matchCh,
+      watchedMs: 120_000,
+    }),
+    false
+  );
+  assert.equal(
+    canPromptRewardedVipOnEvent({
+      reason: 'vip_channel',
+      isFreeMode: true,
+      isVipActive: false,
+      rewardAvailable: true,
+      channel: vipCh,
+    }),
+    true
+  );
+  assert.equal(
+    canPromptRewardedVipOnEvent({
+      reason: 'major_match_finished',
+      isFreeMode: true,
+      isVipActive: false,
+      rewardAvailable: true,
+      channel: matchCh,
+      watchedMs: 5_000,
+    }),
+    false
+  );
+  assert.equal(
+    canPromptRewardedVipOnEvent({
+      reason: 'major_match_finished',
+      isFreeMode: true,
+      isVipActive: false,
+      rewardAvailable: true,
+      channel: matchCh,
+      watchedMs: 30_000,
+    }),
+    true
+  );
+  assert.equal(
+    canPromptRewardedVipOnEvent({
+      reason: 'major_match_finished',
+      isFreeMode: true,
+      isVipActive: true,
+      rewardAvailable: true,
+      channel: matchCh,
+      watchedMs: 30_000,
+    }),
+    false
+  );
+
+  // 4. Verify desktop-only static player-below unit, zero unprompted App.tsx ad timers, and multi-month savings in expiry notices & PremiumModal
+  const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
+  const adBannerSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/AdBannerUnit.tsx'), 'utf8');
+  const playerSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/VideoPlayer.tsx'), 'utf8');
+  const premiumSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/PremiumModal.tsx'), 'utf8');
+
+  assert.equal(appSrc.includes('ModernAdModal'), false, 'Unprompted 5-min ModernAdModal should be removed');
+  assert.equal(appSrc.includes('HourlyAdReminderOverlay'), false, 'Unprompted HourlyAdReminderOverlay should be removed');
+  assert.ok(appSrc.includes('RewardVipPromptModal'));
+  assert.ok(appSrc.includes('Save 10 TK on 2M · Save 50 TK on 6M · Save 100 TK on 12M VIP Passes.'));
+  assert.ok(appSrc.includes('openVipModal(6)'));
+
+  assert.ok(adBannerSrc.includes("placement === 'player-below'"));
+  assert.ok(adBannerSrc.includes('isDesktopViewport'));
+  assert.ok(adBannerSrc.includes('hidden lg:flex'));
+  assert.ok(playerSrc.includes('placement="player-below"'));
+  assert.ok(playerSrc.includes('hidden lg:flex justify-center'));
+
+  assert.ok(premiumSrc.includes('initialMonths'));
+  assert.ok(premiumSrc.includes('Save 100 TK · Best Value'));
+});
+

@@ -65,6 +65,18 @@ export const AdBannerUnit: React.FC<AdBannerUnitProps> = ({
   const remoteConfig = useRemoteConfig();
   const { isFreeMode, isVipLocked, adConfig } = useAdGate();
   const clientVip = detectClientVipState();
+  const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.innerWidth >= 1024;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const updateViewport = () => setIsDesktopViewport(window.innerWidth >= 1024);
+    updateViewport();
+    window.addEventListener('resize', updateViewport);
+    return () => window.removeEventListener('resize', updateViewport);
+  }, []);
 
   const isVip = isVipLocked || clientVip.isVip || clientVip.isLocked || Boolean(adFreeState?.isActive);
   const canRenderAds =
@@ -74,7 +86,7 @@ export const AdBannerUnit: React.FC<AdBannerUnitProps> = ({
     Boolean(adConfig.monetag?.showRegularAds) &&
     remoteConfig.adsConfig.enabled &&
     placement !== 'player-overlay' &&
-    placement !== 'player-below';
+    (placement !== 'player-below' || isDesktopViewport);
 
   const items: ResolvedBannerItem[] = useMemo(() => {
     if (!adConfig.monetag?.showRegularAds) return [];
@@ -152,10 +164,13 @@ export const AdBannerUnit: React.FC<AdBannerUnitProps> = ({
 
   if (!canRenderAds || isDismissed || !activeItem) return null;
 
-  // Reserved CLS-free size box: Desktop 728x90, Mobile 320x50
-  const reservedSizeClasses = compact
-    ? 'w-[320px] max-w-full h-[50px]'
-    : 'w-[320px] h-[50px] md:w-[728px] md:h-[90px] max-w-full';
+  // Reserved CLS-free size box: Desktop 728x90 (or static desktop-only below-player unit), Mobile 320x50
+  const reservedSizeClasses =
+    placement === 'player-below'
+      ? 'hidden lg:flex w-[728px] max-w-full h-[90px] static'
+      : compact
+        ? 'w-[320px] max-w-full h-[50px]'
+        : 'w-[320px] h-[50px] md:w-[728px] md:h-[90px] max-w-full';
 
   if (adConfig.testMode) {
     return (

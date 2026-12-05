@@ -30,6 +30,9 @@ export interface Channel {
   global?: boolean;
   accentColor?: string;
   resolution?: string;
+  vipOnly?: boolean;
+  isVipOnly?: boolean;
+  requiresVip?: boolean;
   matchSnippet?: {
     teams?: string;
     score?: string;

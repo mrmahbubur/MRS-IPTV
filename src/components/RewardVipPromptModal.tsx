@@ -1,0 +1,139 @@
+import React, { useEffect } from 'react';
+import { Crown, Lock, Sparkles, Trophy, X } from 'lucide-react';
+import { AdFreeState, Channel } from '../types';
+import { useAdGate, detectClientVipState } from '../lib/useAdGate';
+import { WatchAdVipButton } from './WatchAdVipButton';
+import { trackGaEvent } from '../lib/analytics';
+
+interface RewardVipPromptModalProps {
+  isOpen: boolean;
+  reason: 'vip_channel' | 'major_match_finished';
+  channel: Channel | null;
+  adFreeState: AdFreeState;
+  onClose: () => void;
+  onRewardedGranted: (state: AdFreeState) => void;
+  onOpenVipModal: (initialMonths?: 1 | 2 | 6 | 12) => void;
+}
+
+export const RewardVipPromptModal: React.FC<RewardVipPromptModalProps> = ({
+  isOpen,
+  reason,
+  channel,
+  adFreeState,
+  onClose,
+  onRewardedGranted,
+  onOpenVipModal,
+}) => {
+  const { isFreeMode, isVipLocked, adConfig } = useAdGate();
+  const clientVip = detectClientVipState();
+  const effectiveVip = isVipLocked || clientVip.isVip || clientVip.isLocked || Boolean(adFreeState?.isActive);
+  const isRewardAvailable = Boolean(
+    adConfig.monetag?.rewardedEnabled || adConfig.rewards?.anyRewardedAvailable
+  );
+
+  useEffect(() => {
+    if (!isOpen) return;
+    trackGaEvent('reward_vip_prompt_shown', {
+      trigger_reason: reason,
+      channel_name: channel?.name || 'unknown',
+    });
+  }, [isOpen, reason, channel?.name]);
+
+  if (!isOpen || !isFreeMode || effectiveVip) return null;
+
+  const isLockedChannel = reason === 'vip_channel';
+
+  return (
+    <div
+      className="fixed inset-0 z-[136] flex items-center justify-center p-4 bg-[#050816]/85 backdrop-blur-md"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="reward-vip-prompt-title"
+    >
+      <div className="relative w-full max-w-md rounded-2xl bg-[#0C1228] border border-amber-400/45 shadow-[0_24px_70px_rgba(0,0,0,0.9)] overflow-hidden text-white">
+        <div className="p-5 sm:p-6 space-y-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-11 h-11 rounded-xl bg-amber-500/15 border border-amber-400/45 flex items-center justify-center shrink-0">
+                {isLockedChannel ? (
+                  <Lock className="w-5 h-5 text-amber-400" />
+                ) : (
+                  <Trophy className="w-5 h-5 text-amber-400" />
+                )}
+              </div>
+              <div className="min-w-0">
+                <p className="text-[10px] font-mono uppercase tracking-wider text-amber-300 font-bold">
+                  {isLockedChannel ? 'VIP Channel Access' : 'Post-Match Free VIP Offer'}
+                </p>
+                <h2 id="reward-vip-prompt-title" className="text-base sm:text-lg font-black text-white truncate">
+                  {isLockedChannel
+                    ? channel?.name || 'VIP Broadcast Channel'
+                    : 'Watch Ad-Free for 1 Hour'}
+                </h2>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              aria-label="Close VIP prompt"
+              onClick={onClose}
+              className="w-9 h-9 rounded-lg flex items-center justify-center text-white/60 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4 shrink-0" />
+            </button>
+          </div>
+
+          <p className="text-xs sm:text-sm text-[#C9D1E0] leading-relaxed">
+            {isLockedChannel
+              ? `Unlock ${channel?.name || 'this VIP channel'} and remove all ads for 60 minutes by watching one short rewarded ad, or upgrade to a VIP pass.`
+              : `Hope you enjoyed ${channel?.name || 'the match'}! Watch one short rewarded ad to unlock 1 hour of zero-ad VIP streaming for your next broadcast.`}
+          </p>
+
+          <div className="rounded-xl bg-white/[0.04] border border-white/10 p-3 flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <Sparkles className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span className="text-[#C9D1E0] truncate">
+                Multi-month VIP saves up to <strong className="text-amber-300">100 TK</strong> (6M saves 50 TK)
+              </span>
+            </div>
+          </div>
+
+          <div className="space-y-2.5 pt-1">
+            {isRewardAvailable && (
+              <WatchAdVipButton
+                variant="hero"
+                className="w-full"
+                adFreeState={adFreeState}
+                onRewardedGranted={(newState) => {
+                  trackGaEvent('reward_vip_unlocked', { trigger_reason: reason });
+                  onRewardedGranted(newState);
+                }}
+              />
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                trackGaEvent('vip_modal_opened', { source: `reward_prompt_${reason}` });
+                onClose();
+                onOpenVipModal(6);
+              }}
+              className="mrs-free-upsell w-full min-h-[44px] px-4 py-2.5 rounded-xl btn-premium-primary text-white font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <Crown className="w-4 h-4 text-amber-300 shrink-0" />
+              <span>Go VIP · Save up to 100 TK</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-full min-h-[38px] py-2 rounded-lg text-xs font-semibold text-[#C9D1E0] hover:text-white hover:bg-white/5 transition-colors cursor-pointer"
+            >
+              Maybe later
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

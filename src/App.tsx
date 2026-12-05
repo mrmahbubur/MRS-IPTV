@@ -1,4 +1,4 @@
-import React, { useState, useEffect, Suspense, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, Suspense, useMemo, useCallback, useRef } from 'react';
 import { RefreshCw, Radio, X, Maximize, SkipBack, SkipForward } from 'lucide-react';
 import { Channel } from './types';
 
@@ -16,9 +16,8 @@ import { SmartTvPlayer } from './components/SmartTvPlayer';
 import { MinimalTvPlayer } from './components/MinimalTvPlayer';
 import { PremiumModal } from './components/PremiumModal';
 import { ReferralModal } from './components/ReferralModal';
-import { ModernAdModal } from './components/ModernAdModal';
 import { RewardedAdInterstitial } from './components/RewardedAdInterstitial';
-import { HourlyAdReminderOverlay } from './components/HourlyAdReminderOverlay';
+import { RewardVipPromptModal } from './components/RewardVipPromptModal';
 import { MonetagAdManager } from './components/MonetagAdManager';
 import { WatchAdVipButton } from './components/WatchAdVipButton';
 import { AiCopilotView } from './components/AiCopilotView';
@@ -34,10 +33,8 @@ import {
   configure as configureMrsVip, 
   refreshEntitlement, 
   syncPendingOrderVip,
-  isVip,
   getCachedEntitlement 
 } from './lib/mrsVip';
-import { canTriggerInterstitialAd } from './lib/adSystem';
 import {
   cleanupExpiredOrRevokedRewardArtifacts,
   consumeRewardJustUnlockedFlag,
@@ -46,13 +43,13 @@ import { handleIncomingReferral, sendReferralHeartbeat, syncReferralVipReward } 
 import { AdFreeState } from './types';
 import { applyEPGToChannels } from './lib/epg';
 import { useSpatialNavigation } from './useSpatialNavigation';
-import { normalizeChannelsList, getExactChannelCategory } from './lib/channelCategorizer';
+import { normalizeChannelsList } from './lib/channelCategorizer';
 import { shouldAutoOpenAndroidTvMode, setTvModeExited, isAndroidTvDevice, isMobileDevice } from './lib/screenDimensions';
 import { AndroidTvVipGate } from './components/AndroidTvVipGate';
 import { setBackendDetectedCountry } from './lib/geoChannelNumbering';
 import { useRemoteConfig } from './hooks/useRemoteConfig';
 import { useBroadcastTheme } from './lib/themeSystem';
-import { useAdGate, getAdGateState, getAdRuntimeConfig } from './lib/useAdGate';
+import { useAdGate } from './lib/useAdGate';
 import { DailyAdGateModal } from './components/DailyAdGateModal';
 import {
   useDailyAdGate,
@@ -60,6 +57,8 @@ import {
   DailyGateTrigger,
   DailyPassState,
 } from './lib/dailyAdGate';
+import { trackGaEvent, trackGaPageView } from './lib/analytics';
+import { canPromptRewardedVipOnEvent, isVipChannel } from './lib/channelVip';
 
 
 const VideoPlayer = lazy(() => import('./components/VideoPlayer'));
@@ -321,6 +320,7 @@ export default function App() {
     } catch (e) {
       console.warn("Failed to save activeView to localStorage", e);
     }
+    trackGaPageView('/' + (activeView || 'home'), `M R S IPTV - ${activeView || 'Home'}`);
   }, [activeView]);
 
   useEffect(() => {
@@ -372,32 +372,6 @@ export default function App() {
       window.history.pushState({ screen: activeView }, '');
     }
   }, [activeView]);
-
-  useEffect(() => {
-    const handlePopState = () => {
-      // Step 1: If watching a Live TV channel, step back to channels catalog
-      if (selectedChannel) {
-        if (document.fullscreenElement) {
-          document.exitFullscreen().catch(() => {});
-        }
-        setSelectedChannel(null);
-        setIsAppPip(false);
-        return;
-      }
-
-      // Step 2: If on another view, step back to Homepage
-      if (activeView !== 'home') {
-        setActiveView('home');
-        return;
-      }
-    };
-
-    window.addEventListener('popstate', handlePopState);
-    return () => {
-      window.removeEventListener('popstate', handlePopState);
-    };
-  }, [selectedChannel, activeView]);
-
 
   useEffect(() => {
     setSearchQuery('');
@@ -550,6 +524,22 @@ export default function App() {
 
   const [adFreeState, setAdFreeState] = useState<AdFreeState>(() => getStoredAdFreeState());
   const [isPremiumModalOpen, setIsPremiumModalOpen] = useState(false);
+  const [premiumInitialMonths, setPremiumInitialMonths] = useState<1 | 2 | 6 | 12>(1);
+  const openVipModal = useCallback((months: 1 | 2 | 6 | 12 = 1) => {
+    setPremiumInitialMonths(months);
+    setIsPremiumModalOpen(true);
+  }, []);
+  const [rewardPromptState, setRewardPromptState] = useState<{
+    isOpen: boolean;
+    reason: 'vip_channel' | 'major_match_finished';
+    channel: Channel | null;
+  }>({
+    isOpen: false,
+    reason: 'vip_channel',
+    channel: null,
+  });
+  const confirmedPlaybackStartRef = useRef<{ channelId: string; startedAt: number } | null>(null);
+  const promptedMatchIdsRef = useRef<Set<string>>(new Set());
   const [isReferralModalOpen, setIsReferralModalOpen] = useState(false);
 
   // --- Autonomous Referral Engine & Live Heartbeat Loop ---
@@ -722,40 +712,6 @@ export default function App() {
     return () => window.removeEventListener('shahintv_adfree_updated', handleAdUpdated);
   }, []);
 
-  // Automated 5-minute VIP Ad Overlay Timer (Free mode only, never during active playback or protected modals)
-  const [isFiveMinAdVisible, setIsFiveMinAdVisible] = useState<boolean>(false);
-
-  useEffect(() => {
-    // Timer triggers 5 minutes (300,000 ms) after app opening
-    const timer = setTimeout(() => {
-      const gate = getAdGateState();
-      const cfg = getAdRuntimeConfig();
-      const current = getStoredAdFreeState();
-      const root = document.documentElement;
-      const isPlayerActive = root.dataset.mrsPlayerActive === '1';
-      const isModalOpen = root.dataset.mrsModalOpen === '1';
-      const currentView = root.dataset.mrsView || '';
-      const dailyCleared = dailyStatus.adsDone >= dailyStatus.adsRequired;
-      if (
-        gate === 'free' &&
-        !cfg.testMode &&
-        !dailyCleared &&
-        !isDailyGateOpen &&
-        cfg.formats.interstitial &&
-        !current.isActive &&
-        !current.isAdFree &&
-        !isPlayerActive &&
-        !isModalOpen &&
-        currentView !== 'admin' &&
-        canTriggerInterstitialAd()
-      ) {
-        setIsFiveMinAdVisible(true);
-      }
-    }, 5 * 60 * 1000);
-
-    return () => clearTimeout(timer);
-  }, [dailyStatus.adsDone, dailyStatus.adsRequired, isDailyGateOpen]);
-
   // Sync player, modal, and active view markers onto <html> for the central ad-manager.js gate
   useEffect(() => {
     try {
@@ -763,6 +719,7 @@ export default function App() {
       root.dataset.mrsPlayerActive = selectedChannel ? '1' : '0';
       const anyProtectedModal = Boolean(
         isDailyGateOpen ||
+        rewardPromptState.isOpen ||
         isPremiumModalOpen ||
         isAccountModalOpen ||
         isLegalModalOpen ||
@@ -778,6 +735,7 @@ export default function App() {
   }, [
     selectedChannel,
     isDailyGateOpen,
+    rewardPromptState.isOpen,
     isPremiumModalOpen,
     isAccountModalOpen,
     isLegalModalOpen,
@@ -811,7 +769,100 @@ export default function App() {
 
   const [activePlaylistContext, setActivePlaylistContext] = useState<Channel[] | null>(null);
 
+  const handleClosePlayer = useCallback(() => {
+    const closingChannel = selectedChannel;
+    const started = confirmedPlaybackStartRef.current;
+    const watchedMs =
+      closingChannel && started && started.channelId === closingChannel.id
+        ? Math.max(0, Date.now() - started.startedAt)
+        : 0;
+    confirmedPlaybackStartRef.current = null;
+
+    setSelectedChannel(null);
+    setIsAppPip(false);
+
+    if (!closingChannel || promptedMatchIdsRef.current.has(closingChannel.id)) {
+      return;
+    }
+
+    const currentAdState = getStoredAdFreeState();
+    const isVipActive = Boolean(currentAdState.isActive || currentAdState.isAdFree);
+    const rewardAvailable = Boolean(
+      adConfig.monetag?.rewardedEnabled || adConfig.rewards?.anyRewardedAvailable
+    );
+    let cooldownActive = false;
+    try {
+      const rewardApi = (window as any).MRS_REWARD_ADS;
+      if (rewardApi) {
+        if (typeof rewardApi.getCooldownRemainingMinutes === 'function' && rewardApi.getCooldownRemainingMinutes() > 0) {
+          cooldownActive = true;
+        } else if (typeof rewardApi.isAvailable === 'function') {
+          const avail = rewardApi.isAvailable();
+          if (avail && avail.available === false) {
+            cooldownActive = true;
+          }
+        }
+      }
+    } catch {}
+
+    if (
+      canPromptRewardedVipOnEvent({
+        reason: 'major_match_finished',
+        isFreeMode,
+        isVipActive,
+        rewardAvailable,
+        cooldownActive,
+        watchedMs,
+        channel: closingChannel,
+      })
+    ) {
+      promptedMatchIdsRef.current.add(closingChannel.id);
+      setRewardPromptState({
+        isOpen: true,
+        reason: 'major_match_finished',
+        channel: closingChannel,
+      });
+    }
+  }, [selectedChannel, isFreeMode, adConfig.monetag?.rewardedEnabled, adConfig.rewards?.anyRewardedAvailable]);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      if (selectedChannel) {
+        if (document.fullscreenElement) {
+          document.exitFullscreen().catch(() => {});
+        }
+        handleClosePlayer();
+        return;
+      }
+
+      if (activeView !== 'home') {
+        setActiveView('home');
+        return;
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+    };
+  }, [selectedChannel, activeView, handleClosePlayer]);
+
   const handleSelectChannel = useCallback((channel: Channel, contextChannels?: Channel[]) => {
+    const currentAdState = getStoredAdFreeState();
+    const isVipActive = Boolean(currentAdState.isActive || currentAdState.isAdFree);
+    if (isVipChannel(channel) && isFreeMode && !isVipActive) {
+      trackGaEvent('vip_channel_locked_tap', {
+        channel_id: channel.id,
+        channel_name: channel.name,
+      });
+      setRewardPromptState({
+        isOpen: true,
+        reason: 'vip_channel',
+        channel,
+      });
+      return;
+    }
+
     addToWatchHistory(channel);
     let context = contextChannels;
 
@@ -834,10 +885,15 @@ export default function App() {
     setActivePlaylistContext(context);
 
     triggerChannelAdCheckAndExecute(channel, () => {
+      trackGaEvent('channel_selected', {
+        channel_id: channel.id,
+        channel_name: channel.name,
+        category: channel.category || 'General',
+      });
       setIsAppPip(false);
       setSelectedChannel(channel);
     });
-  }, [sortedChannels, triggerChannelAdCheckAndExecute]);
+  }, [sortedChannels, triggerChannelAdCheckAndExecute, addToWatchHistory, isFreeMode]);
 
 
   const handleNext = useCallback(() => {
@@ -975,7 +1031,7 @@ export default function App() {
           onCloseMobileMenu={() => setIsMobileMenuOpen(false)} 
           activeView={activeView} 
           setActiveView={setActiveView}
-          onOpenPremiumModal={() => setIsPremiumModalOpen(true)}
+          onOpenPremiumModal={() => openVipModal(1)}
           onOpenReferralModal={() => setIsReferralModalOpen(true)}
           onOpenMonthlyReport={() => setIsMonthlyReportOpen(true)}
           onOpenAccountModal={handleOpenAccountModal}
@@ -1010,7 +1066,7 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   dismissExpiredNotice();
-                  setIsPremiumModalOpen(true);
+                  openVipModal(1);
                 }}
                 className="min-h-[36px] px-3 py-1.5 rounded-lg btn-premium-gold text-xs font-extrabold cursor-pointer shrink-0"
               >
@@ -1034,8 +1090,11 @@ export default function App() {
               <p className="text-xs font-bold text-amber-300">Free VIP Hour Ended</p>
               <p className="text-[11px] text-white/85 leading-snug mt-0.5">
                 {rewardExpiredNotice > 0
-                  ? `Your free hour ended. Watch another ad (available in ${rewardExpiredNotice} minutes) or go VIP.`
-                  : 'Your free hour ended. Watch another ad now or go VIP.'}
+                  ? `Your free hour ended. Watch another ad in ${rewardExpiredNotice} minutes, or unlock continuous ad-free viewing.`
+                  : 'Your free hour ended. Watch another ad now, or unlock continuous ad-free viewing.'}
+              </p>
+              <p className="text-[11px] text-emerald-300 font-semibold mt-1">
+                Save 10 TK on 2M · Save 50 TK on 6M · Save 100 TK on 12M VIP Passes.
               </p>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
@@ -1050,11 +1109,12 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   dismissRewardExpiredNotice();
-                  setIsPremiumModalOpen(true);
+                  trackGaEvent('vip_modal_opened', { source: 'reward_expired_notice' });
+                  openVipModal(6);
                 }}
                 className="mrs-free-upsell min-h-[36px] px-3 py-1.5 rounded-lg btn-premium-gold text-xs font-extrabold cursor-pointer shrink-0"
               >
-                Go VIP
+                Go VIP · Save up to 100 TK
               </button>
               <button
                 type="button"
@@ -1069,11 +1129,14 @@ export default function App() {
         )}
 
         {firstTimeVipExpiryTip && rewardExpiredNotice === null && isFreeMode && !expiredNotice && !adFreeState.isActive && !adFreeState.isAdFree && (
-          <div className="fixed bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-[125] w-[92%] max-w-md p-3.5 rounded-xl bg-[rgba(12,18,40,0.96)] border border-[#F5B301]/50 shadow-[0_18px_45px_rgba(0,0,0,0.92)] backdrop-blur-xl flex items-center justify-between gap-3 text-white midnight-glass-noise">
+          <div className="fixed bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-[125] w-[92%] max-w-lg p-3.5 rounded-xl bg-[rgba(12,18,40,0.96)] border border-[#F5B301]/50 shadow-[0_18px_45px_rgba(0,0,0,0.92)] backdrop-blur-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-white midnight-glass-noise">
             <div className="min-w-0">
               <p className="text-xs font-bold text-[#F5B301]">Free VIP Hour Ended</p>
-              <p className="text-[11px] text-white/75 leading-snug mt-0.5">
-                Your free hour ended. Watch another ad after cooldown or go VIP.
+              <p className="text-[11px] text-white/80 leading-snug mt-0.5">
+                Your free hour ended. Watch another ad after cooldown or go ad-free permanently.
+              </p>
+              <p className="text-[11px] text-emerald-300 font-semibold mt-1">
+                Save 10 TK on 2M · Save 50 TK on 6M · Save 100 TK on 12M VIP Passes.
               </p>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
@@ -1081,11 +1144,12 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   setFirstTimeVipExpiryTip(false);
-                  setIsPremiumModalOpen(true);
+                  trackGaEvent('vip_modal_opened', { source: 'first_time_vip_expiry_tip' });
+                  openVipModal(6);
                 }}
                 className="mrs-free-upsell min-h-[36px] px-3 py-1.5 rounded-lg btn-premium-gold text-xs font-extrabold cursor-pointer shrink-0"
               >
-                Go VIP
+                Go VIP · Save up to 100 TK
               </button>
               <button
                 type="button"
@@ -1133,7 +1197,7 @@ export default function App() {
           refreshIntervalSec={refreshIntervalSec}
           setRefreshIntervalSec={setRefreshIntervalSec}
           onManualRefresh={() => loadChannels(true)}
-          onOpenPremiumModal={() => setIsPremiumModalOpen(true)}
+          onOpenPremiumModal={() => openVipModal(1)}
           onOpenM3uManager={() => setIsM3uModalOpen(true)}
           onOpenAiChat={() => setIsAiModalOpen(true)}
           adFreeState={adFreeState}
@@ -1202,7 +1266,7 @@ export default function App() {
               onOpenAiChat={() => setIsAiModalOpen(true)}
               adFreeState={adFreeState}
               onRewardedGranted={(newState) => setAdFreeState(newState)}
-              onOpenVipModal={() => setIsPremiumModalOpen(true)}
+              onOpenVipModal={() => openVipModal(1)}
             />
           )
         )}
@@ -1272,8 +1336,7 @@ export default function App() {
                       id="player-pip-close-btn"
                       onClick={(e) => {
                         e.stopPropagation();
-                        setSelectedChannel(null);
-                        setIsAppPip(false);
+                        handleClosePlayer();
                       }}
                       className="w-9 h-9 flex items-center justify-center rounded-lg player-ctrl-btn-danger text-white transition-all cursor-pointer shrink-0 motion-reduce:transition-none"
                       title="Close Stream"
@@ -1298,18 +1361,22 @@ export default function App() {
                     onNext={handleNext}
                     onPrev={handlePrev}
                     onMinimizePip={() => setIsAppPip(true)}
-                    onToggleSidebar={() => {
-                      setSelectedChannel(null);
-                      setIsAppPip(false);
-                    }}
-                    onClose={() => {
-                      setSelectedChannel(null);
-                      setIsAppPip(false);
-                    }}
+                    onToggleSidebar={handleClosePlayer}
+                    onClose={handleClosePlayer}
                     isSidebarOpen={false}
                     onChannelError={markChannelOffline}
                     adFreeState={adFreeState}
                     onRewardedGranted={(newState) => setAdFreeState(newState)}
+                    onOpenVipModal={() => openVipModal(1)}
+                    onPlaybackConfirmed={(ch) => {
+                      if (!confirmedPlaybackStartRef.current || confirmedPlaybackStartRef.current.channelId !== ch.id) {
+                        confirmedPlaybackStartRef.current = { channelId: ch.id, startedAt: Date.now() };
+                      }
+                      trackGaEvent('stream_play_started', {
+                        channel_id: ch.id,
+                        channel_name: ch.name,
+                      });
+                    }}
                     detectedLocation={detectedLocation}
                     locationSource={locationSource}
                   />
@@ -1325,7 +1392,7 @@ export default function App() {
         <BottomNav 
           activeView={activeView} 
           setActiveView={setActiveView} 
-          onOpenPremiumModal={() => setIsPremiumModalOpen(true)}
+          onOpenPremiumModal={() => openVipModal(1)}
           onOpenAccountModal={handleOpenAccountModal}
           adFreeState={adFreeState}
           isMobileMenuOpen={isMobileMenuOpen}
@@ -1337,7 +1404,8 @@ export default function App() {
         isOpen={isPremiumModalOpen} 
         onClose={() => setIsPremiumModalOpen(false)} 
         adFreeState={adFreeState} 
-        onStateChange={(newState) => setAdFreeState(newState)} 
+        onStateChange={(newState) => setAdFreeState(newState)}
+        initialMonths={premiumInitialMonths}
       />
 
       {/* Referral System & Milestone Offers Modal */}
@@ -1348,7 +1416,7 @@ export default function App() {
         onStateChange={(newState) => setAdFreeState(newState)}
         onOpenPremiumModal={() => {
           setIsReferralModalOpen(false);
-          setIsPremiumModalOpen(true);
+          openVipModal(1);
         }}
       />
 
@@ -1393,31 +1461,31 @@ export default function App() {
           adFreeState={adFreeState}
           onUnlocked={handleDailyGateUnlocked}
           onCancel={handleDailyGateCancel}
-          onOpenVipModal={() => setIsPremiumModalOpen(true)}
+          onOpenVipModal={() => openVipModal(1)}
           onRewardedGranted={(newState) => setAdFreeState(newState)}
         />
       )}
 
-      {/* Automated 5-Minute VIP Pass Promotion Ad Overlay (Only before Daily Pass is earned, Free Mode Only) */}
-      {isFreeMode && !isDailyGateOpen && dailyStatus.adsDone < dailyStatus.adsRequired && (
-        <ModernAdModal
-          isOpen={isFiveMinAdVisible}
-          onClose={() => setIsFiveMinAdVisible(false)}
-          onUpgradeClick={() => {
-            setIsFiveMinAdVisible(false);
-            setIsPremiumModalOpen(true);
+      {/* Event-Triggered 1-Hour Free VIP Reward Prompt (Only on VIP channel tap or after a major match) */}
+      {isFreeMode && (
+        <RewardVipPromptModal
+          isOpen={rewardPromptState.isOpen}
+          reason={rewardPromptState.reason}
+          channel={rewardPromptState.channel}
+          adFreeState={adFreeState}
+          onClose={() => setRewardPromptState(prev => ({ ...prev, isOpen: false }))}
+          onOpenVipModal={(months) => openVipModal(months || 6)}
+          onRewardedGranted={(newState) => {
+            setAdFreeState(newState);
+            const pendingVipChannel =
+              rewardPromptState.reason === 'vip_channel' ? rewardPromptState.channel : null;
+            setRewardPromptState(prev => ({ ...prev, isOpen: false, channel: null }));
+            if (pendingVipChannel) {
+              addToWatchHistory(pendingVipChannel);
+              setIsAppPip(false);
+              setSelectedChannel(pendingVipChannel);
+            }
           }}
-          adFreeState={adFreeState}
-          onRewardedGranted={(newState) => setAdFreeState(newState)}
-        />
-      )}
-
-      {/* Non-intrusive 1-Hour Visual Ad Reminder (Suppressed once Daily Pass is active, Free Mode Only) */}
-      {isFreeMode && !isDailyGateOpen && dailyStatus.adsDone < dailyStatus.adsRequired && (
-        <HourlyAdReminderOverlay
-          adFreeState={adFreeState}
-          onRewardedGranted={(newState) => setAdFreeState(newState)}
-          onOpenVipModal={() => setIsPremiumModalOpen(true)}
         />
       )}
 
@@ -1428,7 +1496,7 @@ export default function App() {
         initialTab={accountInitialTab}
         adFreeState={adFreeState}
         onStateChange={(newState) => setAdFreeState(newState)}
-        onOpenPremiumModal={() => setIsPremiumModalOpen(true)}
+        onOpenPremiumModal={() => openVipModal(1)}
         onOpenLegalModal={handleOpenLegalModal}
         favoritesCount={favorites.length}
         watchHistoryCount={watchHistory.length}

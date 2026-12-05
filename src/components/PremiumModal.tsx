@@ -32,17 +32,19 @@ interface PremiumModalProps {
   onClose: () => void;
   adFreeState: AdFreeState;
   onStateChange: (newState: AdFreeState) => void;
+  initialMonths?: 1 | 2 | 6 | 12;
 }
 
 export const PremiumModal: React.FC<PremiumModalProps> = ({ 
   isOpen, 
   onClose, 
   adFreeState, 
-  onStateChange 
+  onStateChange,
+  initialMonths
 }) => {
   const [activeTab, setActiveTab] = useState<'packages' | 'redeem' | 'perks'>('packages');
   const [currencyTab, setCurrencyTab] = useState<'bd' | 'intl'>('bd');
-  const [selectedMonths, setSelectedMonths] = useState<1 | 2 | 6 | 12>(1);
+  const [selectedMonths, setSelectedMonths] = useState<1 | 2 | 6 | 12>(initialMonths || 1);
   const [paymentChannel, setPaymentChannel] = useState<'bkash' | 'nagad' | 'binance' | 'skrill' | 'payoneer' | 'email'>('bkash');
 
   // Form State
@@ -238,11 +240,18 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (isOpen && initialMonths) {
+      setSelectedMonths(initialMonths);
+      setActiveTab('packages');
+    }
+  }, [isOpen, initialMonths]);
+
   const PACKAGES = [
     { months: 1 as const, bdPrice: '110 TK', usdPrice: '$1', label: '1 Month Pass', badge: 'Standard' },
     { months: 2 as const, bdPrice: '210 TK', usdPrice: '$2', label: '2 Months Pass', badge: 'Save 10 TK' },
     { months: 6 as const, bdPrice: '610 TK', usdPrice: '$6', label: '6 Months Pass', badge: 'Save 50 TK' },
-    { months: 12 as const, bdPrice: '1220 TK', usdPrice: '$12', label: '12 Months (1 Year)', badge: 'Best Value' },
+    { months: 12 as const, bdPrice: '1220 TK', usdPrice: '$12', label: '12 Months (1 Year)', badge: 'Save 100 TK · Best Value' },
   ];
 
   const currentPkg = PACKAGES.find(p => p.months === selectedMonths)!;

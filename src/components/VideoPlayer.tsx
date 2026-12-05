@@ -10,6 +10,7 @@ import { TvGuideSheet } from './TvGuideSheet';
 import { PlayerCoachMarks } from './PlayerCoachMarks';
 import { PlayerHelpModal } from './PlayerHelpModal';
 import { ChannelListeningPanel, type GuidePlaybackStatus } from './ChannelListeningPanel';
+import { AdBannerUnit } from './AdBannerUnit';
 import { sanitizeClientPlaybackError, type PlayerAdapter } from '../lib/playerAdapter';
 import {
   ArrowLeft, ArrowUp, ArrowDown, Play, Pause, SkipBack, SkipForward, Maximize, Minimize,
@@ -42,6 +43,8 @@ interface VideoPlayerProps {
   onChannelError?: (channelId: string) => void;
   adFreeState?: AdFreeState;
   onRewardedGranted?: (state: AdFreeState) => void;
+  onOpenVipModal?: () => void;
+  onPlaybackConfirmed?: (channel: Channel) => void;
   initialMode?: string;
   detectedLocation?: { country: string; region: string | null; regionLabel: string } | null;
   locationSource?: 'network-estimate' | 'unavailable';
@@ -158,6 +161,8 @@ export default function VideoPlayer({
   onChannelError,
   adFreeState,
   onRewardedGranted,
+  onOpenVipModal,
+  onPlaybackConfirmed,
   initialMode,
   detectedLocation = null,
   locationSource = 'unavailable'
@@ -1220,6 +1225,7 @@ export default function VideoPlayer({
             setGuidePlaybackError(null);
             switchingLockRef.current = false;
             setIsSwitching(false);
+            onPlaybackConfirmed?.(channel);
           }}
           onError={handleStreamError}
         />
@@ -2241,6 +2247,19 @@ export default function VideoPlayer({
               <span>More</span>
             </button>
           </div>
+
+          {/* Single static, non-sticky sponsor unit on desktop viewports only (mobile playback stays clean) */}
+          {!isTvMode && !isTouchLocked && (
+            <div className="hidden lg:flex justify-center pt-2 pb-1">
+              <AdBannerUnit
+                placement="player-below"
+                adFreeState={adFreeState}
+                onRewardedGranted={onRewardedGranted}
+                onOpenVipModal={onOpenVipModal}
+                refreshTrigger={channel.id}
+              />
+            </div>
+          )}
         </div>
       )}
 
