@@ -7,6 +7,8 @@ import {
   cleanupExpiredOrRevokedRewardArtifacts,
   getRemainingTimestampSeconds,
   isSponsorOrTempRewardRecord,
+  isTimestampExpired,
+  parseTimestampMs,
 } from './rewardEntitlement';
 import {
   MONETAG_CANONICAL_ZONES,
@@ -627,8 +629,9 @@ export function canTriggerInterstitialAd(cooldownMs?: number): boolean {
           : INTERSTITIAL_COOLDOWN_MS;
 
     const raw = localStorage.getItem(LAST_INTERSTITIAL_KEY);
-    const lastShown = raw ? parseInt(raw, 10) || 0 : 0;
-    return Date.now() - lastShown >= effectiveCooldownMs;
+    const lastShownMs = parseTimestampMs(raw);
+    if (!Number.isFinite(lastShownMs) || lastShownMs <= 0) return true;
+    return isTimestampExpired(lastShownMs + effectiveCooldownMs);
   } catch {
     return true;
   }
@@ -661,9 +664,9 @@ export function markInterstitialAdShown(): void {
 export function hasUserViewedAdInLastHour(): boolean {
   try {
     const raw = localStorage.getItem(LAST_AD_CLICK_KEY);
-    const lastClick = raw ? parseInt(raw, 10) || 0 : 0;
-    if (!lastClick) return false;
-    return Date.now() - lastClick < 60 * 60 * 1000;
+    const lastClickMs = parseTimestampMs(raw);
+    if (!Number.isFinite(lastClickMs) || lastClickMs <= 0) return false;
+    return !isTimestampExpired(lastClickMs + 60 * 60 * 1000);
   } catch {
     return false;
   }

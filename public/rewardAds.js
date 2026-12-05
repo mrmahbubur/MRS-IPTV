@@ -1712,7 +1712,7 @@
         }
         if (data.availableAt) {
           var availMs = parseTimestampMs(data.availableAt);
-          if (!isNaN(availMs) && availMs > Date.now()) {
+          if (!isNaN(availMs) && !isTimestampExpired(availMs)) {
             lsSet(COOLDOWN_UNTIL_KEY, String(availMs));
           }
         } else if (data.cooldownMinutes === 0) {

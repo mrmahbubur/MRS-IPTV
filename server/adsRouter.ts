@@ -1263,9 +1263,9 @@ export function createAdsRouter() {
     // If REQUIRED_ADS_PER_DAY=2 and 1 ad was already done today, require a different natural moment
     // (fresh app_open OR >= secondAdMinViewMinutes elapsed since ad 1) — never back-to-back.
     if (adsDone === 1 && adsRequired === 2 && trigger !== 'app_open') {
-      const stage1At = Number(passRow?.stage1_at || 0);
+      const stage1At = parseTimestampMs(passRow?.stage1_at);
       const minGapMs = settings.daily.secondAdMinViewMinutes * 60_000;
-      if (stage1At > 0 && nowMs - stage1At < minGapMs) {
+      if (Number.isFinite(stage1At) && stage1At > 0 && !isTimestampExpired(stage1At + minGapMs, nowMs)) {
         const nextGateAt = new Date(stage1At + minGapMs).toISOString();
         return res.status(429).json({
           ok: false,

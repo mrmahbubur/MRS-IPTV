@@ -1424,7 +1424,7 @@
   function schedulePendingRetry() {
     stopRetryTimer();
     if (!retryStartedAt) retryStartedAt = Date.now();
-    if (Date.now() - retryStartedAt >= RETRY_MAX_MS) {
+    if (isTimestampExpired(retryStartedAt + RETRY_MAX_MS)) {
       // Timed out retry window: stay fail-closed ('pending' => NO ads for this page view)
       return;
     }

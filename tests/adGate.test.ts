@@ -6745,3 +6745,72 @@ test('51. Centralized getRemainingTimestampSeconds consistency across internal A
     (globalThis as any).window = origSdkWin;
   }
 });
+
+test('52. Google Tag placement in index.html and consistent ad cooldowns/thresholds via getRemainingTimestampSeconds & isTimestampExpired', async () => {
+  // 1. Google tag placed once, immediately after <head>
+  const indexHtml = fs.readFileSync(path.join(process.cwd(), 'index.html'), 'utf8');
+  const tagMatches = indexHtml.match(/googletagmanager\.com\/gtm\.js\?id=GTM-WMDR725B/g) || [];
+  assert.equal(tagMatches.length, 1, 'Expected exactly one Google tag in index.html');
+  assert.match(
+    indexHtml,
+    /<head>\s*<!-- Google tag \(gtag\.js\) -->\s*<script async src="https:\/\/www\.googletagmanager\.com\/gtm\.js\?id=GTM-WMDR725B"><\/script>/
+  );
+
+  // 2. adSystem.ts canTriggerInterstitialAd & hasUserViewedAdInLastHour use unified expiration checks
+  const adSysMod = await import('../src/lib/adSystem.js');
+  const origWin = (globalThis as any).window;
+  const origDoc = (globalThis as any).document;
+  const origLs = (globalThis as any).localStorage;
+  const store = new Map<string, string>();
+
+  try {
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+      setItem: (k: string, v: string) => store.set(String(k), String(v)),
+      removeItem: (k: string) => store.delete(String(k)),
+    };
+    (globalThis as any).document = {
+      cookie: '',
+      documentElement: { getAttribute: () => 'free' },
+    };
+    (globalThis as any).window = {
+      MRS_AD_STATE: 'free',
+      MRS_ADS: { state: () => 'free', isVip: () => false },
+    };
+
+    const now = Date.now();
+    store.set('mrs_last_interstitial_shown_at', String(now - 30_000));
+    assert.equal(adSysMod.canTriggerInterstitialAd(180_000), false);
+    store.set('mrs_last_interstitial_shown_at', String(now - 200_000));
+    assert.equal(adSysMod.canTriggerInterstitialAd(180_000), true);
+
+    store.set('mrs_last_ad_click_at', String(now - 10 * 60_000));
+    assert.equal(adSysMod.hasUserViewedAdInLastHour(), true);
+    store.set('mrs_last_ad_click_at', String(now - 61 * 60_000));
+    assert.equal(adSysMod.hasUserViewedAdInLastHour(), false);
+  } finally {
+    (globalThis as any).window = origWin;
+    (globalThis as any).document = origDoc;
+    (globalThis as any).localStorage = origLs;
+  }
+
+  // 3. security.ts brute-force lock enforces remaining seconds via getRemainingTimestampSeconds & isTimestampExpired
+  const { checkBruteForceLock, recordFailedCodeAttempt, clearFailedCodeAttempts } = await import('../server/security.js');
+  const fakeReq: any = {
+    ip: '198.51.100.52',
+    path: '/api/activate',
+    headers: {},
+    body: { deviceId: 'bf-test-dev-52' },
+    query: {},
+    get: () => '',
+  };
+  clearFailedCodeAttempts(fakeReq);
+  for (let i = 0; i < 5; i++) {
+    recordFailedCodeAttempt(fakeReq);
+  }
+  const lockStatus = checkBruteForceLock(fakeReq);
+  assert.equal(lockStatus.locked, true);
+  assert.ok(lockStatus.remainingSec >= 890 && lockStatus.remainingSec <= 900);
+  clearFailedCodeAttempts(fakeReq);
+  assert.equal(checkBruteForceLock(fakeReq).locked, false);
+});

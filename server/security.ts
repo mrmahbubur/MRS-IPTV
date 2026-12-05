@@ -17,6 +17,7 @@ import fs from 'fs';
 import path from 'path';
 import { config as backendConfig } from './mrs-iptv-backend/src/config.js';
 import { createHostHeaderValidationMiddleware } from './mrs-iptv-backend/src/hostHeaderMiddleware.js';
+import { getRemainingTimestampSeconds, isTimestampExpired } from '../src/lib/timestampHelper.js';
 import {
   getTrustedClientIp,
   normalizeIp,
@@ -197,6 +198,8 @@ export function buildContentSecurityPolicy(): string {
     'blob:',
     'https://apis.google.com',
     'https://www.gstatic.com',
+    'https://www.googletagmanager.com',
+    'https://*.googletagmanager.com',
     'https://*.firebaseapp.com',
     'https://uplcm.com',
     'https://*.uplcm.com',
@@ -211,6 +214,7 @@ export function buildContentSecurityPolicy(): string {
   const baseFrameHosts = [
     "'self'",
     'https://accounts.google.com',
+    'https://www.googletagmanager.com',
     'https://*.firebaseapp.com',
     'https://uplcm.com',
     'https://*.uplcm.com',
@@ -400,7 +404,7 @@ async function resolveTargetIps(cleanHost: string): Promise<string[]> {
 
   const now = Date.now();
   const cached = ssrfDnsCache.get(cleanHost);
-  if (cached && cached.expiresAt > now) {
+  if (cached && !isTimestampExpired(cached.expiresAt, now)) {
     return cached.ips;
   }
 
@@ -831,8 +835,8 @@ export function checkBruteForceLock(req: express.Request): { locked: boolean; re
   const now = Date.now();
 
   const record = bruteForceFailedAttempts.get(key);
-  if (record && record.lockedUntil > now) {
-    return { locked: true, remainingSec: Math.ceil((record.lockedUntil - now) / 1000) };
+  if (record && record.lockedUntil > 0 && !isTimestampExpired(record.lockedUntil, now)) {
+    return { locked: true, remainingSec: Math.max(1, getRemainingTimestampSeconds(record.lockedUntil, now)) };
   }
   return { locked: false, remainingSec: 0 };
 }
@@ -887,7 +891,7 @@ function countActiveBruteForceLocks(): number {
   const now = Date.now();
   let activeLocks = 0;
   for (const item of bruteForceFailedAttempts.values()) {
-    if (item.lockedUntil > now) activeLocks++;
+    if (item.lockedUntil > 0 && !isTimestampExpired(item.lockedUntil, now)) activeLocks++;
   }
   return activeLocks;
 }

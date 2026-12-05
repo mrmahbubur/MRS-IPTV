@@ -50,7 +50,7 @@ export function checkActivationLockout(key) {
   if (entry.lockUntil && !isTimestampExpired(entry.lockUntil)) {
     return { blocked: true, retryAfterSeconds: Math.max(1, getRemainingTimestampSeconds(entry.lockUntil)) };
   }
-  if (Date.now() - entry.firstAt > 15 * 60_000) {
+  if (isTimestampExpired(entry.firstAt + 15 * 60_000)) {
     failedAttempts.delete(key);
     return { blocked: false };
   }

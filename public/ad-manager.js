@@ -93,6 +93,49 @@
     try { if (win.localStorage) win.localStorage.setItem(k, v); } catch (e) {}
   }
 
+  function parseTimestampMs(tsOrIso) {
+    if (win.MRS_ENTITLEMENT && typeof win.MRS_ENTITLEMENT.parseTimestampMs === 'function') {
+      return Number(win.MRS_ENTITLEMENT.parseTimestampMs(tsOrIso));
+    }
+    if (tsOrIso === null || tsOrIso === undefined || tsOrIso === '') return NaN;
+    if (typeof tsOrIso === 'number') {
+      return !isNaN(tsOrIso) && Number.isFinite(tsOrIso) ? tsOrIso : NaN;
+    }
+    if (tsOrIso instanceof Date) {
+      var dms = tsOrIso.getTime();
+      return !isNaN(dms) && Number.isFinite(dms) ? dms : NaN;
+    }
+    if (typeof tsOrIso === 'string') {
+      var trimmed = tsOrIso.trim();
+      if (!trimmed) return NaN;
+      var parsed = /^\d{10,16}$/.test(trimmed) ? parseInt(trimmed, 10) : Date.parse(trimmed);
+      return !isNaN(parsed) && Number.isFinite(parsed) ? parsed : NaN;
+    }
+    return NaN;
+  }
+
+  function getRemainingTimestampSeconds(tsOrIso, nowMs) {
+    if (win.MRS_ENTITLEMENT && typeof win.MRS_ENTITLEMENT.getRemainingTimestampSeconds === 'function') {
+      var val = Number(win.MRS_ENTITLEMENT.getRemainingTimestampSeconds(tsOrIso, nowMs));
+      return !isNaN(val) && Number.isFinite(val) ? Math.max(0, val) : 0;
+    }
+    var targetMs = parseTimestampMs(tsOrIso);
+    if (isNaN(targetMs) || !Number.isFinite(targetMs)) return 0;
+    var refNow = typeof nowMs === 'number' && !isNaN(nowMs) && Number.isFinite(nowMs) ? nowMs : Date.now();
+    var diffMs = targetMs - refNow;
+    return diffMs > 0 ? Math.floor(diffMs / 1000) : 0;
+  }
+
+  function isTimestampExpired(tsOrIso, nowMs) {
+    if (win.MRS_ENTITLEMENT && typeof win.MRS_ENTITLEMENT.isTimestampExpired === 'function') {
+      return Boolean(win.MRS_ENTITLEMENT.isTimestampExpired(tsOrIso, nowMs));
+    }
+    var parsed = parseTimestampMs(tsOrIso);
+    if (isNaN(parsed) || !Number.isFinite(parsed)) return false;
+    var refNow = typeof nowMs === 'number' && !isNaN(nowMs) && Number.isFinite(nowMs) ? nowMs : Date.now();
+    return parsed <= refNow;
+  }
+
   function isFreeState() {
     return Boolean(win.MRS_ADS && typeof win.MRS_ADS.state === 'function' && win.MRS_ADS.state() === 'free');
   }
@@ -322,7 +365,8 @@
       }
     } catch (e) {}
     if (Number(hist.count || 0) >= maxPerDay) return false;
-    if (hist.lastAt && (now - Number(hist.lastAt)) < cooldown) return false;
+    var lastAtMs = parseTimestampMs(hist.lastAt);
+    if (!isNaN(lastAtMs) && lastAtMs > 0 && !isTimestampExpired(lastAtMs + cooldown, now)) return false;
     return true;
   }
 
@@ -758,7 +802,8 @@
         }
       } catch (err) {}
 
-      if (hist.count >= maxPerDay || (now - hist.lastAt) < cooldown) return;
+      var lastPopMs = parseTimestampMs(hist.lastAt);
+      if (hist.count >= maxPerDay || (!isNaN(lastPopMs) && lastPopMs > 0 && !isTimestampExpired(lastPopMs + cooldown, now))) return;
 
       sessionPopNetworkUsed = true;
       hist.count += 1;
@@ -911,8 +956,8 @@
 
     var cfg = win.MRS_ADS_CONFIG || {};
     var caps = Object.assign({}, cfg.caps || {}, (serverFormatConfig.monetag && serverFormatConfig.monetag.caps) || {});
-    var noUntil = parseInt(lsGet(PUSH_NO_UNTIL_KEY) || '0', 10) || 0;
-    if (noUntil > Date.now()) return;
+    var noUntilMs = parseTimestampMs(lsGet(PUSH_NO_UNTIL_KEY));
+    if (!isNaN(noUntilMs) && noUntilMs > 0 && !isTimestampExpired(noUntilMs)) return;
 
     var visits = parseInt(lsGet(VISITS_KEY) || '1', 10) || 1;
     var showPrePrompt = function () {
