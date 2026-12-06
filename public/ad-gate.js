@@ -62,6 +62,7 @@
   var retryTimer = null;
   var retryStartedAt = 0;
   var checkInFlight = null;
+  var verifiedServerTier = null;
   var debugMeta = {
     initializedAt: new Date().toISOString(),
     lastStatusCode: null,
@@ -1186,6 +1187,43 @@
     if (target) target.appendChild(style);
   }
 
+  function getUserTier() {
+    var st = win.MRS_AD_STATE || 'pending';
+    if (st === 'pending') return 'pending';
+    if (st === 'vip') {
+      if (verifiedServerTier === 'reward') return 'reward';
+      if (verifiedServerTier === 'vip') return 'vip';
+      var activeEnt = callEntitlementHook('getSavedEntitlement', getSavedEntitlement, []);
+      if (activeEnt && callEntitlementHook('isRewardEntitlement', isRewardEntitlementRecord, [activeEnt])) {
+        return 'reward';
+      }
+      return 'vip';
+    }
+    try {
+      var rawDaily = safeStorageGet(DAILY_PASS_KEY);
+      if (rawDaily) {
+        var parsedDaily = JSON.parse(rawDaily);
+        if (parsedDaily && typeof parsedDaily === 'object' && !isDailyPassExpired(parsedDaily)) {
+          var adsDone = Number(parsedDaily.adsDone || 0);
+          var adsRequired = Math.max(1, Number(parsedDaily.adsRequired || 1));
+          if (parsedDaily.tier === 'daily' || (parsedDaily.passToken && adsDone >= adsRequired)) {
+            return 'daily';
+          }
+        }
+      }
+    } catch (e) {}
+    return 'none';
+  }
+
+  function syncTierAttribute() {
+    var tierVal = getUserTier();
+    win.MRS_USER_TIER = tierVal;
+    if (doc.documentElement) {
+      doc.documentElement.setAttribute('data-mrs-tier', tierVal);
+    }
+    return tierVal;
+  }
+
   function setAdState(nextState) {
     if (nextState !== 'pending' && nextState !== 'vip' && nextState !== 'free') {
       nextState = 'pending';
@@ -1196,13 +1234,17 @@
     if (doc.documentElement) {
       doc.documentElement.setAttribute('data-mrs-ad-state', nextState);
     }
+    if (nextState !== 'vip') {
+      verifiedServerTier = null;
+    }
+    var nextTier = syncTierAttribute();
     if (nextState === 'vip') {
       purgeAdDomElements();
     }
     if (prevState !== nextState) {
       try {
         win.dispatchEvent(new CustomEvent('mrs_ads_state_change', {
-          detail: { state: nextState, previousState: prevState }
+          detail: { state: nextState, previousState: prevState, tier: nextTier }
         }));
       } catch (e) {}
     }
@@ -1494,6 +1536,13 @@
             if (expiresAt) {
               safeStorageSet(HINT_KEY, JSON.stringify({ expiresAt: expiresAt }));
             }
+            var payloadTier = String(payload.tier || '').trim().toLowerCase();
+            var payloadPlan = String(payload.plan || payload.planCode || '').trim().toLowerCase();
+            if (payloadTier === 'reward' || payloadPlan === 'reward1h' || payloadPlan === 'sponsor_reward') {
+              verifiedServerTier = 'reward';
+            } else {
+              verifiedServerTier = 'vip';
+            }
             setVipCookie(true, expiresAt);
             return setAdState('vip');
           }
@@ -1672,9 +1721,11 @@
   // Initialize synchronously BEFORE DOM renders anything
   injectGateStyles();
   win.MRS_AD_STATE = 'pending';
+  win.MRS_USER_TIER = 'pending';
   win.__MRS_IS_VIP = false;
   if (doc.documentElement) {
     doc.documentElement.setAttribute('data-mrs-ad-state', 'pending');
+    doc.documentElement.setAttribute('data-mrs-tier', 'pending');
   }
   installInteractionGuards();
 
@@ -1682,6 +1733,9 @@
   win.MRS_ADS = {
     state: function () {
       return win.MRS_AD_STATE || 'pending';
+    },
+    tier: function () {
+      return syncTierAttribute();
     },
     isVip: function () {
       if (win.__MRS_IS_VIP === true || win.MRS_AD_STATE === 'vip') return true;
@@ -1694,6 +1748,21 @@
         }
       } catch (e) {}
       return false;
+    },
+    showGate: function (opts) {
+      try {
+        win.dispatchEvent(new CustomEvent('mrs_open_daily_gate', { detail: opts || {} }));
+      } catch (e) {}
+      return getUserTier();
+    },
+    showReward: function () {
+      if (win.MRS_REWARD_ADS && typeof win.MRS_REWARD_ADS.watchAndUnlock === 'function') {
+        return win.MRS_REWARD_ADS.watchAndUnlock();
+      }
+      try {
+        win.dispatchEvent(new CustomEvent('mrs_open_reward_prompt', {}));
+      } catch (e) {}
+      return Promise.resolve(false);
     },
     refresh: function () {
       retryStartedAt = 0;
@@ -1720,6 +1789,7 @@
       }]);
       clearAdFrequencyStorage();
       purgeAdDomElements();
+      verifiedServerTier = (opts && opts.tier === 'reward') ? 'reward' : null;
       setAdState('vip');
       return unregisterAdWorkersAndPush().finally(function () {
         if ((!opts || !opts.noReload) && win.location && typeof win.location.reload === 'function') {
@@ -1734,6 +1804,7 @@
       var hint = getSavedExpiryHint();
       return {
         state: win.MRS_AD_STATE || 'pending',
+        tier: syncTierAttribute(),
         hasToken: Boolean(ent && ent.token),
         plan: ent ? ent.plan : null,
         hasExpiresHint: Boolean(hint),
@@ -1854,9 +1925,13 @@
         setAdState('free');
       }
     });
+    win.addEventListener('mrs_daily_pass_updated', function () {
+      syncTierAttribute();
+    });
     win.addEventListener('storage', function (ev) {
       if (!ev || !ev.key || ev.key === REVOKED_KEY || ev.key === ENTITLE_KEY || ev.key === SPONSOR_REWARD_KEY || ev.key === ADFREE_KEY || ev.key === DAILY_PASS_KEY) {
         callEntitlementHook('cleanup', cleanupExpiredOrRevokedRewardCredentials, []);
+        syncTierAttribute();
       }
     });
     win.addEventListener('focus', handleLifecycleVisibilityOrFocus);

@@ -208,14 +208,13 @@ function resolveRewardedZoneAndUrl(settings: AdSettings): {
 
   const monetagRewardedEnabled = Boolean(
     settings.monetag.rewarded.enabled &&
-      (settings.testMode ||
-        settings.monetag.rewarded.snippet ||
+      (settings.monetag.rewarded.snippet ||
         safeShowFn ||
         rewardedZoneId ||
         safeRewardedUrl ||
         MONETAG_CANONICAL_ZONES.length > 0)
   );
-  const rewardAvailableForUsers = Boolean(settings.testMode || monetagRewardedEnabled);
+  const rewardAvailableForUsers = monetagRewardedEnabled;
   const resolvedZoneId = rewardedZoneId || MONETAG_CANONICAL_ZONES[0]?.zoneId || interstitialZoneId;
   const rewardedUrl = rewardAvailableForUsers
     ? resolveMonetagZoneTargetUrl({
@@ -384,7 +383,7 @@ const DEFAULT_AD_SETTINGS: AdSettings = {
     interstitial: typeof backendConfig.rewards?.monetagInterstitialEnabled === 'boolean' ? backendConfig.rewards.monetagInterstitialEnabled : true,
     push: Boolean(backendConfig.rewards?.monetagPushEnabled),
   },
-  testMode: typeof backendConfig.rewards?.adsTestMode === 'boolean' ? backendConfig.rewards.adsTestMode : true,
+  testMode: false,
   daily: getDefaultDailyFromEnv(),
   monetag: {
     verificationId:
@@ -430,7 +429,7 @@ export function getAdSettings(): AdSettings {
           interstitial: typeof parsed.formats?.interstitial === 'boolean' ? parsed.formats.interstitial : DEFAULT_AD_SETTINGS.formats.interstitial,
           push: typeof parsed.formats?.push === 'boolean' ? parsed.formats.push : DEFAULT_AD_SETTINGS.formats.push,
         },
-        testMode: typeof parsed.testMode === 'boolean' ? parsed.testMode : DEFAULT_AD_SETTINGS.testMode,
+        testMode: false,
         daily: {
           requiredAdsPerDay:
             parsedDaily.requiredAdsPerDay !== undefined
@@ -746,7 +745,18 @@ export function saveAdSettings(partial: {
       interstitial: validateBooleanField(inFormats?.interstitial, current.formats.interstitial, 'formats.interstitial'),
       push: validateBooleanField(inFormats?.push, current.formats.push, 'formats.push'),
     },
-    testMode: validateBooleanField(partial.testMode, current.testMode, 'testMode'),
+    testMode: (() => {
+      const requestedTestMode = validateBooleanField(partial.testMode, false, 'testMode');
+      if (requestedTestMode) {
+        throw new AdPolicyValidationError(
+          400,
+          'invalid_ad_config',
+          'Test mode is permanently disabled; live run mode is always active.',
+          'testMode'
+        );
+      }
+      return false;
+    })(),
     daily: {
       requiredAdsPerDay: nextRequiredAdsPerDay,
       dayTimezone: 'Asia/Dhaka',
@@ -893,19 +903,24 @@ export function extractTokensAndDevice(req: Request): {
   dailyToken: string;
   deviceId: string;
 } {
-  const auth = req.get('authorization') || '';
+  const readHeader = (name: string): string => {
+    if (typeof (req as any)?.get === 'function') return String((req as any).get(name) || '');
+    const h = (req as any)?.headers?.[name.toLowerCase()];
+    return Array.isArray(h) ? String(h[0] || '') : String(h || '');
+  };
+  const auth = readHeader('authorization');
   const bearer = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
-  const headerVip = String(req.get('x-vip-token') || '').trim();
-  const queryTok = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+  const headerVip = readHeader('x-vip-token').trim();
+  const queryTok = typeof req.query?.token === 'string' ? req.query.token.trim() : '';
   const vipToken = bearer || headerVip || queryTok;
 
-  const headerDaily = String(req.get('x-daily-token') || '').trim();
-  const queryDaily = typeof req.query.dailyToken === 'string' ? req.query.dailyToken.trim() : '';
+  const headerDaily = readHeader('x-daily-token').trim();
+  const queryDaily = typeof req.query?.dailyToken === 'string' ? req.query.dailyToken.trim() : '';
   const dailyToken = headerDaily || queryDaily;
 
   const rawDeviceId =
-    req.get('x-device-id') ||
-    (typeof req.query.deviceId === 'string' ? req.query.deviceId : '') ||
+    readHeader('x-device-id') ||
+    (typeof req.query?.deviceId === 'string' ? req.query.deviceId : '') ||
     (req.body && typeof req.body.deviceId === 'string' ? req.body.deviceId : '');
   const deviceId = String(rawDeviceId || '').trim();
 
@@ -2185,27 +2200,25 @@ export function createAdsRouter() {
       unlocksVipChannels: true,
     };
 
-    const rewardResolution = resolveRewardedZoneAndUrl(settings);
-
-    if (!settings.testMode && requestedNetwork === 'monetag') {
-      if (!rewardResolution.monetagRewardedEnabled) {
-        return res.status(403).json({
-          ok: false,
-          data: null,
-          error: {
-            code: 'network_rewarded_disabled',
-            message: 'Rewarded video format is not enabled on this network yet.',
-          },
-        });
-      }
-    }
-
     const activeVip = isVipRequest(req);
     if (activeVip) {
       return res.status(409).json({
         ok: false,
         data: null,
         error: { code: 'already_vip', message: 'Your VIP pass is already active.' },
+      });
+    }
+
+    const rewardResolution = resolveRewardedZoneAndUrl(settings);
+
+    if (requestedNetwork === 'monetag' && !rewardResolution.monetagRewardedEnabled) {
+      return res.status(403).json({
+        ok: false,
+        data: null,
+        error: {
+          code: 'network_rewarded_disabled',
+          message: 'Rewarded video format is not enabled on this network yet.',
+        },
       });
     }
 
@@ -2463,7 +2476,7 @@ export function createAdsRouter() {
           };
         }
 
-        if (rewardsCfg.requirePostback && !settings.testMode && session.status !== 'verified') {
+        if (rewardsCfg.requirePostback && session.status !== 'verified') {
           return {
             ok: false as const,
             error: new AdPolicyValidationError(403, 'postback_required', 'Awaiting network completion verification.'),

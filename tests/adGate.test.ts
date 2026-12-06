@@ -345,7 +345,7 @@ test('6. /go/:offerId is completely unmounted (404), MONETAG_ZONES preserves all
   assert.equal(cfgJson.data.offers, undefined);
   assert.equal(cfgJson.data.formats.affiliate, undefined);
   assert.equal(cfgJson.data.monetag.verificationId, 'fa9656182dbc7301dcd9a2326441dcf3');
-  assert.equal(cfgJson.data.testMode, true);
+  assert.equal(cfgJson.data.testMode, false);
   assert.equal(cfgJson.data.daily.requiredAdsPerDay, 1);
   assert.equal(cfgJson.data.monetag.showRegularAds, true);
   assert.equal(cfgJson.data.formats.banner, true);
@@ -360,7 +360,7 @@ test('6. /go/:offerId is completely unmounted (404), MONETAG_ZONES preserves all
   assert.equal(cfgJson.data.monetag.caps.emptySlotCollapseMs, 4000);
   assert.equal(cfgJson.data.monetag.rewardedEnabled, false);
   assert.equal(cfgJson.data.rewards.countsTowardDailyPass, true);
-  assert.equal(cfgJson.data.rewards.anyRewardedAvailable, true);
+  assert.equal(cfgJson.data.rewards.anyRewardedAvailable, false);
 });
 
 test('7. POST /api/ads/event records free events and ignores active VIP Bearer requests', async () => {
@@ -416,7 +416,6 @@ test('8. Admin ads report & config routes enforce x-admin-token and persist Mone
     },
     body: JSON.stringify({
       formats: { popunder: false, banner: true },
-      testMode: true,
     }),
   });
   assert.equal(putRes.status, 200);
@@ -425,7 +424,20 @@ test('8. Admin ads report & config routes enforce x-admin-token and persist Mone
   assert.equal(putJson.data.formats.popunder, false);
   assert.equal(putJson.data.formats.affiliate, undefined);
   assert.equal(putJson.data.hideOffersForVip, undefined);
-  assert.equal(putJson.data.testMode, true);
+  assert.equal(putJson.data.testMode, false);
+
+  // Attempting to re-enable testMode is rejected in Live Run Mode
+  const denyTestModeRes = await fetch(`${baseUrl}/api/admin/ads/config`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-admin-token': 'test-admin-secret-123',
+    },
+    body: JSON.stringify({ testMode: true }),
+  });
+  assert.equal(denyTestModeRes.status, 400);
+  const denyTestModeJson = await denyTestModeRes.json() as any;
+  assert.equal(denyTestModeJson.error.code, 'invalid_ad_config');
 
   const reportRes = await fetch(`${baseUrl}/api/admin/ads/report?days=30`, {
     headers: { 'x-admin-token': 'test-admin-secret-123' },
@@ -479,6 +491,17 @@ test('10. Reward start -> early claim rejected -> valid claim grants reward1h ->
     body: JSON.stringify({ deviceId: rewardDev, network: 'adsterra' }),
   });
   assert.equal(unsupportedStartRes.status, 400);
+
+  // Enable official Monetag rewarded callback for live-mode reward tests (Tests 10-12)
+  const enableRewardRes = await fetch(`${baseUrl}/admin/rewards/toggle`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-admin-token': 'test-admin-secret-123',
+    },
+    body: JSON.stringify({ network: 'monetag', enabled: true, showFn: 'show_11226634' }),
+  });
+  assert.equal(enableRewardRes.status, 200);
 
   // Free user starts reward session
   const startRes = await fetch(`${baseUrl}/api/rewards/start`, {
@@ -788,30 +811,44 @@ test('12. Admin reward report, revoke, Monetag toggle, and removal verification'
 });
 
 test('13. POST /api/rewards/postback verifies shared secret & marks session verified', async () => {
-  const pbDev = 'reward-dev-postback-03';
-  const startRes = await fetch(`${baseUrl}/api/rewards/start`, {
+  await fetch(`${baseUrl}/admin/rewards/toggle`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ deviceId: pbDev, network: 'monetag' }),
+    headers: { 'Content-Type': 'application/json', 'x-admin-token': 'test-admin-secret-123' },
+    body: JSON.stringify({ network: 'monetag', enabled: true, showFn: 'show_11226634' }),
   });
-  const startJson = await startRes.json() as any;
-  assert.equal(startJson.ok, true);
 
-  const badPb = await fetch(`${baseUrl}/api/rewards/postback`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-postback-secret': 'wrong-secret' },
-    body: JSON.stringify({ nonce: startJson.data.nonce, network: 'monetag' }),
-  });
-  assert.equal(badPb.status, 401);
+  try {
+    const pbDev = 'reward-dev-postback-03';
+    const startRes = await fetch(`${baseUrl}/api/rewards/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: pbDev, network: 'monetag' }),
+    });
+    const startJson = await startRes.json() as any;
+    assert.equal(startJson.ok, true);
 
-  const okPb = await fetch(`${baseUrl}/api/rewards/postback`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-postback-secret': 'monetag-postback-test-secret' },
-    body: JSON.stringify({ nonce: startJson.data.nonce, network: 'monetag' }),
-  });
-  assert.equal(okPb.status, 200);
-  const row = get(`SELECT status FROM reward_sessions WHERE nonce = ?`, startJson.data.nonce) as any;
-  assert.equal(row?.status, 'verified');
+    const badPb = await fetch(`${baseUrl}/api/rewards/postback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-postback-secret': 'wrong-secret' },
+      body: JSON.stringify({ nonce: startJson.data.nonce, network: 'monetag' }),
+    });
+    assert.equal(badPb.status, 401);
+
+    const okPb = await fetch(`${baseUrl}/api/rewards/postback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-postback-secret': 'monetag-postback-test-secret' },
+      body: JSON.stringify({ nonce: startJson.data.nonce, network: 'monetag' }),
+    });
+    assert.equal(okPb.status, 200);
+    const row = get(`SELECT status FROM reward_sessions WHERE nonce = ?`, startJson.data.nonce) as any;
+    assert.equal(row?.status, 'verified');
+  } finally {
+    await fetch(`${baseUrl}/admin/rewards/toggle`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-admin-token': 'test-admin-secret-123' },
+      body: JSON.stringify({ network: 'monetag', enabled: false, showFn: null }),
+    });
+  }
 });
 
 test('14. rewardAds.js client flow: uses real Monetag sponsor flow (no simulator), early cancel grants nothing; completion calls enterVipMode()', async () => {
@@ -2983,43 +3020,44 @@ test('34. Structured zone/verification validation errors, dangerous scheme URL b
   assert.equal(badPostbackNetwork.status, 400);
 });
 
-test('35. System starts in testMode=true across all layers, and live Monetag smartlinks rotate cleanly when switched to live mode while staying blocked in VIP Mode', async () => {
-  // 1. Verify fresh testMode=true defaults across static configs, env blueprints, backend & admin UI
+test('35. System permanently runs in Live Run Mode (testMode=false) across all layers, rotates Monetag smartlinks cleanly, and enforces 4-tier suppression', async () => {
+  // 1. Verify permanent Live Run Mode (testMode=false) across static configs, env blueprints, backend & admin UI
   const adsConfigSource = fs.readFileSync(path.join(process.cwd(), 'public', 'ads.config.js'), 'utf8');
   const cfgSandbox: any = { window: null as any };
   cfgSandbox.window = cfgSandbox;
   vm.runInNewContext(adsConfigSource, cfgSandbox, { filename: 'ads.config.js' });
-  assert.equal(cfgSandbox.MRS_ADS_CONFIG.testMode, true);
+  assert.equal(cfgSandbox.MRS_ADS_CONFIG.testMode, false);
   assert.equal(cfgSandbox.MRS_ADS_CONFIG.monetag.showRegularAds, true);
   assert.equal(cfgSandbox.MRS_ADS_CONFIG.monetag.directZones.length, 10);
   assert.equal(cfgSandbox.MRS_ADS_CONFIG.daily.requiredAdsPerDay, 1);
 
   const renderYaml = fs.readFileSync(path.join(process.cwd(), 'render.yaml'), 'utf8');
-  assert.match(renderYaml, /key:\s*ADS_TEST_MODE\s+value:\s*"true"/);
+  assert.match(renderYaml, /key:\s*ADS_TEST_MODE\s+value:\s*"false"/);
   assert.match(renderYaml, /key:\s*REQUIRED_ADS_PER_DAY\s+value:\s*"1"/);
   assert.match(renderYaml, /key:\s*MONETAG_SHOW_REGULAR_ADS\s+value:\s*"true"/);
   assert.match(renderYaml, /key:\s*MONETAG_INTERSTITIAL_ENABLED\s+value:\s*"true"/);
   const envExample = fs.readFileSync(path.join(process.cwd(), '.env.example'), 'utf8');
-  assert.match(envExample, /^ADS_TEST_MODE=true$/m);
+  assert.match(envExample, /^ADS_TEST_MODE=false$/m);
   assert.match(envExample, /^REQUIRED_ADS_PER_DAY=1$/m);
   assert.match(envExample, /^MONETAG_SHOW_REGULAR_ADS=true$/m);
   assert.match(envExample, /^MONETAG_INTERSTITIAL_ENABLED=true$/m);
   const useAdGateSource = fs.readFileSync(path.join(process.cwd(), 'src', 'lib', 'useAdGate.ts'), 'utf8');
   assert.match(useAdGateSource, /interstitial:\s*true/);
-  assert.match(useAdGateSource, /testMode:\s*true/);
+  assert.match(useAdGateSource, /testMode:\s*false/);
   assert.match(useAdGateSource, /showRegularAds:\s*true/);
   assert.match(adManagerSource, /interstitial:\s*true/);
-  assert.match(adManagerSource, /testMode:\s*true/);
+  assert.match(adManagerSource, /testMode:\s*false/);
   assert.match(adManagerSource, /showRegularAds:\s*true/);
   const cleanCfgMod = await import(`../server/mrs-iptv-backend/src/config.js?sync=${Date.now()}`);
-  assert.equal(cleanCfgMod.config.rewards.adsTestMode, true);
+  assert.equal(cleanCfgMod.config.rewards.adsTestMode, false);
   assert.equal(cleanCfgMod.config.daily.requiredAdsPerDay, 1);
   assert.equal(cleanCfgMod.config.rewards.monetagShowRegularAds, true);
   assert.equal(cleanCfgMod.config.rewards.monetagInterstitialEnabled, true);
   const adminDashSource = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'AdminDashboardView.tsx'), 'utf8');
   assert.match(adminDashSource, /formats:\s*\{\s*banner:\s*true,\s*sticky:\s*true,\s*popunder:\s*false,\s*interstitial:\s*true,\s*push:\s*false\s*\}/);
-  assert.match(adminDashSource, /testMode:\s*true,/);
+  assert.match(adminDashSource, /testMode:\s*false,/);
   assert.match(adminDashSource, /showRegularAds:\s*true,/);
+  assert.equal(/Preview Test Mode/.test(adminDashSource), false);
   const securitySource = fs.readFileSync(path.join(process.cwd(), 'server', 'security.ts'), 'utf8');
   assert.ok(securitySource.includes('https://*.uplcm.com') && securitySource.includes('https://*.monetag.com'));
   assert.equal(/mitgo|admitad|adsterra|rzekl|highperformanceformat|pemsrv|realsrv/i.test(securitySource), false);
@@ -3029,17 +3067,13 @@ test('35. System starts in testMode=true across all layers, and live Monetag sma
   assert.match(cspHeader, /connect-src[^;]*https:\/\/\*\.uplcm\.com/);
   assert.match(cspHeader, /frame-src[^;]*https:\/\/\*\.uplcm\.com/);
 
-  // 2. Switch server explicitly to live mode to verify Monetag smartlink rendering & zone rotation
-  const liveRes = await fetch(`${baseUrl}/api/admin/ads/config`, {
+  // 2. Verify live mode config & rejection of testMode=true toggle
+  const rejectRes = await fetch(`${baseUrl}/api/admin/ads/config`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', 'x-admin-token': 'test-admin-secret-123' },
-    body: JSON.stringify({
-      testMode: false,
-      formats: { banner: true, sticky: true, popunder: false, interstitial: true, push: false },
-      monetag: { showRegularAds: true },
-    }),
+    body: JSON.stringify({ testMode: true }),
   });
-  assert.equal(liveRes.status, 200);
+  assert.equal(rejectRes.status, 400);
 
   const liveCfgRes = await fetch(`${baseUrl}/api/ads/config`);
   assert.equal(liveCfgRes.status, 200);
@@ -3054,9 +3088,9 @@ test('35. System starts in testMode=true across all layers, and live Monetag sma
     assert.ok(z.url.startsWith('https://uplcm.com/4/'), `Expected stored Monetag URL, got ${z.url}`);
   }
 
-  // Run ad-manager.js twice in Free Mode and verify sticky mobile banner renders real stored Monetag links and rotates zones
+  // 3. Verify Monetag smartlinks rotate cleanly and 4-tier suppression blocks sticky/extra formats across all tiers
   const sharedLs = new Map<string, string>();
-  const runStickyRender = async (adState: 'free' | 'vip') => {
+  const runTierRender = async (adState: 'free' | 'vip', tierName?: 'none' | 'daily' | 'vip' | 'reward') => {
     const appended: any[] = [];
     const makeNode = (tag: string): any => ({
       tagName: tag.toUpperCase(),
@@ -3074,7 +3108,10 @@ test('35. System starts in testMode=true across all layers, and live Monetag sma
       querySelector: () => null,
     });
     const liveStaticCfg = JSON.parse(JSON.stringify(cfgSandbox.MRS_ADS_CONFIG));
-    liveStaticCfg.testMode = false;
+    const mrsAdsObj: any = { state: () => adState, _trackLoadedScript: () => {} };
+    if (tierName) {
+      mrsAdsObj.tier = () => tierName;
+    }
     const sb: any = {
       console, Date, Math, JSON, Promise, Error, parseInt, URL, Blob,
       setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 2, clearInterval: () => {},
@@ -3082,7 +3119,7 @@ test('35. System starts in testMode=true across all layers, and live Monetag sma
       addEventListener: () => {},
       dispatchEvent: () => true,
       MRS_AD_STATE: adState,
-      MRS_ADS: { state: () => adState, _trackLoadedScript: () => {} },
+      MRS_ADS: mrsAdsObj,
       MRS_ADS_CONFIG: liveStaticCfg,
       navigator: { language: 'en-US', userAgent: 'Mozilla/5.0' },
       location: { pathname: '/', hash: '' },
@@ -3112,28 +3149,29 @@ test('35. System starts in testMode=true across all layers, and live Monetag sma
     sb.window = sb;
     vm.runInNewContext(adManagerSource, sb, { filename: 'ad-manager.js' });
     await new Promise((r) => setTimeout(r, 20));
-    return appended.find((el) => el.id === 'mrs-sticky-mobile-ad') || null;
+    return {
+      sticky: appended.find((el) => el.id === 'mrs-sticky-mobile-ad') || null,
+      pickedZone: sb.MRS_ADS_PICK_BANNER_ZONE ? sb.MRS_ADS_PICK_BANNER_ZONE() : null,
+    };
   };
 
-  const firstSticky = await runStickyRender('free');
-  assert.ok(firstSticky, 'First Free Mode sticky banner should render');
-  assert.equal(firstSticky.children[0].tagName, 'A');
-  assert.equal(firstSticky.children[0].getAttribute('href'), 'https://uplcm.com/4/11226634');
+  // Sticky & extra formats suppressed across real 4-tier runtime ('none', 'daily', 'vip', 'reward')
+  for (const [st, t] of [
+    ['free', 'none'],
+    ['free', 'daily'],
+    ['vip', 'vip'],
+    ['vip', 'reward'],
+  ] as const) {
+    const res = await runTierRender(st, t);
+    assert.equal(res.sticky, null, `Tier '${t}' must suppress sticky/extra Monetag formats`);
+  }
 
-  const secondSticky = await runStickyRender('free');
-  assert.ok(secondSticky, 'Second Free Mode sticky banner should render');
-  assert.equal(secondSticky.children[0].tagName, 'A');
-  assert.equal(secondSticky.children[0].getAttribute('href'), 'https://uplcm.com/4/11683565');
-
-  const vipSticky = await runStickyRender('vip');
-  assert.equal(vipSticky, null, 'VIP Mode must render zero Monetag sticky banners');
-
-  // Restore server back to testMode: true default
-  await fetch(`${baseUrl}/api/admin/ads/config`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json', 'x-admin-token': 'test-admin-secret-123' },
-    body: JSON.stringify({ testMode: true }),
-  });
+  // Rotation still cycles cleanly through all Monetag direct zones for home-top static banner selection
+  sharedLs.clear();
+  const r1 = await runTierRender('free', 'daily');
+  const r2 = await runTierRender('free', 'daily');
+  assert.equal(r1.pickedZone?.url, 'https://uplcm.com/4/11226634');
+  assert.equal(r2.pickedZone?.url, 'https://uplcm.com/4/11683565');
 });
 
 test('36. Daily Free TV Gate 1 ad/day flow enforces watch duration, issues signed daily token, and persists pass status', async () => {
@@ -3156,7 +3194,7 @@ test('36. Daily Free TV Gate 1 ad/day flow enforces watch duration, issues signe
   const startJson = (await startRes.json()) as any;
   assert.equal(startJson.ok, true);
   assert.ok(startJson.nonce);
-  assert.equal(startJson.data.testMode, true);
+  assert.equal(startJson.data.testMode, false);
 
   // Too early completion must fail with 400 too_early
   const earlyRes = await fetch(`${baseUrl}/api/daily/complete`, {
@@ -3345,97 +3383,110 @@ test('38. /api/daily/fail-allow, funnel telemetry report, VIP gate bypass, and 1
   const vipStartJson = (await vipStartRes.json()) as any;
   assert.equal(vipStartJson.error.code, 'already_vip');
 
-  // 4. 1-hour Reward VIP in testMode grants VIP token AND credits today's daily pass
-  const rewardDev = 'reward_daily_credit_005';
-  const rStartRes = await fetch(`${baseUrl}/api/rewards/start`, {
+  // 4. 1-hour Reward VIP in Live Run Mode grants VIP token AND credits today's daily pass
+  await fetch(`${baseUrl}/admin/rewards/toggle`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ deviceId: rewardDev, network: 'monetag' }),
+    headers: { 'Content-Type': 'application/json', 'x-admin-token': 'test-admin-secret-123' },
+    body: JSON.stringify({ network: 'monetag', enabled: true, showFn: 'show_11226634' }),
   });
-  assert.equal(rStartRes.status, 200);
-  const rStart = (await rStartRes.json()) as any;
-  run(
-    'UPDATE reward_sessions SET created_at = ? WHERE nonce = ?',
-    new Date(Date.now() - 25_000).toISOString(),
-    rStart.data.nonce
-  );
+  try {
+    const rewardDev = 'reward_daily_credit_005';
+    const rStartRes = await fetch(`${baseUrl}/api/rewards/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: rewardDev, network: 'monetag' }),
+    });
+    assert.equal(rStartRes.status, 200);
+    const rStart = (await rStartRes.json()) as any;
+    run(
+      'UPDATE reward_sessions SET created_at = ? WHERE nonce = ?',
+      new Date(Date.now() - 25_000).toISOString(),
+      rStart.data.nonce
+    );
 
-  const rClaimRes = await fetch(`${baseUrl}/api/rewards/claim`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ deviceId: rewardDev, nonce: rStart.data.nonce, network: 'monetag' }),
-  });
-  assert.equal(rClaimRes.status, 200);
-  const rClaim = (await rClaimRes.json()) as any;
-  assert.equal(rClaim.ok, true);
-  assert.equal(rClaim.data.tier, 'reward');
-  assert.ok(rClaim.data.token);
-  assert.ok(rClaim.data.dailyToken);
-  assert.ok(rClaim.data.dailyExpiresAt);
-  assert.ok(rClaim.data.dailyDay);
-  assert.equal(rClaim.data.dailyAdsRequired, 1);
+    const rClaimRes = await fetch(`${baseUrl}/api/rewards/claim`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: rewardDev, nonce: rStart.data.nonce, network: 'monetag' }),
+    });
+    assert.equal(rClaimRes.status, 200);
+    const rClaim = (await rClaimRes.json()) as any;
+    assert.equal(rClaim.ok, true);
+    assert.equal(rClaim.data.tier, 'reward');
+    assert.ok(rClaim.data.token);
+    assert.ok(rClaim.data.dailyToken);
+    assert.ok(rClaim.data.dailyExpiresAt);
+    assert.ok(rClaim.data.dailyDay);
+    assert.equal(rClaim.data.dailyAdsRequired, 1);
 
-  // Valid x-daily-token resolves 'daily' for rewardDev, while forged or cross-device tokens fall back to 'none'
-  const validDailyStatusRes = await fetch(`${baseUrl}/api/daily/status?deviceId=${encodeURIComponent(rewardDev)}`, {
-    headers: { 'x-daily-token': rClaim.data.dailyToken },
-  });
-  assert.equal(validDailyStatusRes.status, 200);
-  const validDailyStatus = (await validDailyStatusRes.json()) as any;
-  assert.equal(validDailyStatus.tier, 'daily');
-  assert.equal(validDailyStatus.adsDone, 1);
+    // Valid x-daily-token resolves 'daily' for rewardDev, while forged or cross-device tokens fall back to 'none'
+    const validDailyStatusRes = await fetch(`${baseUrl}/api/daily/status?deviceId=${encodeURIComponent(rewardDev)}`, {
+      headers: { 'x-daily-token': rClaim.data.dailyToken },
+    });
+    assert.equal(validDailyStatusRes.status, 200);
+    const validDailyStatus = (await validDailyStatusRes.json()) as any;
+    assert.equal(validDailyStatus.tier, 'daily');
+    assert.equal(validDailyStatus.adsDone, 1);
 
-  const crossDeviceStatusRes = await fetch(`${baseUrl}/api/daily/status?deviceId=other_device_9999`, {
-    headers: { 'x-daily-token': rClaim.data.dailyToken },
-  });
-  assert.equal(crossDeviceStatusRes.status, 200);
-  const crossDeviceStatus = (await crossDeviceStatusRes.json()) as any;
-  assert.equal(crossDeviceStatus.tier, 'none');
-  assert.equal(crossDeviceStatus.adsDone, 0);
+    const crossDeviceStatusRes = await fetch(`${baseUrl}/api/daily/status?deviceId=other_device_9999`, {
+      headers: { 'x-daily-token': rClaim.data.dailyToken },
+    });
+    assert.equal(crossDeviceStatusRes.status, 200);
+    const crossDeviceStatus = (await crossDeviceStatusRes.json()) as any;
+    assert.equal(crossDeviceStatus.tier, 'none');
+    assert.equal(crossDeviceStatus.adsDone, 0);
 
-  const forgedDailyStatusRes = await fetch(`${baseUrl}/api/daily/status?deviceId=${encodeURIComponent(rewardDev)}`, {
-    headers: { 'x-daily-token': `${rClaim.data.dailyToken.slice(0, -4)}AAAA` },
-  });
-  assert.equal(forgedDailyStatusRes.status, 200);
-  const forgedDailyStatus = (await forgedDailyStatusRes.json()) as any;
-  assert.equal(forgedDailyStatus.tier, 'none');
+    const forgedDailyStatusRes = await fetch(`${baseUrl}/api/daily/status?deviceId=${encodeURIComponent(rewardDev)}`, {
+      headers: { 'x-daily-token': `${rClaim.data.dailyToken.slice(0, -4)}AAAA` },
+    });
+    assert.equal(forgedDailyStatusRes.status, 200);
+    const forgedDailyStatus = (await forgedDailyStatusRes.json()) as any;
+    assert.equal(forgedDailyStatus.tier, 'none');
 
-  // Decoded daily token includes day + dayEndAt, and expired daily tokens are rejected (410 expired)
-  const { verifyToken, issueDailyPassToken, checkEntitlement } = await import('../server/mrs-iptv-backend/src/redeem.js');
-  const decodedDaily = verifyToken(rClaim.data.dailyToken);
-  assert.ok(decodedDaily);
-  assert.equal(decodedDaily.day, rClaim.data.dailyDay);
-  assert.equal(decodedDaily.dayEndAt, rClaim.data.dailyExpiresAt);
+    // Decoded daily token includes day + dayEndAt, and expired daily tokens are rejected (410 expired)
+    const { verifyToken, issueDailyPassToken, checkEntitlement } = await import('../server/mrs-iptv-backend/src/redeem.js');
+    const decodedDaily = verifyToken(rClaim.data.dailyToken);
+    assert.ok(decodedDaily);
+    assert.equal(decodedDaily.day, rClaim.data.dailyDay);
+    assert.equal(decodedDaily.dayEndAt, rClaim.data.dailyExpiresAt);
 
-  const expiredDailyToken = issueDailyPassToken({
-    deviceId: rewardDev,
-    day: rClaim.data.dailyDay,
-    adsDone: 1,
-    adsRequired: 1,
-    expiresAtMs: Date.now() - 60_000,
-  });
-  const expiredCheck = checkEntitlement({ token: expiredDailyToken, deviceId: rewardDev });
-  assert.equal(expiredCheck.ok, false);
-  assert.equal(expiredCheck.status, 410);
-  assert.equal(expiredCheck.code, 'expired');
+    const expiredDailyToken = issueDailyPassToken({
+      deviceId: rewardDev,
+      day: rClaim.data.dailyDay,
+      adsDone: 1,
+      adsRequired: 1,
+      expiresAtMs: Date.now() - 60_000,
+    });
+    const expiredCheck = checkEntitlement({ token: expiredDailyToken, deviceId: rewardDev });
+    assert.equal(expiredCheck.ok, false);
+    assert.equal(expiredCheck.status, 410);
+    assert.equal(expiredCheck.code, 'expired');
 
-  const { signToken, hashDevice } = await import('../server/mrs-iptv-backend/src/redeem.js');
-  const badDayEndToken = signToken({
-    v: 1,
-    kind: 'daily',
-    dev: hashDevice(rewardDev),
-    day: rClaim.data.dailyDay,
-    dayEndAt: 'not-a-valid-iso-date',
-    adsDone: 1,
-    req: 1,
-    exp: Math.floor((Date.now() + 3600_000) / 1000),
-  });
-  const badDayEndCheck = checkEntitlement({ token: badDayEndToken, deviceId: rewardDev });
-  assert.equal(badDayEndCheck.ok, false);
-  assert.equal(badDayEndCheck.status, 401);
+    const { signToken, hashDevice } = await import('../server/mrs-iptv-backend/src/redeem.js');
+    const badDayEndToken = signToken({
+      v: 1,
+      kind: 'daily',
+      dev: hashDevice(rewardDev),
+      day: rClaim.data.dailyDay,
+      dayEndAt: 'not-a-valid-iso-date',
+      adsDone: 1,
+      req: 1,
+      exp: Math.floor((Date.now() + 3600_000) / 1000),
+    });
+    const badDayEndCheck = checkEntitlement({ token: badDayEndToken, deviceId: rewardDev });
+    assert.equal(badDayEndCheck.ok, false);
+    assert.equal(badDayEndCheck.status, 401);
 
-  const crossDeviceCheck = checkEntitlement({ token: rClaim.data.dailyToken, deviceId: 'other_device_9999' });
-  assert.equal(crossDeviceCheck.ok, false);
-  assert.equal(crossDeviceCheck.status, 401);
+    const crossDeviceCheck = checkEntitlement({ token: rClaim.data.dailyToken, deviceId: 'other_device_9999' });
+    assert.equal(crossDeviceCheck.ok, false);
+    assert.equal(crossDeviceCheck.status, 401);
+  } finally {
+    await fetch(`${baseUrl}/admin/rewards/toggle`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-admin-token': 'test-admin-secret-123' },
+      body: JSON.stringify({ network: 'monetag', enabled: false, showFn: null }),
+    });
+  }
 });
 
 test('30. Monetag rewarded.url configuration validates approved HTTPS URLs, propagates via /api/ads/config + /api/rewards/start, and drives dynamic ad triggers', async () => {
@@ -5038,7 +5089,7 @@ test('45. Modular host middleware, strict reward revocation/unrevoke, automated 
 
   // 3. Strict reward revocation, postback lifecycle, unrevoke recovery, and automated server cleanup
   saveAdSettings({
-    testMode: true,
+    testMode: false,
     monetag: {
       rewarded: {
         enabled: true,
@@ -6936,7 +6987,7 @@ test('53. GA4 G-L1NB0LV3VX setup, event-triggered VIP reward prompt rules, deskt
   assert.equal(appSrc.includes('HourlyAdReminderOverlay'), false, 'Unprompted HourlyAdReminderOverlay should be removed');
   assert.ok(appSrc.includes('RewardVipPromptModal'));
   assert.ok(appSrc.includes('Save 10 TK on 2M · Save 50 TK on 6M · Save 100 TK on 12M VIP Passes.'));
-  assert.ok(appSrc.includes('openVipModal(6)'));
+  assert.ok(/openVipModal\(6(?:,\s*'reward_expired')?\)/.test(appSrc));
 
   assert.ok(adBannerSrc.includes("placement === 'player-below'"));
   assert.ok(adBannerSrc.includes('isDesktopViewport'));
@@ -7172,6 +7223,210 @@ test('55. Manual timestamp comparisons in server.ts, adsRouter.ts, redeem.js, an
   assert.equal(isTimestampExpired(base - 1, base), true);
   assert.equal(isTimestampExpired('not-a-timestamp', base), false);
 });
+
+test('56. Complete Live Run Mode audit, 4-tier channel URL gating, MRS_ADS.tier/showGate/showReward APIs, and Daily Gate UX rules', async () => {
+  // 1. Zero testMode=true, zero placeholder banners, zero test preview UI anywhere in production files
+  const liveFiles = [
+    'public/ads.config.js',
+    'public/ad-gate.js',
+    'public/ad-manager.js',
+    'public/rewardAds.js',
+    'src/lib/useAdGate.ts',
+    'src/components/DailyAdGateModal.tsx',
+    'src/components/AdBannerUnit.tsx',
+    'src/components/AdminDashboardView.tsx',
+    'src/components/RewardedAdInterstitial.tsx',
+    'src/components/ModernAdModal.tsx',
+    'src/components/HourlyAdReminderOverlay.tsx',
+    'server/adsRouter.ts',
+    'server/mrs-iptv-backend/src/config.js',
+    '.env.example',
+    'render.yaml',
+    'README.md',
+  ];
+  for (const rel of liveFiles) {
+    const content = fs.readFileSync(path.join(process.cwd(), rel), 'utf8');
+    assert.equal(/\[TEST 320x50\]|\[TEST 728x90\]|Preview Test Mode|Test Mode Preview|ADS_TEST_MODE=true/i.test(content), false, `Test-mode string found in ${rel}`);
+  }
+
+  // 2. Verify ad-gate.js exposes tier(), showGate(), showReward(), and sets data-mrs-tier attribute
+  const gateStore = new Map<string, string>();
+  const domAttrs = new Map<string, string>();
+  const dispatched: Array<{ type: string; detail: any }> = [];
+  const makeGateSandbox = (opts: { fetchData?: any; token?: string; dailyPass?: any } = {}) => {
+    gateStore.clear();
+    domAttrs.clear();
+    if (opts.token) {
+      gateStore.set('mrs_vip_entitlement', JSON.stringify({ token: opts.token, expiresAt: new Date(Date.now() + 3600_000).toISOString() }));
+    }
+    if (opts.dailyPass) {
+      gateStore.set('mrs_daily_pass', JSON.stringify(opts.dailyPass));
+    }
+    const sb: any = {
+      console, Date, Math, JSON, Promise, AbortController, encodeURIComponent, URL,
+      setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 2, clearInterval: () => {},
+      CustomEvent: class CustomEvent { type: string; detail: any; constructor(t: string, o?: any) { this.type = t; this.detail = o?.detail; } },
+      addEventListener: () => {},
+      dispatchEvent: (ev: any) => { dispatched.push({ type: ev.type, detail: ev.detail }); return true; },
+      document: {
+        cookie: '',
+        head: { appendChild: (el: any) => el },
+        documentElement: {
+          setAttribute: (k: string, v: string) => domAttrs.set(k, String(v)),
+          getAttribute: (k: string) => domAttrs.get(k) || null,
+          appendChild: (el: any) => el,
+        },
+        getElementById: () => null,
+        createElement: () => ({ style: {}, setAttribute: () => {}, appendChild: () => {} }),
+        createTextNode: (t: string) => ({ textContent: t }),
+        querySelectorAll: () => [],
+      },
+      navigator: { serviceWorker: { getRegistrations: async () => [] } },
+      localStorage: {
+        get length() { return gateStore.size; },
+        key: (i: number) => Array.from(gateStore.keys())[i] ?? null,
+        getItem: (k: string) => (gateStore.has(k) ? gateStore.get(k)! : null),
+        setItem: (k: string, v: string) => gateStore.set(k, String(v)),
+        removeItem: (k: string) => gateStore.delete(k),
+      },
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, data: opts.fetchData || { active: false } }),
+      }),
+    };
+    sb.window = sb;
+    vm.runInNewContext(adGateSource, sb, { filename: 'ad-gate.js' });
+    return sb;
+  };
+
+  // No token & no daily pass -> 'none'
+  const sbNone = makeGateSandbox();
+  assert.equal(sbNone.MRS_ADS.tier(), 'none');
+  assert.equal(typeof sbNone.MRS_ADS.showGate, 'function');
+  assert.equal(typeof sbNone.MRS_ADS.showReward, 'function');
+
+  // No token + valid daily pass -> 'daily'
+  const sbDaily = makeGateSandbox({
+    dailyPass: { tier: 'daily', passToken: 'daily-tok-test', adsDone: 1, adsRequired: 1, expiresAt: new Date(Date.now() + 3600_000).toISOString() },
+  });
+  assert.equal(sbDaily.MRS_ADS.tier(), 'daily');
+
+  // Active paid VIP token -> 'vip'
+  const sbVip = makeGateSandbox({
+    token: 'vip-tok-56',
+    fetchData: { active: true, plan: 'vip', tier: 'vip', expiresAt: new Date(Date.now() + 86400_000).toISOString() },
+  });
+  await sbVip.MRS_ADS.refresh();
+  assert.equal(sbVip.MRS_ADS.tier(), 'vip');
+
+  // Active 1h reward token -> 'reward'
+  const sbReward = makeGateSandbox({
+    token: 'rew-tok-56',
+    fetchData: { active: true, plan: 'reward1h', tier: 'reward', expiresAt: new Date(Date.now() + 3600_000).toISOString() },
+  });
+  await sbReward.MRS_ADS.refresh();
+  assert.equal(sbReward.MRS_ADS.tier(), 'reward');
+
+  // 3. Server-side resolveRequestTierFromRequest enforces 4 tiers & strips URLs properly in server.ts
+  const { resolveRequestTierFromRequest } = await import('../server/adsRouter.js');
+  const { issueDailyPassToken, hashDevice, signToken } = await import('../server/mrs-iptv-backend/src/redeem.js');
+
+  const makeMockReq = (headers: Record<string, string>) => {
+    const normalized: Record<string, string> = {};
+    for (const [k, v] of Object.entries(headers)) normalized[k.toLowerCase()] = v;
+    return {
+      headers: normalized,
+      query: {},
+      get: (name: string) => normalized[name.toLowerCase()],
+    } as any;
+  };
+
+  const testDev = 'channel-gate-dev-56';
+  const testDevHash = hashDevice(testDev);
+  const noneTier = resolveRequestTierFromRequest(makeMockReq({ cookie: 'mrs_vip_active=1', 'x-device-id': testDev }));
+  assert.equal(noneTier.tier, 'none', 'Forged mrs_vip_active=1 cookie must never grant VIP or daily tier');
+
+  const futureExpMs = Date.now() + 3600_000;
+  run(
+    `INSERT OR REPLACE INTO daily_passes(device_hash, ip_hash, day, ads_done, started_at, pass_expires_at, fail_grants_used, updated_at)
+     VALUES (?, 'ip56', '2026-12-06', 1, ?, ?, 0, ?)`,
+    testDevHash,
+    Date.now(),
+    futureExpMs,
+    Date.now()
+  );
+  const validDailyTok = issueDailyPassToken({
+    deviceId: testDev,
+    day: '2026-12-06',
+    adsDone: 1,
+    adsRequired: 1,
+    expiresAtMs: futureExpMs,
+  });
+  const dailyTier = resolveRequestTierFromRequest(makeMockReq({ 'x-daily-token': validDailyTok, 'x-device-id': testDev }));
+  assert.equal(dailyTier.tier, 'daily');
+
+  const rewIns = run(
+    `INSERT INTO reward_grants(device_hash, ip_hash, network, granted_at, expires_at) VALUES (?, 'ip56', 'monetag', ?, ?)`,
+    testDevHash,
+    new Date().toISOString(),
+    new Date(futureExpMs).toISOString()
+  );
+  const validRewTok = signToken({
+    v: 3,
+    kind: 'reward',
+    gid: Number(rewIns.lastInsertRowid),
+    dev: testDevHash,
+    plan: 'reward1h',
+    network: 'monetag',
+    exp: Math.floor(futureExpMs / 1000),
+  });
+  const rewardTier = resolveRequestTierFromRequest(makeMockReq({ authorization: `Bearer ${validRewTok}`, 'x-device-id': testDev }));
+  assert.equal(rewardTier.tier, 'reward');
+
+  const vipTier = resolveRequestTierFromRequest(makeMockReq({ authorization: `Bearer ${activeVipToken}`, 'x-device-id': TEST_DEVICE }));
+  assert.equal(vipTier.tier, 'vip');
+
+  // Verify server.ts enforces URL stripping & tier checks on /api/channels and /api/all-channels
+  const serverSrc = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8');
+  assert.ok(serverSrc.includes('resolveRequestTierFromRequest(req)'));
+  assert.ok(serverSrc.includes('canTierAccessChannelUrl(resolvedTier.tier, ch, rewardUnlocksVip)'));
+  assert.ok(serverSrc.includes('redactLockedChannelFields'));
+  assert.equal(
+    /cookieHeader\.includes\(['"]mrs_vip_active=1['"]\)|req\.headers\.cookie.*mrs_vip_active=1/.test(serverSrc),
+    false,
+    'server.ts must not trust spoofable mrs_vip_active=1 cookie'
+  );
+
+  // 4. Verify React UX rules & required copy in DailyAdGateModal, AdBannerUnit, App.tsx, and adSystem.ts
+  const gateModalSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/DailyAdGateModal.tsx'), 'utf8');
+  assert.ok(gateModalSrc.includes('Ad, about 10-15 seconds'));
+  assert.ok(gateModalSrc.includes("Watch one short ad to unlock today&apos;s free TV. Ads keep M R S TV free."));
+  assert.ok(gateModalSrc.includes('Ad 1 of 1'));
+  assert.ok(gateModalSrc.includes('isDataSaverActive') && gateModalSrc.includes('saveData'));
+  assert.ok(gateModalSrc.includes('preloadTimeoutMs'));
+
+  const bannerSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/AdBannerUnit.tsx'), 'utf8');
+  assert.ok(bannerSrc.includes("userTier === 'daily'"));
+  assert.ok(bannerSrc.includes("placement === 'home-top'"));
+
+  const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.ok(appSrc.includes('buildAuthAndDailyHeaders'));
+  assert.ok(appSrc.includes('Free access = one short ad per day. VIP removes ads.'));
+
+  const adSysSrc = fs.readFileSync(path.join(process.cwd(), 'src/lib/adSystem.ts'), 'utf8');
+  assert.ok(adSysSrc.includes('VIP free: ${Math.max(1, remainingMinutes)} min left'));
+
+  const adminSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/AdminDashboardView.tsx'), 'utf8');
+  assert.ok(adminSrc.includes('rewardedSnippetInput') && adminSrc.includes('Save Snippet'));
+
+  const homeSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/Home.tsx'), 'utf8');
+  assert.ok(homeSrc.includes('data-match-perks-strip="1"') && homeSrc.includes("userTier === 'daily'"));
+
+  const premiumSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/PremiumModal.tsx'), 'utf8');
+  assert.ok(premiumSrc.includes('data-vip-discount-compare="1"') && premiumSrc.includes("upgradeContext = 'default'"));
+});
+
 
 
 

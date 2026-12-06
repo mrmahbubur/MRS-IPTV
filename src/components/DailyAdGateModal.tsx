@@ -29,6 +29,17 @@ interface DailyAdGateModalProps {
 }
 
 type ModalPhase = 'intro' | 'watching' | 'error' | 'unlocked';
+type PreloadStatus = 'idle' | 'loading' | 'ready' | 'timed_out' | 'blocked' | 'skipped_save_data';
+
+function isDataSaverActive(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  try {
+    const conn = (navigator as any).connection || (navigator as any).mozConnection || (navigator as any).webkitConnection;
+    return Boolean(conn?.saveData);
+  } catch {
+    return false;
+  }
+}
 
 export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
   isOpen,
@@ -42,9 +53,10 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
   onOpenVipModal,
   onRewardedGranted,
 }) => {
-  const { isFreeMode, isVipLocked, adConfig } = useAdGate();
+  const { isFreeMode, isVipLocked, userTier, adConfig } = useAdGate();
   const clientVip = detectClientVipState();
   const rewardAvailable = Boolean(adConfig.monetag?.rewardedEnabled || adConfig.rewards?.anyRewardedAvailable);
+  const preloadTimeoutMs = Math.max(1000, Number(adConfig.daily?.preloadTimeoutMs || 4000));
 
   const [phase, setPhase] = useState<ModalPhase>('intro');
   const [secondsLeft, setSecondsLeft] = useState<number>(10);
@@ -52,10 +64,11 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState<boolean>(false);
   const [activeNonce, setActiveNonce] = useState<string | null>(null);
-  const [isTestSession, setIsTestSession] = useState<boolean>(adConfig.testMode);
 
   const intervalRef = useRef<number | null>(null);
   const shownTrackedRef = useRef<boolean>(false);
+  const preloadStatusRef = useRef<PreloadStatus>('idle');
+  const preloadPromiseRef = useRef<Promise<PreloadStatus> | null>(null);
 
   const clearCountdown = useCallback(() => {
     if (intervalRef.current !== null) {
@@ -69,6 +82,8 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
     if (!isOpen) {
       clearCountdown();
       shownTrackedRef.current = false;
+      preloadStatusRef.current = 'idle';
+      preloadPromiseRef.current = null;
       setPhase('intro');
       setStatusMessage(null);
       setIsBusy(false);
@@ -76,7 +91,15 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
       return;
     }
 
-    if (!isFreeMode || isVipLocked || clientVip.isVip || clientVip.isLocked || adFreeState?.isActive) {
+    if (
+      !isFreeMode ||
+      isVipLocked ||
+      clientVip.isVip ||
+      clientVip.isLocked ||
+      adFreeState?.isActive ||
+      userTier === 'vip' ||
+      userTier === 'reward'
+    ) {
       clearCountdown();
       onUnlocked();
       return;
@@ -86,6 +109,82 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
       shownTrackedRef.current = true;
       reportAdFunnelEvent('gate_shown', 'none', targetChannel?.id, trigger);
     }
+
+    // Idle preload of Monetag gate target (skip in Data-Saver mode, timeout at 4s)
+    if (isDataSaverActive()) {
+      preloadStatusRef.current = 'skipped_save_data';
+      preloadPromiseRef.current = Promise.resolve('skipped_save_data');
+      return;
+    }
+
+    let cancelled = false;
+    const zone = getInterstitialAdZone();
+    preloadStatusRef.current = 'loading';
+
+    const runPreload = (): Promise<PreloadStatus> =>
+      new Promise<PreloadStatus>((resolve) => {
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timerId = window.setTimeout(() => {
+          try {
+            controller?.abort();
+          } catch {}
+          if (!cancelled) {
+            preloadStatusRef.current = 'timed_out';
+          }
+          resolve('timed_out');
+        }, preloadTimeoutMs);
+
+        const finish = (status: PreloadStatus) => {
+          window.clearTimeout(timerId);
+          if (!cancelled) {
+            preloadStatusRef.current = status;
+          }
+          resolve(status);
+        };
+
+        try {
+          fetch(zone.url, {
+            method: 'GET',
+            mode: 'no-cors',
+            cache: 'no-store',
+            credentials: 'omit',
+            signal: controller?.signal,
+          })
+            .then(() => finish('ready'))
+            .catch(() => finish('blocked'));
+        } catch {
+          finish('blocked');
+        }
+      });
+
+    const ric = (window as any).requestIdleCallback;
+    if (typeof ric === 'function') {
+      const idleId = ric(
+        () => {
+          if (!cancelled && !preloadPromiseRef.current) {
+            preloadPromiseRef.current = runPreload();
+          }
+        },
+        { timeout: 250 }
+      );
+      return () => {
+        cancelled = true;
+        try {
+          (window as any).cancelIdleCallback?.(idleId);
+        } catch {}
+      };
+    }
+
+    const fallbackId = window.setTimeout(() => {
+      if (!cancelled && !preloadPromiseRef.current) {
+        preloadPromiseRef.current = runPreload();
+      }
+    }, 50);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(fallbackId);
+    };
   }, [
     isOpen,
     isFreeMode,
@@ -93,6 +192,8 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
     clientVip.isVip,
     clientVip.isLocked,
     adFreeState?.isActive,
+    userTier,
+    preloadTimeoutMs,
     targetChannel?.id,
     trigger,
     onUnlocked,
@@ -101,7 +202,16 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
 
   useEffect(() => () => clearCountdown(), [clearCountdown]);
 
-  if (!isOpen || !isFreeMode || isVipLocked || clientVip.isVip || clientVip.isLocked || adFreeState?.isActive) {
+  if (
+    !isOpen ||
+    !isFreeMode ||
+    isVipLocked ||
+    clientVip.isVip ||
+    clientVip.isLocked ||
+    adFreeState?.isActive ||
+    userTier === 'vip' ||
+    userTier === 'reward'
+  ) {
     return null;
   }
 
@@ -118,8 +228,8 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
       setPhase('unlocked');
       setStatusMessage(
         updated.adsDone >= updated.adsRequired
-          ? 'Daily Free TV pass unlocked! Starting stream...'
-          : `Ad 1 of ${updated.adsRequired} complete — enjoy uninterrupted TV!`
+          ? 'Thank you! Today’s free TV pass is active. Starting your channel...'
+          : `Ad ${updated.adsDone} of ${updated.adsRequired} complete — enjoy uninterrupted TV!`
       );
       window.setTimeout(() => {
         onUnlocked(updated);
@@ -135,6 +245,7 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
   };
 
   const handleFallbackAllowOnce = async (reason: string) => {
+    reportAdFunnelEvent('blocked_failed', 'none', targetChannel?.id, reason);
     try {
       const granted = await claimDailyFailAllow(reason);
       reportAdFunnelEvent('continued_to_channel', 'daily', targetChannel?.id, reason);
@@ -147,7 +258,8 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
     } catch (fallbackErr: any) {
       setPhase('error');
       setStatusMessage(
-        fallbackErr?.message || 'Please disable your ad blocker for M R S TV, watch a rewarded ad, or unlock VIP.'
+        fallbackErr?.message ||
+          "We couldn't show the ad. Please allow ads to support us, watch a rewarded ad, or try VIP."
       );
     }
   };
@@ -158,28 +270,36 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
     setStatusMessage(null);
 
     try {
+      // Wait at most preloadTimeoutMs (4s default) if an idle preload is still finishing
+      if (preloadStatusRef.current === 'loading' && preloadPromiseRef.current) {
+        await preloadPromiseRef.current;
+      }
+      if (preloadStatusRef.current === 'timed_out' || preloadStatusRef.current === 'blocked') {
+        await handleFallbackAllowOnce(
+          preloadStatusRef.current === 'timed_out' ? 'preload_timeout' : 'ad_blocked'
+        );
+        return;
+      }
+
       const session = await startDailyAdSession(trigger);
       const waitSecs = Math.max(2, Math.ceil((session.minWatchMs || 10000) / 1000));
       setActiveNonce(session.nonce);
-      setIsTestSession(Boolean(session.testMode));
       setTotalSeconds(waitSecs);
       setSecondsLeft(waitSecs);
       reportAdFunnelEvent('ad_started', 'none', targetChannel?.id, trigger);
 
-      // In Live Mode (testMode === false), open Monetag direct zone gently in a new tab with preload check
-      if (!session.testMode) {
-        const zone = getInterstitialAdZone();
-        let openedWin: Window | null = null;
-        try {
-          openedWin = window.open(zone.url, '_blank', 'noopener,noreferrer');
-        } catch {
-          openedWin = null;
-        }
-        if (!openedWin) {
-          // Popup blocked or ad blocker intercepted — apply smooth allowOnce grace fallback if enabled
-          await handleFallbackAllowOnce('popup_blocked');
-          return;
-        }
+      // Open live Monetag gate zone in a new tab cleanly
+      const zone = getInterstitialAdZone();
+      let openedWin: Window | null = null;
+      try {
+        openedWin = window.open(zone.url, '_blank', 'noopener,noreferrer');
+      } catch {
+        openedWin = null;
+      }
+      if (!openedWin) {
+        // Popup blocked or ad blocker intercepted — apply smooth allowOnce grace fallback if enabled
+        await handleFallbackAllowOnce('popup_blocked');
+        return;
       }
 
       setPhase('watching');
@@ -248,6 +368,7 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
   const progressPct = totalSeconds > 0
     ? Math.min(100, Math.max(0, Math.round(((totalSeconds - secondsLeft) / totalSeconds) * 100)))
     : 0;
+  const stepLabel = adsRequired === 2 ? `Ad ${Math.min(adNumber, 2)} of 2` : 'Ad 1 of 1';
 
   return (
     <div
@@ -262,17 +383,9 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
           <div className="min-w-0">
             <div className="flex items-center gap-2 text-[11px] font-medium text-sky-300">
               <Tv2 className="w-4 h-4 shrink-0" />
-              <span>
-                {adsRequired === 2
-                  ? `Daily Free TV · Step ${Math.min(adNumber, 2)} of 2`
-                  : 'Daily Free TV Pass'}
-              </span>
-              {adConfig.testMode && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-amber-300">Test Preview</span>
-                </>
-              )}
+              <span>{stepLabel}</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-slate-300">Ad, about 10-15 seconds</span>
             </div>
             <h2 id="daily-gate-title" className="mt-1 text-lg font-bold tracking-tight text-white">
               {targetChannel ? `Watch ${targetChannel.name} Free` : 'Unlock Free Live TV'}
@@ -294,19 +407,21 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
             <div className="space-y-4">
               <div className="rounded-xl bg-[#070B1A] border border-amber-400/30 p-5 text-center space-y-2.5">
                 <p className="text-xs font-semibold text-amber-300">
-                  {isTestSession
-                    ? 'Test Mode Preview (Zero External Ad Calls)'
-                    : 'Monetag Ad Partner Active in New Tab'}
+                  {stepLabel} · Ad, about 10-15 seconds
                 </p>
                 <div className="text-4xl font-black text-sky-400 font-mono tabular-nums">
                   {secondsLeft}s
                 </div>
                 <p className="text-xs text-slate-300 leading-relaxed">
-                  {isTestSession
-                    ? 'Simulating a short ad view. Your channel starts automatically once the timer finishes.'
-                    : 'Keep this page open while the timer completes to unlock uninterrupted streaming.'}
+                  Keep this page open while the ad finishes to unlock today&apos;s free TV pass until 4:00 AM.
                 </p>
-                <div className="w-full h-2 rounded-full bg-white/10 overflow-hidden mt-2">
+                <div
+                  className="w-full h-2 rounded-full bg-white/10 overflow-hidden mt-2"
+                  role="progressbar"
+                  aria-valuenow={progressPct}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                >
                   <div
                     className="h-full bg-sky-400 transition-all duration-500"
                     style={{ width: `${progressPct}%` }}
@@ -318,7 +433,7 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
                 onClick={handleCloseEarly}
                 className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-slate-300 cursor-pointer transition-colors"
               >
-                Cancel (No Pass Unlocked)
+                Leave Gate (No Pass Unlocked)
               </button>
             </div>
           ) : phase === 'unlocked' ? (
@@ -328,13 +443,18 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
             </div>
           ) : (
             <>
-              <p className="text-sm text-slate-200 leading-relaxed">
-                {adsRequired === 1
-                  ? 'Watch just 1 quick ad per day to stream all 8,200+ free live channels smoothly until 4:00 AM — no annoying interruptions every few clicks.'
-                  : adNumber === 1
-                    ? 'Watch 1 short ad now to start streaming right away. Only 1 more quick check happens on a later visit today.'
-                    : 'One quick final ad check completes your full-day Free TV pass until 4:00 AM.'}
-              </p>
+              <div className="space-y-1.5">
+                <p className="text-sm text-slate-200 leading-relaxed">
+                  Watch one short ad to unlock today&apos;s free TV. Ads keep M R S TV free.
+                </p>
+                <p className="text-xs text-slate-400">
+                  {adsRequired === 1
+                    ? 'Ad 1 of 1 · Unlocks free live channels until 4:00 AM.'
+                    : adNumber === 1
+                      ? 'Ad 1 of 2 · Unlocks viewing right away until 4:00 AM.'
+                      : 'Ad 2 of 2 · Completes today’s free TV pass until 4:00 AM.'}
+                </p>
+              </div>
 
               {statusMessage && (
                 <div className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-500/10 border border-amber-400/35 text-xs text-amber-200">
@@ -354,9 +474,7 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
                   <span>
                     {isBusy
                       ? 'Preparing Short Ad...'
-                      : adsRequired === 2
-                        ? `Watch Short Ad (${adNumber} of 2)`
-                        : 'Watch 1 Short Ad · Free All Day'}
+                      : `Watch Ad (${stepLabel}) · Free Until 4:00 AM`}
                   </span>
                 </button>
 
@@ -368,7 +486,7 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
                     className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/45 text-amber-200 font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
                   >
                     <Sparkles className="w-4 h-4 text-amber-300 shrink-0" />
-                    <span>Or Watch Rewarded Ad → Get 1 Hour Ad-Free VIP</span>
+                    <span>Watch an ad, get 1 hour VIP (free)</span>
                   </button>
                 )}
 
@@ -383,7 +501,7 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
                   className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
                   <Crown className="w-4 h-4 text-amber-400 shrink-0" />
-                  <span>Go Paid VIP · Zero Ads Forever</span>
+                  <span>Go VIP · Zero Ads Forever</span>
                 </button>
               </div>
 

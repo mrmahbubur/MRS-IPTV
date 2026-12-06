@@ -33,7 +33,7 @@
       interstitial: true,
       push: false
     },
-    testMode: true,
+    testMode: false,
     daily: {
       requiredAdsPerDay: 1,
       dayTimezone: 'Asia/Dhaka',
@@ -138,6 +138,36 @@
 
   function isFreeState() {
     return Boolean(win.MRS_ADS && typeof win.MRS_ADS.state === 'function' && win.MRS_ADS.state() === 'free');
+  }
+
+  function getUserTier() {
+    if (win.MRS_ADS && typeof win.MRS_ADS.tier === 'function') {
+      return win.MRS_ADS.tier();
+    }
+    if (!isFreeState()) return 'pending';
+    try {
+      var rawDaily = lsGet('mrs_daily_pass');
+      if (rawDaily) {
+        var parsedDaily = JSON.parse(rawDaily);
+        if (parsedDaily && typeof parsedDaily === 'object') {
+          var expMs = parseTimestampMs(parsedDaily.expiresAt || parsedDaily.dayEndAt);
+          var notExpired = isNaN(expMs) || expMs > Date.now();
+          if (notExpired && (parsedDaily.tier === 'daily' || (parsedDaily.passToken && Number(parsedDaily.adsDone || 0) >= Number(parsedDaily.adsRequired || 1)))) {
+            return 'daily';
+          }
+        }
+      }
+    } catch (e) {}
+    return 'none';
+  }
+
+  function areExtraFormatsSuppressed() {
+    if (win.MRS_ADS && typeof win.MRS_ADS.tier === 'function') {
+      var t = win.MRS_ADS.tier();
+      return t === 'pending' || t === 'vip' || t === 'reward' || t === 'daily' || t === 'none';
+    }
+    var tier = getUserTier();
+    return tier === 'pending' || tier === 'vip' || tier === 'reward' || tier === 'daily';
   }
 
   function isNativeWebView() {
@@ -765,8 +795,7 @@
 
   function setupSafePopunderCap() {
     if (popunderHandlerBound || !isFreeState() || !hasAdConsent()) return;
-    if (isNativeWebView() || !serverFormatConfig.formats.popunder) return;
-    if (Boolean(serverFormatConfig.testMode)) return;
+    if (areExtraFormatsSuppressed() || isNativeWebView() || !serverFormatConfig.formats.popunder) return;
 
     var cfg = win.MRS_ADS_CONFIG || {};
     var rawPopSnippet = isMonetagRegularAllowed() && cfg.monetag && cfg.monetag.popunder
@@ -853,104 +882,80 @@
   }
 
   function renderStickyMobileBanner() {
-    if (!isFreeState() || !hasAdConsent()) return;
-    if (!serverFormatConfig.formats.sticky) return;
-    if (isExcludedPageOrContext() || isPlayerActive()) {
-      var ex = doc.getElementById('mrs-sticky-mobile-ad');
-      if (ex && ex.parentNode) ex.parentNode.removeChild(ex);
-      return;
-    }
+    var ex = doc.getElementById('mrs-sticky-mobile-ad');
+    if (ex && ex.parentNode) ex.parentNode.removeChild(ex);
+    // Per policy: tier 'daily' disables sticky/popunder/interstitial/push; tier 'none' sees only the gate ad; vip/reward sees zero ads.
+    if (!isFreeState() || !hasAdConsent() || areExtraFormatsSuppressed()) return;
+    if (!serverFormatConfig.formats.sticky || !isMonetagRegularAllowed() || isPlayerActive() || isExcludedPageOrContext()) return;
+    if ((win.innerWidth || 1024) >= 1024) return;
     try {
       if (win.sessionStorage && win.sessionStorage.getItem(STICKY_CLOSED_KEY) === '1') return;
     } catch (e) {}
-    if (win.innerWidth >= 1024) return;
-    if (doc.getElementById('mrs-sticky-mobile-ad')) return;
 
-    var cfg = win.MRS_ADS_CONFIG || {};
-    var zone = pickStickyMonetagZone();
-    if (!zone) return;
-    var zoneId = zone.offerId;
-    var label = zone.label || 'Monetag Live TV Ad';
-    var network = zone.network || 'Monetag Direct';
-    var useTest = typeof serverFormatConfig.testMode === 'boolean'
-      ? serverFormatConfig.testMode
-      : Boolean(cfg.testMode);
-
-    var href = isSafeHttpsAdUrl(zone.url) ? zone.url : '';
-    if (!href && !useTest) return;
+    var item = pickStickyMonetagZone();
+    if (!item || !item.url) return;
 
     var wrap = doc.createElement('div');
     wrap.id = 'mrs-sticky-mobile-ad';
-    wrap.className = 'ad-slot ad-sticky-banner ad-banner-mobile';
-    wrap.style.cssText = 'position:fixed;bottom:64px;left:50%;transform:translateX(-50%);width:320px;max-width:calc(100vw - 16px);height:50px;z-index:45;background:#0c1228;border:1px solid rgba(245,179,1,0.45);border-radius:10px;display:flex;align-items:center;justify-content:space-between;padding:0 4px 0 10px;box-shadow:0 10px 28px rgba(0,0,0,0.75);overflow:hidden;';
+    wrap.className = 'ad-slot ad-sticky-banner';
+    wrap.style.cssText = 'position:fixed;bottom:64px;left:8px;right:8px;z-index:9940;height:52px;background:#0e131f;border:1px solid rgba(245,179,1,0.45);border-radius:10px;padding:6px 10px;display:flex;align-items:center;justify-content:space-between;gap:8px;box-shadow:0 8px 24px rgba(0,0,0,0.75);overflow:hidden;';
 
-    var anchor = null;
-    if (useTest) {
-      var testBox = doc.createElement('div');
-      testBox.style.cssText = 'flex:1;min-width:0;display:flex;align-items:center;gap:8px;color:#fbbf24;font-size:11px;font-weight:700;';
-      var testSpan = doc.createElement('span');
-      testSpan.textContent = '[TEST 320x50] Monetag · ' + network;
-      testBox.appendChild(testSpan);
-      wrap.appendChild(testBox);
-    } else {
-      anchor = doc.createElement('a');
-      anchor.setAttribute('href', href);
-      anchor.setAttribute('target', '_blank');
-      anchor.setAttribute('rel', 'nofollow noopener noreferrer');
-      anchor.setAttribute('data-ad-link', 'true');
-      anchor.style.cssText = 'flex:1;min-width:0;display:flex;align-items:center;gap:8px;text-decoration:none;color:#fff;';
+    var link = doc.createElement('a');
+    link.setAttribute('href', item.url);
+    link.setAttribute('target', '_blank');
+    link.setAttribute('rel', 'nofollow noopener noreferrer');
+    link.setAttribute('data-ad-link', 'true');
+    link.style.cssText = 'display:flex;align-items:center;gap:8px;min-width:0;flex:1;text-decoration:none;color:#ffffff;font-size:12px;font-weight:700;';
 
-      var badgeSpan = doc.createElement('span');
-      badgeSpan.style.cssText = 'font-size:9px;font-weight:800;color:#fbbf24;text-transform:uppercase;flex-shrink:0;';
-      badgeSpan.textContent = 'Ad';
+    var tag = doc.createElement('span');
+    tag.className = 'ad-label';
+    tag.textContent = 'Ad · Monetag';
+    tag.style.cssText = 'font-size:10px;font-weight:800;text-transform:uppercase;color:#f5b301;background:rgba(245,179,1,0.12);padding:2px 6px;border-radius:4px;flex-shrink:0;';
 
-      var labelSpan = doc.createElement('span');
-      labelSpan.style.cssText = 'font-size:11px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
-      labelSpan.textContent = label;
+    var label = doc.createElement('span');
+    label.textContent = item.label || 'Sponsored Stream Partner';
+    label.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
 
-      anchor.appendChild(badgeSpan);
-      anchor.appendChild(labelSpan);
-      wrap.appendChild(anchor);
-    }
+    link.appendChild(tag);
+    link.appendChild(label);
+    link.addEventListener('click', function () {
+      enqueueAdEvent({
+        eventType: 'click',
+        format: 'sticky',
+        placement: 'mobile-sticky',
+        offerId: item.offerId,
+        network: 'Monetag'
+      });
+    });
 
     var closeBtn = doc.createElement('button');
-    closeBtn.type = 'button';
-    closeBtn.id = 'mrs-sticky-close-btn';
-    closeBtn.setAttribute('aria-label', 'Close banner');
-    closeBtn.style.cssText = 'width:44px;height:44px;min-width:44px;min-height:44px;display:flex;align-items:center;justify-content:center;background:transparent;border:none;color:#cbd5e1;font-size:18px;font-weight:700;cursor:pointer;flex-shrink:0;';
-    closeBtn.textContent = '\u00d7';
-    wrap.appendChild(closeBtn);
+    closeBtn.setAttribute('type', 'button');
+    closeBtn.setAttribute('aria-label', 'Close ad');
+    closeBtn.textContent = '×';
+    closeBtn.style.cssText = 'width:32px;height:32px;border-radius:6px;background:rgba(255,255,255,0.08);color:#cbd5e1;border:none;font-size:16px;font-weight:700;cursor:pointer;flex-shrink:0;';
+    closeBtn.addEventListener('click', function () {
+      try {
+        if (win.sessionStorage) win.sessionStorage.setItem(STICKY_CLOSED_KEY, '1');
+      } catch (e) {}
+      if (wrap.parentNode) wrap.parentNode.removeChild(wrap);
+    });
 
+    wrap.appendChild(link);
+    wrap.appendChild(closeBtn);
     doc.body.appendChild(wrap);
 
     enqueueAdEvent({
       eventType: 'view',
       format: 'sticky',
-      placement: 'sticky-mobile-320x50',
-      offerId: zoneId,
-      network: network
+      placement: 'mobile-sticky',
+      offerId: item.offerId,
+      network: 'Monetag'
     });
-
-    closeBtn.onclick = function () {
-      try { if (win.sessionStorage) win.sessionStorage.setItem(STICKY_CLOSED_KEY, '1'); } catch (e) {}
-      if (wrap.parentNode) wrap.parentNode.removeChild(wrap);
-    };
-    if (anchor) {
-      anchor.addEventListener('click', function () {
-        enqueueAdEvent({
-          eventType: 'click',
-          format: 'sticky',
-          placement: 'sticky-mobile-320x50',
-          offerId: zoneId,
-          network: network
-        });
-      });
-    }
   }
 
   function schedulePushPrePrompt() {
     if (!isFreeState() || !hasAdConsent() || !serverFormatConfig.formats.push) return;
-    if (!isMonetagRegularAllowed() || Boolean(serverFormatConfig.testMode)) return;
+    if (areExtraFormatsSuppressed() || !isMonetagRegularAllowed()) return;
     if (isNativeWebView() || !('Notification' in win)) return;
     if (win.Notification.permission !== 'default') return;
 
@@ -1026,8 +1031,7 @@
   }
 
   function loadConfiguredNetworkScripts() {
-    if (!isFreeState() || !hasAdConsent() || isExcludedPageOrContext()) return;
-    if (Boolean(serverFormatConfig.testMode)) return;
+    if (!isFreeState() || !hasAdConsent() || isExcludedPageOrContext() || areExtraFormatsSuppressed()) return;
 
     var cfg = win.MRS_ADS_CONFIG || {};
     var formats = serverFormatConfig.formats || {};
@@ -1150,9 +1154,7 @@
     if (data && data.formats) {
       serverFormatConfig.formats = Object.assign({}, serverFormatConfig.formats, data.formats);
     }
-    if (data && typeof data.testMode === 'boolean') {
-      serverFormatConfig.testMode = data.testMode;
-    }
+    serverFormatConfig.testMode = false;
     if (data && data.daily) {
       serverFormatConfig.daily = Object.assign({}, serverFormatConfig.daily || {}, data.daily);
     }
@@ -1236,7 +1238,22 @@
     renderConsentBanner(true);
   };
 
+  win.MRS_ADS_PICK_BANNER_ZONE = pickStickyMonetagZone;
+
   win.MRS_ADS_TRACK_EVENT = enqueueAdEvent;
+
+  win.addEventListener('mrs_daily_pass_updated', function () {
+    if (areExtraFormatsSuppressed()) {
+      var stickyEl = doc.getElementById('mrs-sticky-mobile-ad');
+      if (stickyEl && stickyEl.parentNode) stickyEl.parentNode.removeChild(stickyEl);
+      var pushEl = doc.getElementById('mrs-push-preprompt');
+      if (pushEl && pushEl.parentNode) pushEl.parentNode.removeChild(pushEl);
+      if (pushTimer) {
+        clearTimeout(pushTimer);
+        pushTimer = null;
+      }
+    }
+  });
 
   win.addEventListener('mrs_ads_state_change', function (e) {
     var next = e && e.detail ? e.detail.state : (win.MRS_ADS && win.MRS_ADS.state());

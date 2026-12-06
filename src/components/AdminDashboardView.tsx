@@ -70,11 +70,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
       popunderZoneId?: string;
       showRegularAds: boolean;
       caps?: MonetagAdCapsPolicy;
-      rewarded?: { enabled: boolean; showFn?: string | null; zoneId?: string | null; url?: string | null };
+      rewarded?: { enabled: boolean; snippet?: string | null; showFn?: string | null; zoneId?: string | null; url?: string | null };
     };
   }>({
     formats: { banner: true, sticky: true, popunder: false, interstitial: true, push: false },
-    testMode: true,
+    testMode: false,
     daily: {
       requiredAdsPerDay: 1,
       dayTimezone: 'Asia/Dhaka',
@@ -101,7 +101,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
         pushDeclineDays: MONETAG_CAP_BOUNDS.pushDeclineDays.defaultVal,
         emptySlotCollapseMs: MONETAG_CAP_BOUNDS.emptySlotCollapseMs.defaultVal,
       },
-      rewarded: { enabled: false, showFn: null, zoneId: null, url: null },
+      rewarded: { enabled: false, snippet: null, showFn: null, zoneId: null, url: null },
     },
   });
   const [dailyDraft, setDailyDraft] = useState<{
@@ -114,6 +114,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
     adFailureMode: 'allowOnce',
   });
   const [rewardedShowFnInput, setRewardedShowFnInput] = useState('');
+  const [rewardedSnippetInput, setRewardedSnippetInput] = useState('');
   const [monetagIdsDraft, setMonetagIdsDraft] = useState({
     verificationId: MONETAG_DEFAULT_VERIFICATION_ID,
     vignetteZoneId: MONETAG_DEFAULT_VIGNETTE_ZONE_ID,
@@ -298,6 +299,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
             });
           }
           setRewardedShowFnInput(String(s.monetag?.rewarded?.showFn || ''));
+          setRewardedSnippetInput(String(s.monetag?.rewarded?.snippet || ''));
           setMonetagIdsDraft({
             verificationId: String(s.monetag?.verificationId || MONETAG_DEFAULT_VERIFICATION_ID),
             vignetteZoneId: String(s.monetag?.vignetteZoneId || MONETAG_DEFAULT_VIGNETTE_ZONE_ID),
@@ -1651,7 +1653,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
               <span className="text-[10px] uppercase font-mono text-[#94A3B8]">Gate Enforcement</span>
               <div className="text-xl font-black text-amber-300">VIP Strictly Ad-Free</div>
               <div className="text-[11px] text-[#C9D1E0]">
-                Fail-closed gate · Monetag Only · Test Mode: {adsSettings.testMode ? 'ON' : 'OFF'}
+                Fail-closed gate · Monetag Only · Live Run Mode
               </div>
             </div>
           </div>
@@ -1879,42 +1881,6 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                 );
               })}
 
-              <button
-                type="button"
-                disabled={adsBusy}
-                onClick={async () => {
-                  try {
-                    setAdsBusy(true);
-                    const nextVal = !adsSettings.testMode;
-                    const r = await adminFetch('/api/admin/ads/config', {
-                      method: 'PUT',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ ...adsSettings, testMode: nextVal }),
-                    });
-                    const j = await r.json();
-                    if (j?.ok && j?.data) {
-                      setAdsSettings(j.data);
-                      showBanner('ok', `Ad Test Mode ${nextVal ? 'enabled (placeholders)' : 'disabled'}.`);
-                    }
-                  } catch (err: any) {
-                    showBanner('err', err?.message || 'Failed to update testMode');
-                  } finally {
-                    setAdsBusy(false);
-                  }
-                }}
-                className={`min-h-[44px] px-3.5 py-2.5 rounded-lg border text-left flex items-center justify-between gap-2 cursor-pointer transition-colors ${
-                  adsSettings.testMode
-                    ? 'bg-amber-500/15 border-amber-400/45 text-white'
-                    : 'bg-[#050816] border-white/10 text-[#94A3B8]'
-                }`}
-              >
-                <span className="text-xs font-bold">Preview Test Mode</span>
-                <span className={`text-[10px] font-mono font-black uppercase px-2 py-0.5 rounded ${
-                  adsSettings.testMode ? 'bg-amber-500/25 text-amber-300' : 'bg-white/10 text-[#94A3B8]'
-                }`}>
-                  {adsSettings.testMode ? 'ON' : 'OFF'}
-                </span>
-              </button>
             </div>
           </div>
 
@@ -1957,7 +1923,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                   Rewarded 1-Hour VIP Controls &amp; Network Policy
                 </h3>
                 <p className="text-xs text-[#94A3B8] mt-0.5">
-                  1-hour VIP rewards open real Monetag sponsor links or your official Monetag rewarded SDK callback (zero simulators). Switch Test Mode OFF anytime to activate full-site Monetag smartlinks in Free Mode. Paid VIP and 1-hour reward users never see ads.
+                  1-hour VIP rewards open real Monetag sponsor links or your official Monetag rewarded SDK callback (zero simulators) in Live Run Mode. Paid VIP and 1-hour reward users never see ads.
                 </p>
               </div>
             </div>
@@ -2139,6 +2105,100 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                         Clear
                       </button>
                     )}
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-white/10 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-[11px] font-bold text-[#C9D1E0]">
+                      Monetag Rewarded Tag / Snippet <span className="text-[#94A3B8] font-normal">(paste exact script/snippet from Monetag dashboard)</span>
+                    </label>
+                    <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
+                      adsSettings.monetag?.rewarded?.enabled && (adsSettings.monetag?.rewarded?.snippet || adsSettings.monetag?.rewarded?.showFn || adsSettings.monetag?.rewarded?.url)
+                        ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-400/35'
+                        : 'bg-white/5 text-[#94A3B8] border border-white/10'
+                    }`}>
+                      {adsSettings.monetag?.rewarded?.enabled && (adsSettings.monetag?.rewarded?.snippet || adsSettings.monetag?.rewarded?.showFn || adsSettings.monetag?.rewarded?.url)
+                        ? 'Rewarded Ready'
+                        : 'Awaiting Monetag Tag'}
+                    </span>
+                  </div>
+                  <textarea
+                    rows={2}
+                    value={rewardedSnippetInput}
+                    onChange={(e) => setRewardedSnippetInput(e.target.value)}
+                    placeholder="Paste official Monetag rewarded <script src=&quot;https://...&quot;></script> tag here, then enable Rewarded: ON above."
+                    className="w-full px-3 py-2 rounded-lg bg-[#0B132B] border border-white/15 focus:border-[#00D9FF] text-[11px] font-mono text-white placeholder-[#64748B] focus:outline-none resize-y"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={adsBusy}
+                      onClick={async () => {
+                        try {
+                          setAdsBusy(true);
+                          const cleaned = rewardedSnippetInput.trim();
+                          const r = await adminFetch('/api/admin/ads/config', {
+                            method: 'PUT',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                              monetag: {
+                                rewarded: { snippet: cleaned || null },
+                              },
+                            }),
+                          });
+                          const j = await r.json();
+                          if (!r.ok || !j?.ok) throw new Error(j?.error?.message || 'Failed to save Monetag rewarded snippet');
+                          if (j?.data) {
+                            setAdsSettings(j.data);
+                            setRewardedSnippetInput(String(j.data.monetag?.rewarded?.snippet || ''));
+                          }
+                          showBanner('ok', cleaned ? 'Monetag rewarded snippet saved.' : 'Monetag rewarded snippet cleared.');
+                        } catch (err: any) {
+                          showBanner('err', err?.message || 'Invalid Monetag rewarded snippet');
+                        } finally {
+                          setAdsBusy(false);
+                        }
+                      }}
+                      className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#00D9FF]/20 hover:bg-[#00D9FF]/30 border border-[#00D9FF]/45 text-xs font-bold text-[#00D9FF] cursor-pointer disabled:opacity-60"
+                    >
+                      Save Snippet
+                    </button>
+                    {adsSettings.monetag?.rewarded?.snippet && (
+                      <button
+                        type="button"
+                        disabled={adsBusy}
+                        onClick={async () => {
+                          try {
+                            setAdsBusy(true);
+                            const r = await adminFetch('/api/admin/ads/config', {
+                              method: 'PUT',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({
+                                monetag: { rewarded: { snippet: null } },
+                              }),
+                            });
+                            const j = await r.json();
+                            if (!r.ok || !j?.ok) throw new Error(j?.error?.message || 'Failed to clear snippet');
+                            if (j?.data) {
+                              setAdsSettings(j.data);
+                              setRewardedSnippetInput('');
+                            }
+                            showBanner('ok', 'Monetag rewarded snippet cleared.');
+                          } catch (err: any) {
+                            showBanner('err', err?.message || 'Failed to clear snippet');
+                          } finally {
+                            setAdsBusy(false);
+                          }
+                        }}
+                        className="min-h-[36px] px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/15 text-xs font-bold text-[#C9D1E0] cursor-pointer disabled:opacity-60"
+                      >
+                        Clear Snippet
+                      </button>
+                    )}
+                    <span className="text-[10px] text-[#94A3B8]">
+                      Enables &ldquo;Watch an ad, get 1 hour VIP (free)&rdquo; once saved and Rewarded is ON.
+                    </span>
                   </div>
                 </div>
               </div>

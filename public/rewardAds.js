@@ -1311,7 +1311,7 @@
 
     return {
       vipActive: vipActive,
-      testMode: Boolean(serverCfg.testMode || staticCfg.testMode),
+      testMode: false,
       monetagAvailable: monetagAvailable,
       anyAvailable: monetagAvailable,
       monetagCfg: monetagCfg,

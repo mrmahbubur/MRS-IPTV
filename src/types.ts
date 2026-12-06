@@ -17,6 +17,8 @@ export interface Channel {
   logo?: string;
   number?: number;
   streamUrl?: string;
+  url?: string;
+  locked?: boolean;
   streamType?: 'hls' | 'dash' | 'mp4';
   isLive?: boolean;
   liveVerified?: boolean;

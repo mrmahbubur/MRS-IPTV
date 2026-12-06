@@ -89,7 +89,7 @@ services:
         sync: false
       # Monetag-only ad & rewarded VIP defaults
       - key: ADS_TEST_MODE
-        value: "true"
+        value: "false"
       - key: REQUIRED_ADS_PER_DAY
         value: "1"
       - key: DAILY_DAY_START_HOUR

@@ -34,17 +34,17 @@ export const RewardedAdInterstitial: React.FC<RewardedAdInterstitialProps> = ({
   channelName,
 }) => {
   const remoteConfig = useRemoteConfig();
-  const { isFreeMode, isVipLocked, adConfig } = useAdGate();
+  const { isFreeMode, isVipLocked, userTier, adConfig } = useAdGate();
   const clientVip = detectClientVipState();
   const hasRegularNetworkInterstitials = Boolean(adConfig.monetag?.showRegularAds);
   const baseEligible =
     isOpen &&
     isFreeMode &&
+    userTier === 'none' &&
     !isVipLocked &&
     !clientVip.isVip &&
     !clientVip.isLocked &&
     !Boolean(adFreeState?.isActive) &&
-    !adConfig.testMode &&
     adConfig.formats.interstitial &&
     remoteConfig.adsConfig.enabled &&
     hasRegularNetworkInterstitials;

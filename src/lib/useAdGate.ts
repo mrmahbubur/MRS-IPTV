@@ -2,8 +2,11 @@ import { useState, useEffect, useCallback } from 'react';
 import {
   ClientVipStateDetails,
   detectClientVipState,
+  getCachedEntitlement,
   isClientVipActive,
 } from './mrsVip';
+import { getStoredAdFreeState } from './codes';
+import { isDailyPassExpired, isSponsorOrTempRewardRecord } from './rewardEntitlement';
 export { detectClientVipState, isClientVipActive };
 export type { ClientVipStateDetails };
 import {
@@ -23,6 +26,7 @@ import {
 import { fetchDynamicAdConfig } from './adSystem';
 
 export type AdGateState = 'pending' | 'vip' | 'free';
+export type UserAdTier = 'pending' | 'vip' | 'reward' | 'daily' | 'none';
 
 export interface NetworkGateConfig {
   verificationId?: string;
@@ -81,7 +85,7 @@ const DEFAULT_AD_CONFIG: AdFormatConfig = {
     interstitial: true,
     push: false,
   },
-  testMode: true,
+  testMode: false,
   daily: {
     requiredAdsPerDay: 1,
     dayTimezone: 'Asia/Dhaka',
@@ -131,17 +135,45 @@ export function getAdGateState(): AdGateState {
   return detectClientVipState().state;
 }
 
+export function resolveClientUserTier(): UserAdTier {
+  if (typeof window === 'undefined') return 'pending';
+  const gateState = getAdGateState();
+  if (gateState === 'pending') return 'pending';
+  if (gateState === 'vip') {
+    try {
+      const cached = getCachedEntitlement();
+      const adFree = getStoredAdFreeState();
+      if (
+        isSponsorOrTempRewardRecord({
+          code: adFree?.code,
+          plan: cached?.plan,
+          kind: (cached as any)?.kind,
+        })
+      ) {
+        return 'reward';
+      }
+    } catch {}
+    return 'vip';
+  }
+  try {
+    const rawDaily = window.localStorage.getItem('mrs_daily_pass');
+    if (rawDaily) {
+      const parsed = JSON.parse(rawDaily);
+      if (parsed && typeof parsed === 'object' && parsed.passToken && !isDailyPassExpired(parsed)) {
+        return 'daily';
+      }
+    }
+  } catch {}
+  return 'none';
+}
+
 export function getAdRuntimeConfig(): AdFormatConfig {
   if (typeof window === 'undefined') return DEFAULT_AD_CONFIG;
   const serverCfg = (window as any).__MRS_ADS_SERVER_CONFIG || {};
   const staticCfg = (window as any).MRS_ADS_CONFIG || {};
 
-  const testMode =
-    typeof serverCfg.testMode === 'boolean'
-      ? serverCfg.testMode
-      : typeof staticCfg.testMode === 'boolean'
-        ? staticCfg.testMode
-        : DEFAULT_AD_CONFIG.testMode;
+  // Live Run Mode enforced: testMode is permanently false across client & server
+  const testMode = false;
 
   const monetagShowRegular = Boolean(
     typeof serverCfg.monetag?.showRegularAds === 'boolean'
@@ -294,7 +326,7 @@ export function getAdRuntimeConfig(): AdFormatConfig {
       anyRewardedAvailable:
         typeof serverCfg.rewards?.anyRewardedAvailable === 'boolean'
           ? Boolean(serverCfg.rewards.anyRewardedAvailable || syncedRewarded.rewardedEnabled)
-          : Boolean(syncedRewarded.rewardedEnabled || syncedRewarded.hasServerTarget || testMode),
+          : Boolean(syncedRewarded.rewardedEnabled || syncedRewarded.hasServerTarget),
     },
   };
 }
@@ -317,6 +349,7 @@ function readRewardExpiredCooldown(): number | null {
 
 export function useAdGate() {
   const [adState, setAdState] = useState<AdGateState>(() => getAdGateState());
+  const [userTier, setUserTier] = useState<UserAdTier>(() => resolveClientUserTier());
   const [adConfig, setAdConfig] = useState<AdFormatConfig>(() => getAdRuntimeConfig());
   const [expiredNotice, setExpiredNotice] = useState<boolean>(() => {
     try {
@@ -331,6 +364,7 @@ export function useAdGate() {
     const syncState = () => {
       const next = getAdGateState();
       setAdState(next);
+      setUserTier(resolveClientUserTier());
       try {
         setExpiredNotice(localStorage.getItem(EXPIRED_NOTICE_KEY) === '1');
         setRewardExpiredNotice(readRewardExpiredCooldown());
@@ -355,6 +389,7 @@ export function useAdGate() {
     window.addEventListener('mrs_ads_state_change', syncState);
     window.addEventListener('mrs_ads_config_loaded', syncConfig);
     window.addEventListener('shahintv_adfree_updated', syncState);
+    window.addEventListener('mrs_daily_pass_updated', syncState);
     window.addEventListener('mrs_reward_expired_once', onRewardExpiredOnce);
     window.addEventListener('storage', syncState);
 
@@ -362,6 +397,7 @@ export function useAdGate() {
       window.removeEventListener('mrs_ads_state_change', syncState);
       window.removeEventListener('mrs_ads_config_loaded', syncConfig);
       window.removeEventListener('shahintv_adfree_updated', syncState);
+      window.removeEventListener('mrs_daily_pass_updated', syncState);
       window.removeEventListener('mrs_reward_expired_once', onRewardExpiredOnce);
       window.removeEventListener('storage', syncState);
     };
@@ -389,6 +425,7 @@ export function useAdGate() {
 
   return {
     adState,
+    userTier,
     isFreeMode: adState === 'free',
     isVipLocked: adState === 'vip',
     isPending: adState === 'pending',

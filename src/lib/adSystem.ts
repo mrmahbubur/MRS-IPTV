@@ -783,16 +783,18 @@ export function useRealtimeVipCountdown(adFreeState?: AdFreeState) {
 
   const formattedCountdown = formatRealtimeVipCountdown(remainingSeconds);
   const isActive = remainingSeconds > 0 && Boolean(adFreeState?.isActive || adFreeState?.isAdFree);
+  const remainingMinutes = Math.max(0, Math.ceil(remainingSeconds / 60));
+  const rewardCountdownLabel = `VIP free: ${Math.max(1, remainingMinutes)} min left`;
 
   return {
     remainingSeconds,
-    remainingMinutes: Math.ceil(remainingSeconds / 60),
+    remainingMinutes,
     formattedCountdown,
     formattedClock: formattedCountdown,
     isRewardedHourPass,
     isTemporary: isRewardedHourPass,
     shortBadgeText: isActive
-      ? (isRewardedHourPass ? `VIP ${formattedCountdown}` : 'VIP Active')
+      ? (isRewardedHourPass ? rewardCountdownLabel : 'VIP Active')
       : 'Get VIP Pass',
     progressPercent,
     isActive,

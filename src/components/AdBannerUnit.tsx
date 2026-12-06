@@ -63,7 +63,7 @@ export const AdBannerUnit: React.FC<AdBannerUnitProps> = ({
   refreshTrigger,
 }) => {
   const remoteConfig = useRemoteConfig();
-  const { isFreeMode, isVipLocked, adConfig } = useAdGate();
+  const { isFreeMode, isVipLocked, userTier, adConfig } = useAdGate();
   const clientVip = detectClientVipState();
   const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -79,14 +79,16 @@ export const AdBannerUnit: React.FC<AdBannerUnitProps> = ({
   }, []);
 
   const isVip = isVipLocked || clientVip.isVip || clientVip.isLocked || Boolean(adFreeState?.isActive);
+  // Tier rules: vip/reward/pending/none see zero static banners; daily sees only static non-sticky home-top (plus desktop static player-below)
   const canRenderAds =
     isFreeMode &&
+    userTier === 'daily' &&
     !isVip &&
+    !compact &&
     adConfig.formats.banner &&
     Boolean(adConfig.monetag?.showRegularAds) &&
     remoteConfig.adsConfig.enabled &&
-    placement !== 'player-overlay' &&
-    (placement !== 'player-below' || isDesktopViewport);
+    (placement === 'home-top' || (placement === 'player-below' && isDesktopViewport));
 
   const items: ResolvedBannerItem[] = useMemo(() => {
     if (!adConfig.monetag?.showRegularAds) return [];
@@ -168,49 +170,7 @@ export const AdBannerUnit: React.FC<AdBannerUnitProps> = ({
   const reservedSizeClasses =
     placement === 'player-below'
       ? 'hidden lg:flex w-[728px] max-w-full h-[90px] static'
-      : compact
-        ? 'w-[320px] max-w-full h-[50px]'
-        : 'w-[320px] h-[50px] md:w-[728px] md:h-[90px] max-w-full';
-
-  if (adConfig.testMode) {
-    return (
-      <div
-        ref={containerRef}
-        data-ad-slot={placement}
-        data-dynamic-slot="1"
-        className={`ad-slot ad-banner-slot ${reservedSizeClasses} mx-auto rounded-xl border border-dashed border-amber-400/60 bg-amber-500/10 px-3 md:px-4 flex items-center justify-between gap-2 text-xs text-amber-200 overflow-hidden`}
-      >
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="ad-label px-1.5 py-0.5 rounded bg-amber-400 text-[#050816] font-mono font-black text-[10px] uppercase shrink-0">
-            <span className="md:hidden">[TEST 320x50]</span>
-            <span className="hidden md:inline">[TEST 728x90]</span>
-          </span>
-          <span className="truncate font-semibold">
-            Monetag · {activeItem.title}
-          </span>
-        </div>
-        <div className="flex items-center gap-2 shrink-0">
-          {onOpenVipModal && (
-            <button
-              type="button"
-              onClick={onOpenVipModal}
-              className="mrs-free-upsell shrink-0 text-[11px] font-bold text-amber-300 hover:text-white underline cursor-pointer whitespace-nowrap"
-            >
-              Go VIP
-            </button>
-          )}
-          <button
-            type="button"
-            aria-label="Close ad"
-            onClick={() => setIsDismissed(true)}
-            className="w-8 h-8 flex items-center justify-center rounded-md hover:bg-white/10 text-amber-200 cursor-pointer shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
-    );
-  }
+      : 'w-[320px] h-[50px] md:w-[728px] md:h-[90px] max-w-full';
 
   const handleAdClick = () => {
     recordAdEvent('click', activeItem.zoneObj, placement);

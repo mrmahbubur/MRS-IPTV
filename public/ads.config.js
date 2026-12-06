@@ -10,7 +10,7 @@
 
   win.MRS_ADS_CONFIG = {
     apiBaseUrl: '',
-    testMode: true,
+    testMode: false,
 
     excludedViews: ['checkout', 'activate', 'account', 'support', 'legal', 'admin'],
     excludedPages: ['/checkout', '/activate', '/account', '/support', '/legal', '/admin'],
@@ -23,8 +23,9 @@
       verificationId: 'fa9656182dbc7301dcd9a2326441dcf3',
       showRegularAds: true,
       rewarded: {
+        // Set enabled: true only after pasting your official Monetag rewarded script/tag, global callback (showFn),
+        // or rewarded zone ID/URL from your Monetag dashboard (or save them via #admin -> Monetag Ads).
         enabled: false,
-        // Owner pastes official rewarded snippet / completion function / sponsor URL from Monetag dashboard here.
         snippet: null,
         showFn: null,
         zoneId: null,

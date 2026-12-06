@@ -144,7 +144,7 @@ export function getDailyTokenHeader(): string | null {
   return pass.passToken;
 }
 
-function buildAuthAndDailyHeaders(): Record<string, string> {
+export function buildAuthAndDailyHeaders(): Record<string, string> {
   const headers: Record<string, string> = {
     'x-device-id': getDeviceId(),
   };
@@ -298,7 +298,7 @@ export async function claimDailyFailAllow(reason = 'ad_load_timeout'): Promise<{
   });
   return {
     state: saved,
-    message: d.message || "We couldn't load the ad right now — free pass unlocked for today.",
+    message: d.message || "We couldn't show the ad. Please allow ads to support us, or try VIP.",
   };
 }
 

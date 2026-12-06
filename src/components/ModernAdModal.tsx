@@ -27,7 +27,7 @@ export const ModernAdModal: React.FC<ModernAdModalProps> = ({
   adFreeState,
   onRewardedGranted,
 }) => {
-  const { isFreeMode, isVipLocked, adConfig } = useAdGate();
+  const { isFreeMode, isVipLocked, userTier, adConfig } = useAdGate();
   const clientVip = detectClientVipState();
   const hasRegularNetworkInterstitials = Boolean(adConfig.monetag?.showRegularAds);
   const isPlayerBusy =
@@ -42,12 +42,12 @@ export const ModernAdModal: React.FC<ModernAdModalProps> = ({
   const baseEligible =
     isOpen &&
     isFreeMode &&
+    userTier === 'none' &&
     !isVipLocked &&
     !clientVip.isVip &&
     !clientVip.isLocked &&
     !Boolean(adFreeState?.isActive) &&
     !isPlayerBusy &&
-    !adConfig.testMode &&
     adConfig.formats.interstitial &&
     hasRegularNetworkInterstitials;
 

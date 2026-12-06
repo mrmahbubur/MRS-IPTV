@@ -17,6 +17,7 @@ import { useBroadcastTheme } from '../lib/themeSystem';
 import { LegalPolicyModal } from './LegalPolicyModal';
 import { useAdGate } from '../lib/useAdGate';
 import { isVipChannel } from '../lib/channelVip';
+import { WatchAdVipButton } from './WatchAdVipButton';
 
 function getChannelStatusMeta(
   perf?: { status: 'live' | 'offline'; latency: number; lastChecked: number }
@@ -483,7 +484,7 @@ interface HomeProps {
   onOpenAiChat?: () => void;
   adFreeState?: AdFreeState;
   onRewardedGranted?: (state: AdFreeState) => void;
-  onOpenVipModal?: () => void;
+  onOpenVipModal?: (initialMonths?: 1 | 2 | 6 | 12) => void;
   onClearWatchHistory?: () => void;
   onClearSearchHistory?: () => void;
 }
@@ -511,7 +512,7 @@ export const Home: React.FC<HomeProps> = ({
   usePassiveTouchScroll(mainHomeScrollRef);
   const remoteConfig = useRemoteConfig();
   const { theme } = useBroadcastTheme();
-  const { isFreeMode, openPrivacySettings } = useAdGate();
+  const { isFreeMode, userTier, adConfig, openPrivacySettings } = useAdGate();
 
   // Region / Country Filter state
   const [selectedCountryFilter, setSelectedCountryFilter] = useState<string>('ALL');
@@ -1132,8 +1133,40 @@ export const Home: React.FC<HomeProps> = ({
             placement="home-top"
             adFreeState={adFreeState || getStoredAdFreeState()}
             onRewardedGranted={onRewardedGranted}
-            onOpenVipModal={onOpenVipModal}
+            onOpenVipModal={onOpenVipModal ? () => onOpenVipModal(6) : undefined}
           />
+
+          {/* Match-Day VIP Perks Strip (Static, non-sticky, daily tier only; hidden for VIP & Reward users) */}
+          {userTier === 'daily' && isFreeMode && !adFreeState?.isActive && !adFreeState?.isAdFree && onOpenVipModal && (
+            <div
+              data-match-perks-strip="1"
+              className="mrs-free-upsell w-full max-w-[728px] mx-auto rounded-xl px-3.5 py-2.5 bg-white/[0.03] border border-amber-400/25 flex flex-wrap items-center justify-between gap-2.5 text-xs"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Trophy strokeWidth={1.75} className="w-4 h-4 text-amber-400 shrink-0" />
+                <p className="text-[#C9D1E0] truncate">
+                  <strong className="text-white font-bold">Match-Day VIP Perks:</strong> Zero ads &amp; VIP sports channels —{' '}
+                  <span className="text-amber-300 font-semibold">6M saves 50 TK · 12M saves 100 TK</span>
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {(adConfig.monetag?.rewardedEnabled || adConfig.rewards?.anyRewardedAvailable) && (
+                  <WatchAdVipButton
+                    variant="header"
+                    adFreeState={adFreeState || getStoredAdFreeState()}
+                    onRewardedGranted={onRewardedGranted}
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={() => onOpenVipModal(6)}
+                  className="min-h-[32px] px-3 py-1 rounded-lg btn-premium-gold text-[11px] font-extrabold text-white cursor-pointer whitespace-nowrap"
+                >
+                  Go VIP
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Section B: Continue Watching / Recent Channels */}
           {recentChannels.length > 0 && remoteConfig.uiSpacing?.recentWatchRowEnabled !== false && (
@@ -1488,7 +1521,7 @@ export const Home: React.FC<HomeProps> = ({
                         <span className="text-white/20" aria-hidden="true">|</span>
                         <button
                           type="button"
-                          onClick={onOpenVipModal}
+                          onClick={() => onOpenVipModal(1)}
                           className="mrs-free-upsell min-h-[38px] px-2.5 inline-flex items-center rounded-lg text-amber-300 hover:bg-amber-500/10 hover:text-amber-200 transition-colors cursor-pointer"
                         >
                           Go ad-free with VIP

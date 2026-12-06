@@ -44,7 +44,7 @@ import {
   pendingM3uBatches 
 } from "./server/m3uChecker";
 import { createPaymentRouter } from "./server/paymentRouter";
-import { createAdsRouter, isVipRequest, getAdSettings } from "./server/adsRouter";
+import { createAdsRouter, isVipRequest, getAdSettings, resolveRequestTierFromRequest } from "./server/adsRouter";
 import {
   MONETAG_CANONICAL_ZONES,
   MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID,
@@ -498,8 +498,7 @@ async function startServer() {
     const bearerTok = authHeader.replace(/^Bearer\s+/i, '').trim();
     const queryTok = typeof req.query.token === 'string' ? req.query.token : '';
     if (isVipBearerTokenValid(bearerTok) || isVipBearerTokenValid(queryTok)) return true;
-    const cookieHeader = req.headers.cookie || '';
-    return cookieHeader.includes('mrs_vip_active=1');
+    return isVipRequest(req);
   }
 
   function buildExtraWcEntries() {
@@ -1242,8 +1241,7 @@ async function startServer() {
     country: string;
     isVip: boolean;
   } {
-    const cookieHeader = req.headers.cookie || '';
-    const isVip = cookieHeader.includes('mrs_vip_active=1') || isVipRequest(req);
+    const isVip = isRequestVip(req);
 
     const geo = detectClientCountry(req);
     const country = geo.code || 'BD';
@@ -4023,7 +4021,43 @@ async function startServer() {
     return [...countryChannels, ...highPrioritySports, ...otherChannels];
   }
 
-  // Strictly Live-Verified Channels Endpoint (Zero dead or unverified channels exposed)
+  function isChannelVipOnlyFlag(ch: any): boolean {
+    return Boolean(ch && (ch.vipOnly || ch.isVipOnly || ch.requiresVip));
+  }
+
+  function canTierAccessChannelUrl(
+    tier: 'vip' | 'reward' | 'daily' | 'none',
+    ch: any,
+    rewardUnlocksVip = true
+  ): boolean {
+    if (tier === 'vip') return true;
+    if (tier === 'reward') {
+      return rewardUnlocksVip ? true : !isChannelVipOnlyFlag(ch);
+    }
+    if (tier === 'daily') {
+      return !isChannelVipOnlyFlag(ch);
+    }
+    return false;
+  }
+
+  function redactLockedChannelFields(
+    ch: any,
+    tier: 'vip' | 'reward' | 'daily' | 'none',
+    rewardUnlocksVip = true
+  ) {
+    const unlocked = canTierAccessChannelUrl(tier, ch, rewardUnlocksVip);
+    if (unlocked) {
+      return { ...ch, locked: false };
+    }
+    const copy: any = { ...ch, locked: true };
+    delete copy.url;
+    delete copy.streamUrl;
+    delete copy.m3u8Url;
+    delete copy.mirrors;
+    return copy;
+  }
+
+  // Strictly Live-Verified Channels Endpoint (Zero dead or unverified channels exposed; stream URLs require active tier)
   app.get('/api/all-channels', async (req, res) => {
     try {
       if (cachedAllChannelsStore.length === 0 || lastChannelsFetchedAt === 0 || isTimestampExpired(lastChannelsFetchedAt + 2 * 60 * 1000)) {
@@ -4051,7 +4085,13 @@ async function startServer() {
         }
       }));
 
-      const enrichedSorted = sortedChannels.map((ch: any, idx: number) => enrichChannelWithRegionMeta(ch, idx));
+      const resolvedTier = hasAdminHeader
+        ? ({ tier: 'vip' as const, active: true, expiresAt: null })
+        : resolveRequestTierFromRequest(req);
+      const rewardUnlocksVip = Boolean(backendConfig.rewards?.unlocksVipChannels ?? true);
+      const enrichedSorted = sortedChannels.map((ch: any, idx: number) =>
+        redactLockedChannelFields(enrichChannelWithRegionMeta(ch, idx), resolvedTier.tier, rewardUnlocksVip)
+      );
       const countryChannelCount = enrichedSorted.filter(ch => isExactCountryMatch(ch, clientCountry.code)).length;
       const { ip: _omitIp, ...safeCountryDetails } = clientCountry;
 
@@ -4059,6 +4099,8 @@ async function startServer() {
       res.json({
         channels: enrichedSorted,
         total: enrichedSorted.length,
+        tier: resolvedTier.tier,
+        vip: resolvedTier.tier === 'vip' || resolvedTier.tier === 'reward',
         detectedCountry: clientCountry.code,
         countryName: clientCountry.name,
         countryFlag: clientCountry.flagEmoji,
@@ -4075,8 +4117,12 @@ async function startServer() {
         }
       });
     } catch (e) {
-      const liveFallback = getLiveVerifiedChannels();
-      res.json({ channels: liveFallback, total: liveFallback.length, health: { verified: true, liveOnly: true } });
+      const resolvedTier = resolveRequestTierFromRequest(req);
+      const rewardUnlocksVip = Boolean(backendConfig.rewards?.unlocksVipChannels ?? true);
+      const liveFallback = getLiveVerifiedChannels().map((ch: any) =>
+        redactLockedChannelFields(ch, resolvedTier.tier, rewardUnlocksVip)
+      );
+      res.json({ channels: liveFallback, total: liveFallback.length, tier: resolvedTier.tier, health: { verified: true, liveOnly: true } });
     }
   });
 
@@ -4111,18 +4157,24 @@ async function startServer() {
         );
       }
 
-      const enriched = sourceChannels.map((ch: any, idx: number) => enrichChannelWithRegionMeta(ch, idx));
-      const ordered = prioritizeRegionalChannels(enriched, effectiveLocation).map((ch: any) => ({
-        ...ch,
-        logo: ch.iconUrl || ch.logo || '',
-        group: ch.category || 'General',
-        kind: ch.kind || 'hls',
-        https: ch.https ?? /^https:/i.test(ch.streamUrl || ''),
-        cors: Boolean(ch.cors),
-        url: ch.streamUrl || unwrapStreamUrl(ch.m3u8Url),
-      }));
+      const resolvedTier = resolveRequestTierFromRequest(req);
+      const rewardUnlocksVip = Boolean(backendConfig.rewards?.unlocksVipChannels ?? true);
+      const vip = resolvedTier.tier === 'vip' || resolvedTier.tier === 'reward';
 
-      const vip = isRequestVip(req);
+      const enriched = sourceChannels.map((ch: any, idx: number) => enrichChannelWithRegionMeta(ch, idx));
+      const ordered = prioritizeRegionalChannels(enriched, effectiveLocation).map((ch: any) => {
+        const baseChannel = {
+          ...ch,
+          logo: ch.iconUrl || ch.logo || '',
+          group: ch.category || 'General',
+          kind: ch.kind || 'hls',
+          https: ch.https ?? /^https:/i.test(ch.streamUrl || ''),
+          cors: Boolean(ch.cors),
+          url: ch.streamUrl || unwrapStreamUrl(ch.m3u8Url),
+        };
+        return redactLockedChannelFields(baseChannel, resolvedTier.tier, rewardUnlocksVip);
+      });
+
       let checker: any;
       try {
         checker = getCheckerStats();
@@ -4143,7 +4195,9 @@ async function startServer() {
       res.setHeader('Cache-Control', 'private, no-store');
       res.json({
         ok: true,
+        tier: resolvedTier.tier,
         vip,
+        expiresAt: resolvedTier.expiresAt || null,
         updatedAt: lastChannelsFetchedAt || Date.now(),
         liveOnly: true,
         webOnly,
@@ -4245,14 +4299,27 @@ async function startServer() {
     }
   });
 
-  // Export Channel Links Endpoint (Live-verified channels ONLY; supports text, json, and m3u formats)
-  app.get('/api/channels/links', (req, res) => {
+  // Export Channel Links Endpoint (Live-verified channels ONLY; requires valid VIP, reward, or daily pass)
+  app.get('/api/channels/links', async (req, res) => {
+    const adminAuth = await verifyAdminCredentials(req);
+    const resolvedTier = adminAuth.ok
+      ? ({ tier: 'vip' as const })
+      : resolveRequestTierFromRequest(req);
+    if (resolvedTier.tier === 'none') {
+      return res.status(401).json({
+        ok: false,
+        error: { code: 'UNAUTHORIZED', message: 'Valid VIP, reward, or daily pass token required.' }
+      });
+    }
+    const rewardUnlocksVip = Boolean(backendConfig.rewards?.unlocksVipChannels ?? true);
     const format = (req.query.format as string || 'text').toLowerCase();
-    const liveList = getLiveVerifiedChannels();
+    const liveList = getLiveVerifiedChannels().filter((ch: any) =>
+      canTierAccessChannelUrl(resolvedTier.tier, ch, rewardUnlocksVip)
+    );
 
     if (format === 'json') {
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      return res.json({ total: liveList.length, channels: liveList });
+      return res.json({ total: liveList.length, tier: resolvedTier.tier, channels: liveList });
     }
 
     if (format === 'm3u') {
@@ -4281,9 +4348,22 @@ async function startServer() {
     return res.send(textOut);
   });
 
-  // Direct aggregated M3U playlist file for external players (Verified Live Only)
-  app.get('/api/channels/m3u', (_req, res) => {
-    const liveList = getLiveVerifiedChannels();
+  // Direct aggregated M3U playlist file for external players (Verified Live Only; requires valid VIP, reward, or daily pass)
+  app.get('/api/channels/m3u', async (req, res) => {
+    const adminAuth = await verifyAdminCredentials(req);
+    const resolvedTier = adminAuth.ok
+      ? ({ tier: 'vip' as const })
+      : resolveRequestTierFromRequest(req);
+    if (resolvedTier.tier === 'none') {
+      return res.status(401).json({
+        ok: false,
+        error: { code: 'UNAUTHORIZED', message: 'Valid VIP, reward, or daily pass token required.' }
+      });
+    }
+    const rewardUnlocksVip = Boolean(backendConfig.rewards?.unlocksVipChannels ?? true);
+    const liveList = getLiveVerifiedChannels().filter((ch: any) =>
+      canTierAccessChannelUrl(resolvedTier.tier, ch, rewardUnlocksVip)
+    );
     res.setHeader('Content-Type', 'audio/x-mpegurl; charset=utf-8');
     res.setHeader('Content-Disposition', 'inline; filename="mrs_iptv_channels.m3u"');
     let m3uContent = '#EXTM3U\n';
@@ -4591,7 +4671,7 @@ async function startServer() {
 
   app.post('/api/ads/track', (req, res) => {
     try {
-      if (isVipRequest(req) || (req.headers.cookie || '').includes('mrs_vip_active=1')) {
+      if (isRequestVip(req)) {
         return res.json({ success: true, ignored: 'vip' });
       }
       const { eventType, zoneId = 'unknown', network = 'Monetag Direct', url = '', estimatedCpmUsd = 3.5 } = req.body || {};
@@ -7450,17 +7530,20 @@ M R S IPTV Team
     });
   });
 
-  // Dedicated Service Worker routes: VIP gets clean offline shell; standard visitors get uploaded SW
+  // Dedicated Service Worker routes: verified non-none tiers get clean offline shell; standard visitors get uploaded SW
   app.get(['/sw.js', '/service-worker.js'], (req, res) => {
     res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
     res.setHeader('Service-Worker-Allowed', '/');
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-    const cookieHeader = req.headers.cookie || '';
-    const isVip = cookieHeader.includes('mrs_vip_active=1');
+    const resolvedTier = resolveRequestTierFromRequest(req);
+    const isAdFreeTier =
+      resolvedTier.tier === 'vip' ||
+      resolvedTier.tier === 'reward' ||
+      resolvedTier.tier === 'daily';
     const vipSwPath = path.join(process.cwd(), 'public', 'sw.js');
     const standardSwPath = path.join(process.cwd(), 'sw.js');
 
-    if (isVip) {
+    if (isAdFreeTier) {
       if (fs.existsSync(vipSwPath)) {
         return res.sendFile(vipSwPath);
       }

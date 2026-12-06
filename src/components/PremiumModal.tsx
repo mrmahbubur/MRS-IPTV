@@ -34,6 +34,7 @@ interface PremiumModalProps {
   adFreeState: AdFreeState;
   onStateChange: (newState: AdFreeState) => void;
   initialMonths?: 1 | 2 | 6 | 12;
+  upgradeContext?: 'reward_expired' | 'plan_expired' | 'default';
 }
 
 export const PremiumModal: React.FC<PremiumModalProps> = ({ 
@@ -41,7 +42,8 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
   onClose, 
   adFreeState, 
   onStateChange,
-  initialMonths
+  initialMonths,
+  upgradeContext = 'default',
 }) => {
   const [activeTab, setActiveTab] = useState<'packages' | 'redeem' | 'perks'>('packages');
   const [currencyTab, setCurrencyTab] = useState<'bd' | 'intl'>('bd');
@@ -249,10 +251,10 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
   }, [isOpen, initialMonths]);
 
   const PACKAGES = [
-    { months: 1 as const, bdPrice: '110 TK', usdPrice: '$1', label: '1 Month Pass', badge: 'Standard' },
-    { months: 2 as const, bdPrice: '210 TK', usdPrice: '$2', label: '2 Months Pass', badge: 'Save 10 TK' },
-    { months: 6 as const, bdPrice: '610 TK', usdPrice: '$6', label: '6 Months Pass', badge: 'Save 50 TK' },
-    { months: 12 as const, bdPrice: '1220 TK', usdPrice: '$12', label: '12 Months (1 Year)', badge: 'Save 100 TK · Best Value' },
+    { months: 1 as const, bdPrice: '110 TK', usdPrice: '$1', label: '1 Month Pass', badge: 'Standard', savings: null as string | null },
+    { months: 2 as const, bdPrice: '210 TK', usdPrice: '$2', label: '2 Months Pass', badge: 'Save 10 TK', savings: 'Save 10 TK' },
+    { months: 6 as const, bdPrice: '610 TK', usdPrice: '$6', label: '6 Months Pass', badge: 'Save 50 TK', savings: 'Save 50 TK' },
+    { months: 12 as const, bdPrice: '1220 TK', usdPrice: '$12', label: '12 Months (1 Year)', badge: 'Save 100 TK · Best Value', savings: 'Save 100 TK' },
   ];
 
   const currentPkg = PACKAGES.find(p => p.months === selectedMonths)!;
@@ -668,6 +670,50 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                 >
                   🌐 International (Binance / Skrill / Payoneer)
                 </button>
+              </div>
+
+              {/* 1-Tap 1M vs 6M / 12M Discount Comparison */}
+              <div
+                data-vip-discount-compare="1"
+                className="rounded-xl bg-[#070C1E] border border-amber-400/30 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
+              >
+                <div className="min-w-0">
+                  <p className="font-bold text-white">
+                    {upgradeContext === 'reward_expired'
+                      ? 'Your 1-hour free VIP ended — compare continuous VIP savings:'
+                      : upgradeContext === 'plan_expired'
+                        ? 'Renew your VIP pass — save more on multi-month plans:'
+                        : '1-Tap Compare: 1 Month vs. Multi-Month Discounts'}
+                  </p>
+                  <p className="text-[11px] text-[#94A3B8] mt-0.5">
+                    6 Months saves <span className="text-emerald-300 font-semibold">50 TK</span> · 12 Months saves{' '}
+                    <span className="text-amber-300 font-semibold">100 TK</span> over monthly renewals
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {([1, 6, 12] as const).map((m) => {
+                    const active = selectedMonths === m;
+                    const priceText =
+                      currencyTab === 'bd'
+                        ? m === 1 ? '110 TK' : m === 6 ? '610 TK' : '1220 TK'
+                        : `$${m}`;
+                    return (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setSelectedMonths(m)}
+                        className={`min-h-[34px] px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors whitespace-nowrap ${
+                          active
+                            ? 'bg-amber-400/20 border-amber-400 text-amber-300'
+                            : 'bg-white/[0.04] border-white/15 text-[#C9D1E0] hover:text-white'
+                        }`}
+                      >
+                        {m}M · {priceText}
+                        {m === 6 ? ' (-50)' : m === 12 ? ' (-100)' : ''}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {/* Package Cards */}

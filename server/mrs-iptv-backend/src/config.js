@@ -489,7 +489,7 @@ export const config = {
     unlocksVipChannels: bool(env.REWARD_UNLOCKS_VIP_CHANNELS, true),
     countsTowardDailyPass: bool(env.REWARD_COUNTS_TOWARD_DAILY_PASS, true),
     monetagPostbackSecret: env.MONETAG_POSTBACK_SECRET || '',
-    adsTestMode: bool(env.ADS_TEST_MODE, true),
+    adsTestMode: false,
     monetagVerificationId: validId(env.MONETAG_VERIFICATION_ID, /^[A-Za-z0-9_-]{8,64}$/, 'fa9656182dbc7301dcd9a2326441dcf3', 'MONETAG_VERIFICATION_ID'),
     monetagVignetteZoneId: validId(env.MONETAG_VIGNETTE_ZONE_ID, /^[A-Za-z0-9_-]{1,32}$/, '11242067', 'MONETAG_VIGNETTE_ZONE_ID'),
     monetagInterstitialZoneId: validId(env.MONETAG_INTERSTITIAL_ZONE_ID || env.MONETAG_VIGNETTE_ZONE_ID, /^[A-Za-z0-9_-]{1,32}$/, '11242067', 'MONETAG_INTERSTITIAL_ZONE_ID'),

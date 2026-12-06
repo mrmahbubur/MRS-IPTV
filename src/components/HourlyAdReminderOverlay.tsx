@@ -95,13 +95,13 @@ export const HourlyAdReminderOverlay: React.FC<HourlyAdReminderOverlayProps> = (
   adFreeState,
   onOpenVipModal,
 }) => {
-  const { isFreeMode, isVipLocked, adConfig } = useAdGate();
+  const { isFreeMode, isVipLocked, userTier, adConfig } = useAdGate();
   const hasRegularNetworkInterstitials = Boolean(adConfig.monetag?.showRegularAds);
   const canOperate =
     isFreeMode &&
+    userTier === 'none' &&
     !isVipLocked &&
     !adFreeState?.isActive &&
-    !adConfig.testMode &&
     adConfig.formats.interstitial &&
     hasRegularNetworkInterstitials;
 

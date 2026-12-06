@@ -44,13 +44,19 @@ const AD_DOMAIN_MARKERS = [
 ];
 
 export const MonetagAdManager: React.FC<MonetagAdManagerProps> = () => {
-  const { isFreeMode, adState, adConfig } = useAdGate();
+  const { isFreeMode, adState, userTier, adConfig } = useAdGate();
 
   const purgeMonetagFromDom = () => {
     try {
       const clientVip = detectClientVipState();
-      const vipLocked = adState !== 'free' || clientVip.isLocked;
-      (window as any).__MRS_IS_VIP = adState === 'vip' || clientVip.isVip;
+      const vipLocked =
+        adState !== 'free' ||
+        clientVip.isLocked ||
+        userTier === 'vip' ||
+        userTier === 'reward' ||
+        userTier === 'pending';
+      (window as any).__MRS_IS_VIP =
+        adState === 'vip' || clientVip.isVip || userTier === 'vip' || userTier === 'reward';
 
       if (vipLocked) {
         const scriptDomainSelectors = AD_DOMAIN_MARKERS.map((d) => `script[src*="${d}"]`);
@@ -113,10 +119,11 @@ export const MonetagAdManager: React.FC<MonetagAdManagerProps> = () => {
         ].join(', ');
 
         document.querySelectorAll(selectors).forEach((el) => el.remove());
-      } else if (!adConfig.formats.interstitial) {
+      } else if (userTier === 'daily' || userTier === 'none' || !adConfig.formats.interstitial) {
+        // Tier 'daily' disables ALL extra Monetag formats (popunder, vignette, interstitial, push, sticky); 'none' allows only DailyAdGateModal
         document
           .querySelectorAll(
-            '#mrs-monetag-interstitial, #monetag-midnight-vignette, div[id*="vignette"], div[class*="vignette"], aside[id*="vignette"], aside[class*="vignette"], section[id*="vignette"], section[class*="vignette"], div[id*="interstitial"], div[class*="interstitial"], iframe[id*="vignette"], iframe[id*="interstitial"]'
+            '#mrs-monetag-interstitial, #monetag-midnight-vignette, #mrs-popunder-script, #mrs-sticky-mobile-ad, #mrs-push-preprompt, .ad-sticky-banner, div[id*="vignette"], div[class*="vignette"], aside[id*="vignette"], aside[class*="vignette"], section[id*="vignette"], section[class*="vignette"], div[id*="interstitial"], div[class*="interstitial"], iframe[id*="vignette"], iframe[id*="interstitial"], div[id*="popunder"], iframe[id*="popunder"]'
           )
           .forEach((el) => el.remove());
       }
@@ -125,7 +132,7 @@ export const MonetagAdManager: React.FC<MonetagAdManagerProps> = () => {
 
   useEffect(() => {
     purgeMonetagFromDom();
-  }, [adState, isFreeMode, adConfig.formats.interstitial]);
+  }, [adState, userTier, isFreeMode, adConfig.formats.interstitial]);
 
   useEffect(() => {
     try {
