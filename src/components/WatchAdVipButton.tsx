@@ -4,7 +4,7 @@ import { useRealtimeVipCountdown } from '../lib/adSystem';
 import { getStoredAdFreeState } from '../lib/codes';
 import { AdFreeState } from '../types';
 import { useAdGate, detectClientVipState } from '../lib/useAdGate';
-import { trackGaEvent } from '../lib/analytics';
+import { trackGaEvent, type ConversionFunnelSource } from '../lib/analytics';
 
 export const WatchAdVipIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
   <svg
@@ -39,6 +39,7 @@ interface WatchAdVipButtonProps {
   adFreeState?: AdFreeState;
   onRewardedGranted?: (state: AdFreeState) => void;
   onAfterClick?: () => void;
+  trackingSource?: ConversionFunnelSource;
   className?: string;
 }
 
@@ -47,6 +48,7 @@ export const WatchAdVipButton: React.FC<WatchAdVipButtonProps> = ({
   adFreeState,
   onRewardedGranted,
   onAfterClick,
+  trackingSource,
   className = '',
 }) => {
   const { isFreeMode, isVipLocked, adConfig } = useAdGate();
@@ -148,7 +150,7 @@ export const WatchAdVipButton: React.FC<WatchAdVipButtonProps> = ({
     setIsWatching(true);
     try {
       await rewardApi.startAndWatch();
-      trackGaEvent('reward_vip_unlocked', { source: variant });
+      trackGaEvent('reward_vip_unlocked', { source: trackingSource || variant });
       try {
         onRewardedGranted?.(getStoredAdFreeState());
       } catch {}
@@ -181,6 +183,7 @@ export const WatchAdVipButton: React.FC<WatchAdVipButtonProps> = ({
           onClick={handleStartReward}
           disabled={isDisabled}
           id="sidebar-watch-ad-vip-btn"
+          data-mrs-reward-trigger="1"
           title={isDailyCapReached ? 'Daily limit reached' : fullHonestLabel}
           aria-label={isDailyCapReached ? 'Daily limit reached' : fullHonestLabel}
           className={`mrs-free-upsell w-full min-h-[52px] relative overflow-hidden sidebar-square-btn rounded-xl p-3 text-left transition-all motion-reduce:transition-none group shadow-lg cursor-pointer block border-amber-400/40 hover:border-amber-400 disabled:opacity-60 disabled:cursor-not-allowed ${className}`}
@@ -228,6 +231,7 @@ export const WatchAdVipButton: React.FC<WatchAdVipButtonProps> = ({
           type="button"
           onClick={handleStartReward}
           disabled={isDisabled}
+          data-mrs-reward-trigger="1"
           title={isDailyCapReached ? 'Daily limit reached' : fullHonestLabel}
           aria-label={isDailyCapReached ? 'Daily limit reached' : fullHonestLabel}
           className={`mrs-free-upsell min-h-[44px] px-4 py-2.5 rounded-lg btn-square btn-premium-gold font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed ${className}`}
@@ -261,6 +265,7 @@ export const WatchAdVipButton: React.FC<WatchAdVipButtonProps> = ({
         onClick={handleStartReward}
         disabled={isDisabled}
         id="mobile-watch-ad-vip-btn"
+        data-mrs-reward-trigger="1"
         title={isDailyCapReached ? 'Daily limit reached' : fullHonestLabel}
         aria-label={isDailyCapReached ? 'Daily limit reached' : fullHonestLabel}
         className={`mrs-free-upsell w-full min-h-[44px] flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-extrabold transition-all cursor-pointer shadow-md btn-premium-gold disabled:opacity-60 disabled:cursor-not-allowed ${className}`}
@@ -297,6 +302,7 @@ export const WatchAdVipButton: React.FC<WatchAdVipButtonProps> = ({
         onClick={handleStartReward}
         disabled={isDisabled}
         id="header-watch-ad-vip-btn"
+        data-mrs-reward-trigger="1"
         title={isDailyCapReached ? 'Daily limit reached' : fullHonestLabel}
         aria-label={isDailyCapReached ? 'Daily limit reached' : fullHonestLabel}
         className={`mrs-free-upsell inline-flex items-center justify-center gap-1.5 px-3.5 h-10 rounded-lg text-xs font-extrabold transition-all cursor-pointer whitespace-nowrap btn-square btn-premium-gold group disabled:opacity-60 disabled:cursor-not-allowed ${className}`}

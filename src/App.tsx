@@ -25,7 +25,6 @@ import { AiAssistantModal } from './components/AiAssistantModal';
 import { M3uManagerModal } from './components/M3uManagerModal';
 import { CamelliaAutoDevModal } from './components/CamelliaAutoDevModal';
 import { MonthlyReportModal } from './components/MonthlyReportModal';
-import { AdminDashboardView } from './components/AdminDashboardView';
 import { AccountSupportModal } from './components/AccountSupportModal';
 import { LegalPolicyModal } from './components/LegalPolicyModal';
 import { getStoredAdFreeState, getDeviceId } from './lib/codes';
@@ -39,6 +38,8 @@ import {
 import {
   cleanupExpiredOrRevokedRewardArtifacts,
   consumeRewardJustUnlockedFlag,
+  getPaidVipRenewalReminderState,
+  VIP_RENEWAL_REMINDER_DISMISSED_KEY,
 } from './lib/rewardEntitlement';
 import { handleIncomingReferral, sendReferralHeartbeat, syncReferralVipReward } from './lib/referral';
 import { AdFreeState } from './types';
@@ -60,7 +61,13 @@ import {
   DailyGateTrigger,
   DailyPassState,
 } from './lib/dailyAdGate';
-import { trackGaEvent, trackGaPageView, trackVipOrderCompleted } from './lib/analytics';
+import {
+  trackGaEvent,
+  trackGaPageView,
+  trackVipOrderCompleted,
+  setLastConversionSource,
+  type ConversionFunnelSource,
+} from './lib/analytics';
 import { canPromptRewardedVipOnEvent, isVipChannel } from './lib/channelVip';
 
 
@@ -72,6 +79,7 @@ export default function App() {
   const remoteConfig = useRemoteConfig();
   const {
     isFreeMode,
+    userTier,
     expiredNotice,
     dismissExpiredNotice,
     rewardExpiredNotice,
@@ -149,7 +157,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [activeView, setActiveView] = useState<string>(() => {
     if (typeof window !== 'undefined' && window.location.hash === '#admin') {
-      return 'admin';
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
     }
     if (shouldAutoOpenAndroidTvMode()) {
       return 'play-android-tv';
@@ -561,11 +569,50 @@ export default function App() {
   const [adFreeState, setAdFreeState] = useState<AdFreeState>(() => getStoredAdFreeState());
   const [isPremiumModalOpen, setIsPremiumModalOpen] = useState(false);
   const [premiumInitialMonths, setPremiumInitialMonths] = useState<1 | 2 | 6 | 12>(1);
-  const [premiumUpgradeContext, setPremiumUpgradeContext] = useState<'reward_expired' | 'plan_expired' | 'default'>('default');
+  const [premiumUpgradeContext, setPremiumUpgradeContext] = useState<
+    'reward_expired' | 'plan_expired' | 'renewal_reminder' | 'default'
+  >('default');
+  const [premiumUpgradeSource, setPremiumUpgradeSource] = useState<ConversionFunnelSource>('direct');
+  const [dismissedRenewalExpiry, setDismissedRenewalExpiry] = useState<string | null>(() => {
+    try {
+      return typeof window !== 'undefined' ? localStorage.getItem(VIP_RENEWAL_REMINDER_DISMISSED_KEY) : null;
+    } catch {
+      return null;
+    }
+  });
+  const renewalReminder = useMemo(
+    () =>
+      getPaidVipRenewalReminderState({
+        adFreeState,
+        cachedEntitlement: getCachedEntitlement(),
+        userTier,
+        dismissedExpiry: dismissedRenewalExpiry,
+      }),
+    [adFreeState, userTier, dismissedRenewalExpiry]
+  );
+  const dismissRenewalReminder = useCallback(() => {
+    const exp = renewalReminder.expiryDate || adFreeState.expiryDate || '1';
+    setDismissedRenewalExpiry(exp);
+    try {
+      localStorage.setItem(VIP_RENEWAL_REMINDER_DISMISSED_KEY, exp);
+    } catch {}
+  }, [renewalReminder.expiryDate, adFreeState.expiryDate]);
+
   const openVipModal = useCallback(
-    (months: 1 | 2 | 6 | 12 = 1, context: 'reward_expired' | 'plan_expired' | 'default' = 'default') => {
+    (
+      months: 1 | 2 | 6 | 12 = 1,
+      context: 'reward_expired' | 'plan_expired' | 'renewal_reminder' | 'default' = 'default',
+      source: ConversionFunnelSource = 'direct'
+    ) => {
+      const normalizedSource = setLastConversionSource(source);
       setPremiumInitialMonths(months);
       setPremiumUpgradeContext(context);
+      setPremiumUpgradeSource(normalizedSource);
+      trackGaEvent('vip_modal_opened', {
+        source: normalizedSource,
+        months,
+        upgrade_context: context,
+      });
       setIsPremiumModalOpen(true);
     },
     []
@@ -623,10 +670,11 @@ export default function App() {
       }
     }).catch(() => {});
 
-    // 4. Listen for #admin hash routing
+    // 4. Strip #admin hash if manually entered so site exposes no admin UI
     const handleHashChange = () => {
       if (window.location.hash === '#admin') {
-        setActiveView('admin');
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        setActiveView((prev) => (prev === 'admin' ? 'home' : prev));
       }
     };
     window.addEventListener('hashchange', handleHashChange);
@@ -1112,7 +1160,7 @@ export default function App() {
           onCloseMobileMenu={() => setIsMobileMenuOpen(false)} 
           activeView={activeView} 
           setActiveView={setActiveView}
-          onOpenPremiumModal={() => openVipModal(1)}
+          onOpenPremiumModal={() => openVipModal(1, 'default', 'sidebar')}
           onOpenReferralModal={() => setIsReferralModalOpen(true)}
           onOpenMonthlyReport={() => setIsMonthlyReportOpen(true)}
           onOpenAccountModal={handleOpenAccountModal}
@@ -1147,7 +1195,7 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   dismissExpiredNotice();
-                  openVipModal(1, 'plan_expired');
+                  openVipModal(1, 'plan_expired', 'plan_expired');
                 }}
                 className="min-h-[36px] px-3 py-1.5 rounded-lg btn-premium-gold text-xs font-extrabold cursor-pointer shrink-0"
               >
@@ -1182,6 +1230,7 @@ export default function App() {
               {rewardExpiredNotice <= 0 && (
                 <WatchAdVipButton
                   variant="header"
+                  trackingSource="reward_expired"
                   adFreeState={adFreeState}
                   onAfterClick={dismissRewardExpiredNotice}
                 />
@@ -1190,8 +1239,7 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   dismissRewardExpiredNotice();
-                  trackGaEvent('vip_modal_opened', { source: 'reward_expired_notice' });
-                  openVipModal(6, 'reward_expired');
+                  openVipModal(6, 'reward_expired', 'reward_expired');
                 }}
                 className="mrs-free-upsell min-h-[36px] px-3 py-1.5 rounded-lg btn-premium-gold text-xs font-extrabold cursor-pointer shrink-0"
               >
@@ -1239,8 +1287,7 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   setFirstTimeVipExpiryTip(false);
-                  trackGaEvent('vip_modal_opened', { source: 'first_time_vip_expiry_tip' });
-                  openVipModal(6, 'reward_expired');
+                  openVipModal(6, 'reward_expired', 'reward_expired');
                 }}
                 className="mrs-free-upsell min-h-[36px] px-3 py-1.5 rounded-lg btn-premium-gold text-xs font-extrabold cursor-pointer shrink-0"
               >
@@ -1292,7 +1339,7 @@ export default function App() {
           refreshIntervalSec={refreshIntervalSec}
           setRefreshIntervalSec={setRefreshIntervalSec}
           onManualRefresh={() => loadChannels(true)}
-          onOpenPremiumModal={() => openVipModal(1)}
+          onOpenPremiumModal={() => openVipModal(1, 'default', 'header')}
           onOpenM3uManager={() => setIsM3uModalOpen(true)}
           onOpenAiChat={() => setIsAiModalOpen(true)}
           adFreeState={adFreeState}
@@ -1303,6 +1350,42 @@ export default function App() {
           onClearSearchHistory={clearSearchHistory}
         />}
 
+        {/* Automated Renewal Reminder Header Banner (24h before paid VIP expires, one-time per expiry cycle) */}
+        {(!selectedChannel || isAppPip) && renewalReminder.shouldShow && (
+          <div
+            data-vip-renewal-banner="1"
+            className="mx-3 sm:mx-6 mt-2 px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-400/40 text-xs text-white flex flex-wrap items-center justify-between gap-2.5"
+          >
+            <div className="min-w-0">
+              <span className="font-bold text-amber-300">VIP Renewal Reminder:</span>{' '}
+              <span className="text-slate-200">
+                Your {renewalReminder.planMonths}-Month VIP Pass expires in{' '}
+                <strong className="text-white tabular-nums">{renewalReminder.remainingLabel}</strong>. Renew cleanly to keep zero ads.
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  dismissRenewalReminder();
+                  openVipModal(renewalReminder.planMonths, 'renewal_reminder', 'renewal_reminder');
+                }}
+                className="min-h-[32px] px-3 py-1 rounded-lg btn-premium-gold text-[11px] font-extrabold text-white cursor-pointer whitespace-nowrap"
+              >
+                Renew {renewalReminder.planMonths}M Pass
+              </button>
+              <button
+                type="button"
+                aria-label="Dismiss VIP renewal reminder"
+                onClick={dismissRenewalReminder}
+                className="w-7 h-7 flex items-center justify-center rounded-md text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5 shrink-0" />
+              </button>
+            </div>
+          </div>
+        )}
+
 
         {(!selectedChannel || isAppPip) && (
           activeView === 'ai' ? (
@@ -1312,15 +1395,6 @@ export default function App() {
               selectedChannel={selectedChannel}
               onOpenM3uManager={() => setIsM3uModalOpen(true)}
               onOpenAutoDev={() => setIsCamelliaAutoDevOpen(true)}
-            />
-          ) : activeView === 'admin' ? (
-            <AdminDashboardView
-              onBackToHome={() => {
-                if (typeof window !== 'undefined' && window.location.hash === '#admin') {
-                  window.history.replaceState(null, '', window.location.pathname + window.location.search);
-                }
-                setActiveView('home');
-              }}
             />
           ) : isLoading ? (
             <div className="flex-1 flex flex-col items-center justify-center text-white h-full">
@@ -1361,7 +1435,9 @@ export default function App() {
               onOpenAiChat={() => setIsAiModalOpen(true)}
               adFreeState={adFreeState}
               onRewardedGranted={(newState) => setAdFreeState(newState)}
-              onOpenVipModal={(months) => openVipModal(months || 1)}
+              onOpenVipModal={(months, source) =>
+                openVipModal(months || 1, 'default', source || 'home_match_perks')
+              }
             />
           )
         )}
@@ -1462,7 +1538,7 @@ export default function App() {
                     onChannelError={markChannelOffline}
                     adFreeState={adFreeState}
                     onRewardedGranted={(newState) => setAdFreeState(newState)}
-                    onOpenVipModal={() => openVipModal(1)}
+                    onOpenVipModal={() => openVipModal(1, 'default', 'banner_player_below')}
                     onPlaybackConfirmed={(ch) => {
                       if (!confirmedPlaybackStartRef.current || confirmedPlaybackStartRef.current.channelId !== ch.id) {
                         confirmedPlaybackStartRef.current = { channelId: ch.id, startedAt: Date.now() };
@@ -1487,7 +1563,7 @@ export default function App() {
         <BottomNav 
           activeView={activeView} 
           setActiveView={setActiveView} 
-          onOpenPremiumModal={() => openVipModal(1)}
+          onOpenPremiumModal={() => openVipModal(1, 'default', 'mobile_bar')}
           onOpenAccountModal={handleOpenAccountModal}
           adFreeState={adFreeState}
           isMobileMenuOpen={isMobileMenuOpen}
@@ -1502,6 +1578,7 @@ export default function App() {
         onStateChange={(newState) => setAdFreeState(newState)}
         initialMonths={premiumInitialMonths}
         upgradeContext={premiumUpgradeContext}
+        upgradeSource={premiumUpgradeSource}
       />
 
       {/* Referral System & Milestone Offers Modal */}
@@ -1512,7 +1589,7 @@ export default function App() {
         onStateChange={(newState) => setAdFreeState(newState)}
         onOpenPremiumModal={() => {
           setIsReferralModalOpen(false);
-          openVipModal(1);
+          openVipModal(1, 'default', 'referral_modal');
         }}
       />
 
@@ -1557,7 +1634,7 @@ export default function App() {
           adFreeState={adFreeState}
           onUnlocked={handleDailyGateUnlocked}
           onCancel={handleDailyGateCancel}
-          onOpenVipModal={() => openVipModal(1)}
+          onOpenVipModal={() => openVipModal(1, 'default', 'daily_gate')}
           onRewardedGranted={(newState) => setAdFreeState(newState)}
         />
       )}
@@ -1570,7 +1647,13 @@ export default function App() {
           channel={rewardPromptState.channel}
           adFreeState={adFreeState}
           onClose={() => setRewardPromptState(prev => ({ ...prev, isOpen: false }))}
-          onOpenVipModal={(months) => openVipModal(months || 6)}
+          onOpenVipModal={(months, source) =>
+            openVipModal(
+              months || 6,
+              'default',
+              source || (rewardPromptState.reason === 'vip_channel' ? 'vip_lock' : 'post_match')
+            )
+          }
           onRewardedGranted={async (newState) => {
             setAdFreeState(newState);
             const pendingVipChannel =
@@ -1602,7 +1685,7 @@ export default function App() {
         initialTab={accountInitialTab}
         adFreeState={adFreeState}
         onStateChange={(newState) => setAdFreeState(newState)}
-        onOpenPremiumModal={() => openVipModal(1)}
+        onOpenPremiumModal={() => openVipModal(1, 'default', 'account_modal')}
         onOpenLegalModal={handleOpenLegalModal}
         favoritesCount={favorites.length}
         watchHistoryCount={watchHistory.length}

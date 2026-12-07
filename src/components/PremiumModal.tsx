@@ -26,7 +26,12 @@ import { useRealtimeVipCountdown } from '../lib/adSystem';
 import { useAdGate } from '../lib/useAdGate';
 import { CaptchaChallengeWidget } from './CaptchaChallengeWidget';
 import { WatchAdVipButton } from './WatchAdVipButton';
-import { trackGaEvent, trackVipOrderCompleted } from '../lib/analytics';
+import {
+  trackGaEvent,
+  trackVipOrderCompleted,
+  getLastConversionSource,
+  type ConversionFunnelSource,
+} from '../lib/analytics';
 
 interface PremiumModalProps {
   isOpen: boolean;
@@ -34,7 +39,8 @@ interface PremiumModalProps {
   adFreeState: AdFreeState;
   onStateChange: (newState: AdFreeState) => void;
   initialMonths?: 1 | 2 | 6 | 12;
-  upgradeContext?: 'reward_expired' | 'plan_expired' | 'default';
+  upgradeContext?: 'reward_expired' | 'plan_expired' | 'renewal_reminder' | 'default';
+  upgradeSource?: ConversionFunnelSource;
 }
 
 export const PremiumModal: React.FC<PremiumModalProps> = ({ 
@@ -44,7 +50,9 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
   onStateChange,
   initialMonths,
   upgradeContext = 'default',
+  upgradeSource,
 }) => {
+  const effectiveSource: ConversionFunnelSource = upgradeSource || getLastConversionSource();
   const [activeTab, setActiveTab] = useState<'packages' | 'redeem' | 'perks'>('packages');
   const [currencyTab, setCurrencyTab] = useState<'bd' | 'intl'>('bd');
   const [selectedMonths, setSelectedMonths] = useState<1 | 2 | 6 | 12>(initialMonths || 1);
@@ -435,6 +443,7 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
         months: selectedMonths,
         channel: paymentChannel,
         currency: currencyTab,
+        source: effectiveSource,
       });
 
       const orderCurrency = currencyTab === 'bd' ? 'BDT' : 'USD';
@@ -447,7 +456,7 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
           currency: orderCurrency,
           verificationMethod: order.verificationMethod || 'instant',
           autoActivated: Boolean(order.autoActivatedAt),
-          source: 'premium_modal_submit',
+          source: effectiveSource,
         });
       }
 
@@ -477,14 +486,14 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                 currency: orderCurrency,
                 verificationMethod: latest.verificationMethod || 'polling',
                 autoActivated: Boolean(latest.autoActivatedAt),
-                source: 'premium_modal_verified',
+                source: effectiveSource,
               });
             }
             if (latest.status === 'verified' && latest.autoActivatedAt) {
               claimAutoActivatedOrder(order.orderId).then(async (ent) => {
                 trackGaEvent('vip_code_activated', {
                   duration_months: ent.months || selectedMonths,
-                  source: 'auto_claim',
+                  source: effectiveSource,
                 });
                 onStateChange({
                   isActive: true,
@@ -533,6 +542,7 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
       if (res.success && res.state) {
         trackGaEvent('vip_code_activated', {
           duration_months: res.state.durationMonths || selectedMonths,
+          source: effectiveSource,
         });
         onStateChange(res.state);
         await finalizeVipActivationReload(res.state.expiryDate);
@@ -681,9 +691,11 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                   <p className="font-bold text-white">
                     {upgradeContext === 'reward_expired'
                       ? 'Your 1-hour free VIP ended — compare continuous VIP savings:'
-                      : upgradeContext === 'plan_expired'
-                        ? 'Renew your VIP pass — save more on multi-month plans:'
-                        : '1-Tap Compare: 1 Month vs. Multi-Month Discounts'}
+                      : upgradeContext === 'renewal_reminder'
+                        ? 'Your VIP pass expires soon — renew your current plan or save more with 6M/12M:'
+                        : upgradeContext === 'plan_expired'
+                          ? 'Renew your VIP pass — save more on multi-month plans:'
+                          : '1-Tap Compare: 1 Month vs. Multi-Month Discounts'}
                   </p>
                   <p className="text-[11px] text-[#94A3B8] mt-0.5">
                     6 Months saves <span className="text-emerald-300 font-semibold">50 TK</span> · 12 Months saves{' '}

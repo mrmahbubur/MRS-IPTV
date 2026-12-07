@@ -1601,6 +1601,13 @@
     function handleCoreUiInteraction(e) {
       var target = e && e.target;
       if (!target || !target.closest) return;
+      if (
+        target.closest(
+          '[data-mrs-ad-gate="1"], [data-mrs-reward-trigger="1"], #mrs-reward-verify-modal, a[data-ad-link]'
+        )
+      ) {
+        return;
+      }
       var core = target.closest(
         'button, [data-player-control], .player-ctrl-btn, video, nav, [role="button"], [role="tab"], input, select, textarea, form, [data-channel-card], .channel-card, a:not([data-ad-link])'
       );

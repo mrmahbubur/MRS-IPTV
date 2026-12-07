@@ -24,7 +24,7 @@
       showRegularAds: true,
       rewarded: {
         // Set enabled: true only after pasting your official Monetag rewarded script/tag, global callback (showFn),
-        // or rewarded zone ID/URL from your Monetag dashboard (or save them via #admin -> Monetag Ads).
+        // or rewarded zone ID/URL from your Monetag dashboard.
         enabled: false,
         snippet: null,
         showFn: null,

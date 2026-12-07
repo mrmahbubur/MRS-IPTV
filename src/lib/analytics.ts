@@ -1,5 +1,85 @@
 export const GA_MEASUREMENT_ID = 'G-L1NB0LV3VX';
 
+export type ConversionFunnelSource =
+  | 'home_match_perks'
+  | 'reward_expired'
+  | 'plan_expired'
+  | 'renewal_reminder'
+  | 'vip_lock'
+  | 'post_match'
+  | 'daily_gate'
+  | 'header'
+  | 'sidebar'
+  | 'mobile_bar'
+  | 'footer'
+  | 'banner_home_top'
+  | 'banner_player_below'
+  | 'account_modal'
+  | 'referral_modal'
+  | 'tv_gate'
+  | 'direct';
+
+const CONVERSION_FUNNEL_SOURCES: ReadonlySet<string> = new Set<ConversionFunnelSource>([
+  'home_match_perks',
+  'reward_expired',
+  'plan_expired',
+  'renewal_reminder',
+  'vip_lock',
+  'post_match',
+  'daily_gate',
+  'header',
+  'sidebar',
+  'mobile_bar',
+  'footer',
+  'banner_home_top',
+  'banner_player_below',
+  'account_modal',
+  'referral_modal',
+  'tv_gate',
+  'direct',
+]);
+
+const CONVERSION_SOURCE_STORAGE_KEY = 'mrs_ga_funnel_source';
+let inMemoryLastConversionSource: ConversionFunnelSource = 'direct';
+
+export function normalizeConversionSource(raw?: unknown): ConversionFunnelSource {
+  const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (CONVERSION_FUNNEL_SOURCES.has(s)) {
+    return s as ConversionFunnelSource;
+  }
+  if (s === 'vip_channel' || s === 'reward_prompt_vip_channel') return 'vip_lock';
+  if (s === 'major_match_finished' || s === 'reward_prompt_major_match_finished') return 'post_match';
+  if (s === 'reward_expired_notice' || s === 'first_time_vip_expiry_tip') return 'reward_expired';
+  return 'direct';
+}
+
+export function setLastConversionSource(source: ConversionFunnelSource | string | undefined): ConversionFunnelSource {
+  const normalized = normalizeConversionSource(source);
+  inMemoryLastConversionSource = normalized;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(CONVERSION_SOURCE_STORAGE_KEY, normalized);
+    }
+  } catch {
+    // Ignore storage restrictions
+  }
+  return normalized;
+}
+
+export function getLastConversionSource(): ConversionFunnelSource {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      const stored = sessionStorage.getItem(CONVERSION_SOURCE_STORAGE_KEY);
+      if (stored) {
+        return normalizeConversionSource(stored);
+      }
+    }
+  } catch {
+    // Ignore storage restrictions
+  }
+  return inMemoryLastConversionSource;
+}
+
 type GaParamValue = string | number | boolean | null | undefined;
 
 function getGtag(): ((...args: any[]) => void) | null {

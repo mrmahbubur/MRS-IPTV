@@ -16,8 +16,9 @@ import { getStoredAdFreeState } from '../lib/codes';
 import { useBroadcastTheme } from '../lib/themeSystem';
 import { LegalPolicyModal } from './LegalPolicyModal';
 import { useAdGate } from '../lib/useAdGate';
-import { isVipChannel } from '../lib/channelVip';
+import { isVipChannel, getSportsMatchTeaser } from '../lib/channelVip';
 import { WatchAdVipButton } from './WatchAdVipButton';
+import type { ConversionFunnelSource } from '../lib/analytics';
 
 function getChannelStatusMeta(
   perf?: { status: 'live' | 'offline'; latency: number; lastChecked: number }
@@ -239,17 +240,27 @@ const ChannelGrid = ({
                       {channel.name}
                     </h4>
                     <div className="flex items-center justify-between text-[11px] text-[#C9D1E0]/80">
-                      <span className="truncate font-medium">{channel.category || 'Live TV'}</span>
-                      {isVipChannel(channel) && isFreeMode && !adFreeState?.isActive && !adFreeState?.isAdFree ? (
-                        <span className="inline-flex items-center gap-0.5 text-amber-300 font-mono text-[10px] font-bold shrink-0 ml-1">
-                          <Crown className="w-2.5 h-2.5 shrink-0" />
-                          VIP
-                        </span>
-                      ) : (
-                        <span className="text-emerald-400 font-mono text-[10px] font-bold shrink-0 ml-1">
-                          LIVE
-                        </span>
-                      )}
+                      {(() => {
+                        const isLockedVipCard = isVipChannel(channel) && isFreeMode && !adFreeState?.isActive && !adFreeState?.isAdFree;
+                        const sportsTeaser = isLockedVipCard ? getSportsMatchTeaser(channel) : null;
+                        return (
+                          <>
+                            <span className="truncate font-medium">
+                              {(sportsTeaser?.isLiveSports && sportsTeaser.matchTitle) || channel.category || 'Live TV'}
+                            </span>
+                            {isLockedVipCard ? (
+                              <span className="inline-flex items-center gap-0.5 text-amber-300 font-mono text-[10px] font-bold shrink-0 ml-1">
+                                <Crown className="w-2.5 h-2.5 shrink-0" />
+                                VIP
+                              </span>
+                            ) : (
+                              <span className="text-emerald-400 font-mono text-[10px] font-bold shrink-0 ml-1">
+                                LIVE
+                              </span>
+                            )}
+                          </>
+                        );
+                      })()}
                     </div>
                   </div>
                 </div>
@@ -484,7 +495,7 @@ interface HomeProps {
   onOpenAiChat?: () => void;
   adFreeState?: AdFreeState;
   onRewardedGranted?: (state: AdFreeState) => void;
-  onOpenVipModal?: (initialMonths?: 1 | 2 | 6 | 12) => void;
+  onOpenVipModal?: (initialMonths?: 1 | 2 | 6 | 12, source?: ConversionFunnelSource) => void;
   onClearWatchHistory?: () => void;
   onClearSearchHistory?: () => void;
 }
@@ -1133,7 +1144,7 @@ export const Home: React.FC<HomeProps> = ({
             placement="home-top"
             adFreeState={adFreeState || getStoredAdFreeState()}
             onRewardedGranted={onRewardedGranted}
-            onOpenVipModal={onOpenVipModal ? () => onOpenVipModal(6) : undefined}
+            onOpenVipModal={onOpenVipModal ? () => onOpenVipModal(1, 'banner_home_top') : undefined}
           />
 
           {/* Match-Day VIP Perks Strip (Static, non-sticky, daily tier only; hidden for VIP & Reward users) */}
@@ -1153,13 +1164,14 @@ export const Home: React.FC<HomeProps> = ({
                 {(adConfig.monetag?.rewardedEnabled || adConfig.rewards?.anyRewardedAvailable) && (
                   <WatchAdVipButton
                     variant="header"
+                    trackingSource="home_match_perks"
                     adFreeState={adFreeState || getStoredAdFreeState()}
                     onRewardedGranted={onRewardedGranted}
                   />
                 )}
                 <button
                   type="button"
-                  onClick={() => onOpenVipModal(6)}
+                  onClick={() => onOpenVipModal(6, 'home_match_perks')}
                   className="min-h-[32px] px-3 py-1 rounded-lg btn-premium-gold text-[11px] font-extrabold text-white cursor-pointer whitespace-nowrap"
                 >
                   Go VIP
@@ -1521,7 +1533,7 @@ export const Home: React.FC<HomeProps> = ({
                         <span className="text-white/20" aria-hidden="true">|</span>
                         <button
                           type="button"
-                          onClick={() => onOpenVipModal(1)}
+                          onClick={() => onOpenVipModal(1, 'footer')}
                           className="mrs-free-upsell min-h-[38px] px-2.5 inline-flex items-center rounded-lg text-amber-300 hover:bg-amber-500/10 hover:text-amber-200 transition-colors cursor-pointer"
                         >
                           Go ad-free with VIP

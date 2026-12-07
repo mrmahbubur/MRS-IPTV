@@ -849,3 +849,92 @@ export function cleanupExpiredOrRevokedRewardArtifacts(
     deviceRevoked,
   };
 }
+
+export const VIP_RENEWAL_REMINDER_DISMISSED_KEY = 'mrs_vip_renewal_reminder_dismissed';
+export const VIP_RENEWAL_WINDOW_SECONDS = 24 * 3600;
+
+export function resolveRenewalPlanMonths(durationMonths?: unknown, plan?: unknown): 1 | 2 | 6 | 12 {
+  const num = Number(durationMonths);
+  if (num === 1 || num === 2 || num === 6 || num === 12) return num;
+  if (typeof plan === 'string') {
+    const match = plan.trim().toLowerCase().match(/^(\d{1,2})m$/);
+    if (match) {
+      const parsed = Number(match[1]);
+      if (parsed === 1 || parsed === 2 || parsed === 6 || parsed === 12) return parsed;
+    }
+  }
+  return 1;
+}
+
+export function formatRemainingExpiryLabel(remainingSeconds: number): string {
+  const secs = Math.max(0, Math.floor(remainingSeconds));
+  if (secs <= 0) return 'soon';
+  const hours = Math.floor(secs / 3600);
+  const mins = Math.max(1, Math.floor((secs % 3600) / 60));
+  if (hours >= 1) {
+    return `${hours}h ${mins}m`;
+  }
+  return `${Math.max(1, Math.ceil(secs / 60))}m`;
+}
+
+export interface PaidVipRenewalReminderState {
+  shouldShow: boolean;
+  remainingSeconds: number;
+  remainingLabel: string;
+  planMonths: 1 | 2 | 6 | 12;
+  expiryDate: string | null;
+}
+
+export function getPaidVipRenewalReminderState(opts: {
+  adFreeState?: { isActive?: boolean; code?: string; expiryDate?: string; durationMonths?: number } | null;
+  cachedEntitlement?: { plan?: string; kind?: string; expiresAt?: string } | null;
+  userTier?: string | null;
+  dismissedExpiry?: string | null;
+  nowMs?: number;
+}): PaidVipRenewalReminderState {
+  const { adFreeState, cachedEntitlement, userTier, dismissedExpiry, nowMs = Date.now() } = opts || {};
+  const planMonths = resolveRenewalPlanMonths(adFreeState?.durationMonths, cachedEntitlement?.plan);
+  const expiryDate =
+    (typeof adFreeState?.expiryDate === 'string' && adFreeState.expiryDate.trim()) ||
+    (typeof cachedEntitlement?.expiresAt === 'string' && cachedEntitlement.expiresAt.trim()) ||
+    null;
+
+  const empty: PaidVipRenewalReminderState = {
+    shouldShow: false,
+    remainingSeconds: 0,
+    remainingLabel: '',
+    planMonths,
+    expiryDate,
+  };
+
+  if (!adFreeState?.isActive || !expiryDate) return empty;
+  if (userTier && userTier !== 'vip') return empty;
+
+  const isTempOrReward = isSponsorOrTempRewardRecord({
+    code: adFreeState.code,
+    plan: cachedEntitlement?.plan,
+    kind: cachedEntitlement?.kind,
+  });
+  if (isTempOrReward) return empty;
+
+  const remainingSeconds = getRemainingTimestampSeconds(expiryDate, nowMs);
+  if (remainingSeconds <= 0 || remainingSeconds > VIP_RENEWAL_WINDOW_SECONDS) {
+    return empty;
+  }
+
+  if (dismissedExpiry && dismissedExpiry === expiryDate) {
+    return {
+      ...empty,
+      remainingSeconds,
+      remainingLabel: formatRemainingExpiryLabel(remainingSeconds),
+    };
+  }
+
+  return {
+    shouldShow: true,
+    remainingSeconds,
+    remainingLabel: formatRemainingExpiryLabel(remainingSeconds),
+    planMonths,
+    expiryDate,
+  };
+}

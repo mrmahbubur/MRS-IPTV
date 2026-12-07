@@ -28,7 +28,7 @@ interface DailyAdGateModalProps {
   onRewardedGranted?: (state: AdFreeState) => void;
 }
 
-type ModalPhase = 'intro' | 'watching' | 'error' | 'unlocked';
+type ModalPhase = 'intro' | 'tap_to_open' | 'watching' | 'error' | 'unlocked';
 type PreloadStatus = 'idle' | 'loading' | 'ready' | 'timed_out' | 'blocked' | 'skipped_save_data';
 
 function isDataSaverActive(): boolean {
@@ -64,6 +64,7 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState<boolean>(false);
   const [activeNonce, setActiveNonce] = useState<string | null>(null);
+  const [pendingAdOpen, setPendingAdOpen] = useState<{ nonce: string; waitSecs: number; url: string } | null>(null);
 
   const intervalRef = useRef<number | null>(null);
   const shownTrackedRef = useRef<boolean>(false);
@@ -88,6 +89,7 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
       setStatusMessage(null);
       setIsBusy(false);
       setActiveNonce(null);
+      setPendingAdOpen(null);
       return;
     }
 
@@ -264,6 +266,24 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
     }
   };
 
+  const startWatchCountdown = (nonce: string, waitSecs: number) => {
+    setPendingAdOpen(null);
+    setActiveNonce(nonce);
+    setTotalSeconds(waitSecs);
+    setSecondsLeft(waitSecs);
+    setPhase('watching');
+    clearCountdown();
+    let remaining = waitSecs;
+    intervalRef.current = window.setInterval(() => {
+      remaining -= 1;
+      setSecondsLeft(Math.max(0, remaining));
+      if (remaining <= 0) {
+        clearCountdown();
+        finishWithPass(nonce);
+      }
+    }, 1000);
+  };
+
   const handleStartDailyAd = async () => {
     if (isBusy || phase === 'watching') return;
     setIsBusy(true);
@@ -297,22 +317,13 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
         openedWin = null;
       }
       if (!openedWin) {
-        // Popup blocked or ad blocker intercepted — apply smooth allowOnce grace fallback if enabled
-        await handleFallbackAllowOnce('popup_blocked');
+        // Async fetch before window.open can trigger browser popup guard — provide direct native anchor link
+        setPendingAdOpen({ nonce: session.nonce, waitSecs, url: zone.url });
+        setPhase('tap_to_open');
         return;
       }
 
-      setPhase('watching');
-      clearCountdown();
-      let remaining = waitSecs;
-      intervalRef.current = window.setInterval(() => {
-        remaining -= 1;
-        setSecondsLeft(Math.max(0, remaining));
-        if (remaining <= 0) {
-          clearCountdown();
-          finishWithPass(session.nonce);
-        }
-      }, 1000);
+      startWatchCountdown(session.nonce, waitSecs);
     } catch (err: any) {
       if (err?.code === 'already_unlocked' || err?.code === 'already_vip' || err?.code === 'second_ad_cooldown') {
         const refreshed = await syncDailyStatus();
@@ -343,6 +354,7 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
     clearCountdown();
     try {
       await rewardApi.startAndWatch();
+      trackGaEvent('reward_vip_unlocked', { source: 'daily_gate' });
       reportAdFunnelEvent('reward_claimed', 'reward', targetChannel?.id, 'from_daily_gate');
       reportAdFunnelEvent('continued_to_channel', 'reward', targetChannel?.id, 'from_daily_gate');
       onRewardedGranted?.(getStoredAdFreeState());
@@ -372,6 +384,7 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
 
   return (
     <div
+      data-mrs-ad-gate="1"
       className="fixed inset-0 z-[135] flex items-center justify-center p-4 bg-[#050816]/85 backdrop-blur-md"
       role="dialog"
       aria-modal="true"
@@ -434,6 +447,35 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
                 className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-slate-300 cursor-pointer transition-colors"
               >
                 Leave Gate (No Pass Unlocked)
+              </button>
+            </div>
+          ) : phase === 'tap_to_open' && pendingAdOpen ? (
+            <div className="space-y-4">
+              <div className="rounded-xl bg-[#070B1A] border border-sky-400/35 p-5 text-center space-y-3">
+                <p className="text-xs font-semibold text-sky-300">
+                  {stepLabel} · Ad, about 10-15 seconds
+                </p>
+                <p className="text-xs text-slate-200 leading-relaxed">
+                  Tap below to open the short partner ad in a new tab. Once it opens, return here while the timer unlocks today&apos;s free TV until 4:00 AM.
+                </p>
+                <a
+                  href={pendingAdOpen.url}
+                  target="_blank"
+                  rel="nofollow noopener noreferrer"
+                  data-ad-link="true"
+                  onClick={() => startWatchCountdown(pendingAdOpen.nonce, pendingAdOpen.waitSecs)}
+                  className="w-full min-h-[48px] px-4 py-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <Play className="w-4 h-4 fill-current shrink-0" />
+                  <span>Open Short Ad ({stepLabel})</span>
+                </a>
+              </div>
+              <button
+                type="button"
+                onClick={handleCloseEarly}
+                className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-slate-300 cursor-pointer transition-colors"
+              >
+                Not now
               </button>
             </div>
           ) : phase === 'unlocked' ? (

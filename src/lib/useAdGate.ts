@@ -118,7 +118,7 @@ const DEFAULT_AD_CONFIG: AdFormatConfig = {
     maxPerDevicePerDay: 3,
     unlocksVipChannels: true,
     countsTowardDailyPass: true,
-    anyRewardedAvailable: true,
+    anyRewardedAvailable: false,
   },
 };
 

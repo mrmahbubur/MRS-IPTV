@@ -1376,6 +1376,7 @@
 
       var overlay = doc.createElement('div');
       overlay.id = 'mrs-reward-verify-modal';
+      overlay.setAttribute('data-mrs-ad-gate', '1');
       overlay.setAttribute('role', 'dialog');
       overlay.setAttribute('aria-modal', 'true');
       overlay.setAttribute('aria-label', 'Monetag Sponsor Ad for 1-Hour Free VIP');

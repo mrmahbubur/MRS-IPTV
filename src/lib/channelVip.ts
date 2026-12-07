@@ -69,3 +69,62 @@ export function canPromptRewardedVipOnEvent(opts: RewardPromptEligibilityOptions
   }
   return false;
 }
+
+export interface SportsMatchTeaser {
+  isLiveSports: boolean;
+  matchTitle: string | null;
+  statusBadge: string | null;
+  venue: string | null;
+  eventStage: string | null;
+}
+
+/**
+ * Extracts a concise live match title & metadata for high-demand sports/match VIP lock cards.
+ */
+export function getSportsMatchTeaser(
+  channel: Partial<Channel> | null | undefined
+): SportsMatchTeaser {
+  if (!channel) {
+    return {
+      isLiveSports: false,
+      matchTitle: null,
+      statusBadge: null,
+      venue: null,
+      eventStage: null,
+    };
+  }
+
+  const isLiveSports = isMajorMatchChannel(channel);
+  const snippet = channel.matchSnippet;
+
+  const teams = typeof snippet?.teams === 'string' ? snippet.teams.trim() : '';
+  const score = typeof snippet?.score === 'string' ? snippet.score.trim() : '';
+  const eventStage = typeof snippet?.eventStage === 'string' ? snippet.eventStage.trim() : '';
+  const venue = typeof snippet?.venue === 'string' ? snippet.venue.trim() : '';
+  const statusBadge =
+    typeof snippet?.statusBadge === 'string' && snippet.statusBadge.trim()
+      ? snippet.statusBadge.trim()
+      : isLiveSports
+        ? 'LIVE MATCH'
+        : null;
+
+  const currentProgram = typeof channel.currentProgram === 'string' ? channel.currentProgram.trim() : '';
+  const channelName = typeof channel.name === 'string' ? channel.name.trim() : '';
+
+  let matchTitle: string | null = null;
+  if (teams) {
+    matchTitle = score ? `${teams} (${score})` : eventStage ? `${teams} · ${eventStage}` : teams;
+  } else if (currentProgram) {
+    matchTitle = currentProgram;
+  } else if (isLiveSports && channelName) {
+    matchTitle = channelName;
+  }
+
+  return {
+    isLiveSports,
+    matchTitle,
+    statusBadge,
+    venue: venue || null,
+    eventStage: eventStage || null,
+  };
+}

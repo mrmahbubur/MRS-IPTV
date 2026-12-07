@@ -573,10 +573,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             >
               Terms &amp; Legal
             </button>
-            <span>·</span>
-            <a href="#admin" className="text-[var(--theme-accent,#38BDF8)] hover:underline">
-              Admin
-            </a>
           </div>
         </div>
       </aside>

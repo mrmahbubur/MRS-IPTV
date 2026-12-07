@@ -72,7 +72,7 @@
       maxPerDevicePerDay: 3,
       unlocksVipChannels: true,
       countsTowardDailyPass: true,
-      anyRewardedAvailable: true
+      anyRewardedAvailable: false
     }
   };
 

@@ -1,9 +1,10 @@
 import React, { useEffect } from 'react';
-import { Crown, Lock, Sparkles, Trophy, X } from 'lucide-react';
+import { Crown, Lock, Sparkles, Trophy, X, Radio } from 'lucide-react';
 import { AdFreeState, Channel } from '../types';
 import { useAdGate, detectClientVipState } from '../lib/useAdGate';
 import { WatchAdVipButton } from './WatchAdVipButton';
-import { trackGaEvent } from '../lib/analytics';
+import { trackGaEvent, type ConversionFunnelSource } from '../lib/analytics';
+import { getSportsMatchTeaser } from '../lib/channelVip';
 
 interface RewardVipPromptModalProps {
   isOpen: boolean;
@@ -12,7 +13,7 @@ interface RewardVipPromptModalProps {
   adFreeState: AdFreeState;
   onClose: () => void;
   onRewardedGranted: (state: AdFreeState) => void;
-  onOpenVipModal: (initialMonths?: 1 | 2 | 6 | 12) => void;
+  onOpenVipModal: (initialMonths?: 1 | 2 | 6 | 12, source?: ConversionFunnelSource) => void;
 }
 
 export const RewardVipPromptModal: React.FC<RewardVipPromptModalProps> = ({
@@ -30,14 +31,18 @@ export const RewardVipPromptModal: React.FC<RewardVipPromptModalProps> = ({
   const isRewardAvailable = Boolean(
     adConfig.monetag?.rewardedEnabled || adConfig.rewards?.anyRewardedAvailable
   );
+  const matchTeaser = getSportsMatchTeaser(channel);
+  const funnelSource: ConversionFunnelSource = reason === 'vip_channel' ? 'vip_lock' : 'post_match';
 
   useEffect(() => {
     if (!isOpen) return;
     trackGaEvent('reward_vip_prompt_shown', {
       trigger_reason: reason,
+      source: funnelSource,
       channel_name: channel?.name || 'unknown',
+      ...(matchTeaser.matchTitle ? { match_title: matchTeaser.matchTitle } : {}),
     });
-  }, [isOpen, reason, channel?.name]);
+  }, [isOpen, reason, funnelSource, channel?.name, matchTeaser.matchTitle]);
 
   if (!isOpen || !isFreeMode || effectiveVip) return null;
 
@@ -63,7 +68,11 @@ export const RewardVipPromptModal: React.FC<RewardVipPromptModalProps> = ({
               </div>
               <div className="min-w-0">
                 <p className="text-[10px] font-mono uppercase tracking-wider text-amber-300 font-bold">
-                  {isLockedChannel ? 'VIP Channel Access' : 'Post-Match Free VIP Offer'}
+                  {isLockedChannel
+                    ? matchTeaser.isLiveSports
+                      ? 'Live Sports VIP Access'
+                      : 'VIP Channel Access'
+                    : 'Post-Match Free VIP Offer'}
                 </p>
                 <h2 id="reward-vip-prompt-title" className="text-base sm:text-lg font-black text-white truncate">
                   {isLockedChannel
@@ -83,9 +92,29 @@ export const RewardVipPromptModal: React.FC<RewardVipPromptModalProps> = ({
             </button>
           </div>
 
+          {isLockedChannel && matchTeaser.isLiveSports && matchTeaser.matchTitle && (
+            <div
+              data-sports-lock-teaser="1"
+              className="rounded-xl bg-gradient-to-r from-emerald-500/15 via-amber-500/10 to-sky-500/10 border border-emerald-400/35 px-3.5 py-2.5 space-y-1"
+            >
+              <div className="flex items-center justify-between gap-2 text-[10px] font-mono uppercase tracking-wider">
+                <span className="inline-flex items-center gap-1.5 text-emerald-300 font-extrabold">
+                  <Radio className="w-3 h-3 shrink-0" />
+                  <span>{matchTeaser.statusBadge || 'LIVE MATCH'}</span>
+                </span>
+                {matchTeaser.venue && (
+                  <span className="text-[#C9D1E0]/80 truncate">{matchTeaser.venue}</span>
+                )}
+              </div>
+              <p className="text-xs sm:text-sm font-extrabold text-white leading-snug">
+                {matchTeaser.matchTitle}
+              </p>
+            </div>
+          )}
+
           <p className="text-xs sm:text-sm text-[#C9D1E0] leading-relaxed">
             {isLockedChannel
-              ? `Unlock ${channel?.name || 'this VIP channel'} and remove all ads for 60 minutes by watching one short rewarded ad, or upgrade to a VIP pass.`
+              ? `Unlock ${channel?.name || 'this VIP channel'} and remove all ads for 60 minutes by watching one short rewarded ad, or upgrade with a discounted 6M VIP pass.`
               : `Hope you enjoyed ${channel?.name || 'the match'}! Watch one short rewarded ad to unlock 1 hour of zero-ad VIP streaming for your next broadcast.`}
           </p>
 
@@ -103,9 +132,9 @@ export const RewardVipPromptModal: React.FC<RewardVipPromptModalProps> = ({
               <WatchAdVipButton
                 variant="hero"
                 className="w-full"
+                trackingSource={funnelSource}
                 adFreeState={adFreeState}
                 onRewardedGranted={(newState) => {
-                  trackGaEvent('reward_vip_unlocked', { trigger_reason: reason });
                   onRewardedGranted(newState);
                 }}
               />
@@ -114,14 +143,13 @@ export const RewardVipPromptModal: React.FC<RewardVipPromptModalProps> = ({
             <button
               type="button"
               onClick={() => {
-                trackGaEvent('vip_modal_opened', { source: `reward_prompt_${reason}` });
                 onClose();
-                onOpenVipModal(6);
+                onOpenVipModal(6, funnelSource);
               }}
               className="mrs-free-upsell w-full min-h-[44px] px-4 py-2.5 rounded-xl btn-premium-primary text-white font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer"
             >
               <Crown className="w-4 h-4 text-amber-300 shrink-0" />
-              <span>Go VIP · Save up to 100 TK</span>
+              <span>Unlock 6M VIP · Save 50 TK</span>
             </button>
 
             <button

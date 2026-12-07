@@ -559,7 +559,6 @@ async function startServer() {
   // 4c. Always-On M3U Doctor Service (deep stream probing, clean.m3u, report.json, removed.m3u)
   const m3uDoctor = new M3uDoctorService();
   app.use('/api/m3u-doctor', createM3uDoctorRouter(m3uDoctor));
-  app.get('/admin', (_req, res) => res.redirect('/#admin'));
 
   // In-memory cache for proxy requests to ensure fast loading and zero stuttering
   interface CacheEntry {
