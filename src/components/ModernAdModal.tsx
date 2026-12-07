@@ -162,6 +162,7 @@ export const ModernAdModal: React.FC<ModernAdModalProps> = ({
         <div className="space-y-2.5">
           <WatchAdVipButton
             variant="hero"
+            trackingSource="daily_gate"
             className="w-full"
             adFreeState={adFreeState}
             onRewardedGranted={onRewardedGranted}

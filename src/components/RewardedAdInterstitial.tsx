@@ -203,6 +203,7 @@ export const RewardedAdInterstitial: React.FC<RewardedAdInterstitialProps> = ({
 
           <WatchAdVipButton
             variant="hero"
+            trackingSource="daily_gate"
             className="w-full"
             adFreeState={adFreeState}
             onRewardedGranted={onRewardedGranted}

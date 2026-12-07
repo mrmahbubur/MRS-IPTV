@@ -646,6 +646,7 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                   <div className="shrink-0 sm:w-auto w-full">
                     <WatchAdVipButton
                       variant="hero"
+                      trackingSource={effectiveSource}
                       adFreeState={adFreeState}
                       onRewardedGranted={(newState) => {
                         onStateChange(newState);

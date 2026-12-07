@@ -421,6 +421,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {isFreeMode && !isVipActive && (
             <WatchAdVipButton
               variant="sidebar"
+              trackingSource="sidebar"
               adFreeState={adFreeState}
               onRewardedGranted={onRewardedGranted}
               onAfterClick={() => {

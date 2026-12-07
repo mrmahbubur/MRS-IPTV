@@ -843,6 +843,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               {isFreeMode && !isVipActive && (
                 <WatchAdVipButton
                   variant="header"
+                  trackingSource="header"
                   adFreeState={adFreeState}
                   onRewardedGranted={onRewardedGranted}
                 />
@@ -997,6 +998,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             {isFreeMode && !isVipActive && (
               <WatchAdVipButton
                 variant="mobile-bar"
+                trackingSource="mobile_bar"
                 adFreeState={adFreeState}
                 onRewardedGranted={onRewardedGranted}
               />
