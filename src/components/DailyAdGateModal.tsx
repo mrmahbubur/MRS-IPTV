@@ -13,7 +13,7 @@ import {
   reportAdFunnelEvent,
   syncDailyStatus,
 } from '../lib/dailyAdGate';
-import { trackGaEvent } from '../lib/analytics';
+import { setLastConversionSource, trackGaEvent } from '../lib/analytics';
 
 interface DailyAdGateModalProps {
   isOpen: boolean;
@@ -349,12 +349,15 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
       setStatusMessage('Rewarded 1-hour VIP player is temporarily unavailable.');
       return;
     }
+    const source = setLastConversionSource('daily_gate');
+    trackGaEvent('reward_vip_started', { source });
     setIsBusy(true);
     setStatusMessage(null);
     clearCountdown();
     try {
       await rewardApi.startAndWatch();
-      trackGaEvent('reward_vip_unlocked', { source: 'daily_gate' });
+      setLastConversionSource(source);
+      trackGaEvent('reward_vip_unlocked', { source });
       reportAdFunnelEvent('reward_claimed', 'reward', targetChannel?.id, 'from_daily_gate');
       reportAdFunnelEvent('continued_to_channel', 'reward', targetChannel?.id, 'from_daily_gate');
       onRewardedGranted?.(getStoredAdFreeState());

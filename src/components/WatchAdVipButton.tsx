@@ -152,14 +152,17 @@ export const WatchAdVipButton: React.FC<WatchAdVipButtonProps> = ({
       }
     }
 
+    const resolvedSource = normalizeConversionSource(
+      trackingSource || (variant === 'mobile-bar' ? 'mobile_bar' : variant)
+    );
+    setLastConversionSource(resolvedSource);
+    trackGaEvent('reward_vip_started', { source: resolvedSource, variant });
+
     setIsWatching(true);
     try {
       await rewardApi.startAndWatch();
-      const source = normalizeConversionSource(
-        trackingSource || (variant === 'mobile-bar' ? 'mobile_bar' : variant)
-      );
-      setLastConversionSource(source);
-      trackGaEvent('reward_vip_unlocked', { source });
+      setLastConversionSource(resolvedSource);
+      trackGaEvent('reward_vip_unlocked', { source: resolvedSource, variant });
       try {
         onRewardedGranted?.(getStoredAdFreeState());
       } catch {}
@@ -168,6 +171,7 @@ export const WatchAdVipButton: React.FC<WatchAdVipButtonProps> = ({
       } catch {}
       if (onAfterClick) onAfterClick();
     } catch (err: any) {
+      trackGaEvent('reward_vip_aborted', { source: resolvedSource, variant });
       const msg = err?.message || 'Rewarded ad could not be completed.';
       setErrorMsg(msg);
       try {

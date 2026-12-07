@@ -17,6 +17,7 @@ export type ConversionFunnelSource =
   | 'account_modal'
   | 'referral_modal'
   | 'tv_gate'
+  | 'android_tv_gate'
   | 'direct';
 
 const CONVERSION_FUNNEL_SOURCES: ReadonlySet<string> = new Set<ConversionFunnelSource>([
@@ -36,20 +37,28 @@ const CONVERSION_FUNNEL_SOURCES: ReadonlySet<string> = new Set<ConversionFunnelS
   'account_modal',
   'referral_modal',
   'tv_gate',
+  'android_tv_gate',
   'direct',
 ]);
 
 const CONVERSION_SOURCE_STORAGE_KEY = 'mrs_ga_funnel_source';
+const CONVERSION_SOURCE_TTL_MS = 30 * 60 * 1000;
 let inMemoryLastConversionSource: ConversionFunnelSource = 'direct';
 
 export function normalizeConversionSource(raw?: unknown): ConversionFunnelSource {
   const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (!s) return 'direct';
   if (CONVERSION_FUNNEL_SOURCES.has(s)) {
     return s as ConversionFunnelSource;
   }
+  if (s === 'mobile-bar' || s === 'mobile_head' || s === 'bottom_nav') return 'mobile_bar';
+  if (s === 'hero' || s === 'home' || s === 'home-match-perks') return 'home_match_perks';
+  if (s === 'player' || s === 'player-below') return 'banner_player_below';
+  if (s === 'modal-banner' || s === 'daily-gate' || s === 'from_daily_gate') return 'daily_gate';
   if (s === 'vip_channel' || s === 'reward_prompt_vip_channel') return 'vip_lock';
   if (s === 'major_match_finished' || s === 'reward_prompt_major_match_finished') return 'post_match';
   if (s === 'reward_expired_notice' || s === 'first_time_vip_expiry_tip') return 'reward_expired';
+  if (s === 'android_tv_gate_submit' || s === 'android-tv-gate') return 'android_tv_gate';
   return 'direct';
 }
 
@@ -63,6 +72,16 @@ export function setLastConversionSource(source: ConversionFunnelSource | string 
   } catch {
     // Ignore storage restrictions
   }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(
+        CONVERSION_SOURCE_STORAGE_KEY,
+        JSON.stringify({ source: normalized, updatedAt: Date.now() })
+      );
+    }
+  } catch {
+    // Ignore storage restrictions
+  }
   return normalized;
 }
 
@@ -72,6 +91,24 @@ export function getLastConversionSource(): ConversionFunnelSource {
       const stored = sessionStorage.getItem(CONVERSION_SOURCE_STORAGE_KEY);
       if (stored) {
         return normalizeConversionSource(stored);
+      }
+    }
+  } catch {
+    // Ignore storage restrictions
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(CONVERSION_SOURCE_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (
+          parsed &&
+          typeof parsed.source === 'string' &&
+          typeof parsed.updatedAt === 'number' &&
+          Date.now() - parsed.updatedAt <= CONVERSION_SOURCE_TTL_MS
+        ) {
+          return normalizeConversionSource(parsed.source);
+        }
       }
     }
   } catch {

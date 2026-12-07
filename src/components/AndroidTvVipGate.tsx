@@ -17,7 +17,7 @@ import {
   submitOrder,
 } from '../lib/mrsVip';
 import { CaptchaChallengeWidget } from './CaptchaChallengeWidget';
-import { trackGaEvent, trackVipOrderCompleted } from '../lib/analytics';
+import { setLastConversionSource, trackGaEvent, trackVipOrderCompleted } from '../lib/analytics';
 import { AdFreeState } from '../types';
 
 interface AndroidTvVipGateProps {
@@ -111,9 +111,10 @@ export const AndroidTvVipGate: React.FC<AndroidTvVipGateProps> = ({ onActivated 
     try {
       const res = await activateAdFreeCode(code);
       if (res.success && res.state) {
+        const source = setLastConversionSource('android_tv_gate');
         trackGaEvent('vip_code_activated', {
           duration_months: res.state.durationMonths || 1,
-          source: 'android_tv_gate',
+          source,
         });
         setSuccessMessage(res.message || 'VIP Access Unlocked Successfully!');
         onActivated(res.state);
@@ -165,11 +166,12 @@ export const AndroidTvVipGate: React.FC<AndroidTvVipGateProps> = ({ onActivated 
       });
       const tvMonths = Number(proofPackage) || 1;
       const tvCurrency = activePaymentTab === 'bd' ? 'BDT' : 'USD';
+      const source = setLastConversionSource('android_tv_gate');
       trackGaEvent('vip_order_submitted', {
         months: tvMonths,
         channel: selectedMethod,
         currency: activePaymentTab,
-        source: 'android_tv_gate',
+        source,
       });
       if (order.status === 'verified') {
         trackVipOrderCompleted({
@@ -180,7 +182,7 @@ export const AndroidTvVipGate: React.FC<AndroidTvVipGateProps> = ({ onActivated 
           currency: tvCurrency,
           verificationMethod: order.verificationMethod || 'instant',
           autoActivated: Boolean(order.autoActivatedAt),
-          source: 'android_tv_gate_submit',
+          source,
         });
       }
       setProofCaptchaToken('');

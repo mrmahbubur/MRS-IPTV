@@ -1213,7 +1213,7 @@ export default function App() {
           </div>
         )}
 
-        {rewardExpiredNotice !== null && isFreeMode && !selectedChannel && activeView !== 'admin' && !adFreeState.isActive && (
+        {rewardExpiredNotice !== null && isFreeMode && !selectedChannel && !adFreeState.isActive && (
           <div className="fixed bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-[126] w-[92%] max-w-lg p-3.5 rounded-xl bg-[rgba(12,18,40,0.96)] border border-amber-400/50 shadow-[0_18px_45px_rgba(0,0,0,0.92)] backdrop-blur-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-white">
             <div className="min-w-0">
               <p className="text-xs font-bold text-amber-300">Free VIP Hour Ended</p>
@@ -1257,7 +1257,7 @@ export default function App() {
           </div>
         )}
 
-        {showFirstVisitTip && isFreeMode && !selectedChannel && activeView !== 'admin' && !adFreeState.isActive && (
+        {showFirstVisitTip && isFreeMode && !selectedChannel && !adFreeState.isActive && (
           <div className="mx-3 sm:mx-6 mt-2 px-3.5 py-2 rounded-lg bg-[#0E131F]/95 border border-sky-400/35 text-xs text-slate-200 flex items-center justify-between gap-3">
             <span>Free access = one short ad per day. VIP removes ads.</span>
             <button
@@ -1271,7 +1271,7 @@ export default function App() {
           </div>
         )}
 
-        {firstTimeVipExpiryTip && rewardExpiredNotice === null && isFreeMode && !selectedChannel && activeView !== 'admin' && !expiredNotice && !adFreeState.isActive && !adFreeState.isAdFree && (
+        {firstTimeVipExpiryTip && rewardExpiredNotice === null && isFreeMode && !selectedChannel && !expiredNotice && !adFreeState.isActive && !adFreeState.isAdFree && (
           <div className="fixed bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-[125] w-[92%] max-w-lg p-3.5 rounded-xl bg-[rgba(12,18,40,0.96)] border border-[#F5B301]/50 shadow-[0_18px_45px_rgba(0,0,0,0.92)] backdrop-blur-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-white midnight-glass-noise">
             <div className="min-w-0">
               <p className="text-xs font-bold text-[#F5B301]">Free VIP Hour Ended</p>
