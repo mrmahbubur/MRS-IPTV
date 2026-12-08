@@ -14,7 +14,7 @@ import { TopHeader } from './components/TopHeader';
 import { Home } from './components/Home';
 import { SmartTvPlayer } from './components/SmartTvPlayer';
 import { MinimalTvPlayer } from './components/MinimalTvPlayer';
-import { PremiumModal } from './components/PremiumModal';
+import { PremiumModal, type PremiumModalTab } from './components/PremiumModal';
 import { ReferralModal } from './components/ReferralModal';
 import { RewardedAdInterstitial } from './components/RewardedAdInterstitial';
 import { RewardVipPromptModal } from './components/RewardVipPromptModal';
@@ -591,6 +591,7 @@ export default function App() {
   const [adFreeState, setAdFreeState] = useState<AdFreeState>(() => getStoredAdFreeState());
   const [isPremiumModalOpen, setIsPremiumModalOpen] = useState(false);
   const [premiumInitialMonths, setPremiumInitialMonths] = useState<1 | 2 | 6 | 12>(1);
+  const [premiumInitialTab, setPremiumInitialTab] = useState<PremiumModalTab>('packages');
   const [premiumUpgradeContext, setPremiumUpgradeContext] = useState<
     'reward_expired' | 'plan_expired' | 'renewal_reminder' | 'default'
   >('default');
@@ -624,16 +625,19 @@ export default function App() {
     (
       months: 1 | 2 | 6 | 12 = 1,
       context: 'reward_expired' | 'plan_expired' | 'renewal_reminder' | 'default' = 'default',
-      source: ConversionFunnelSource = 'direct'
+      source: ConversionFunnelSource = 'direct',
+      tab: PremiumModalTab = 'packages'
     ) => {
       const normalizedSource = setLastConversionSource(source);
       setPremiumInitialMonths(months);
+      setPremiumInitialTab(tab);
       setPremiumUpgradeContext(context);
       setPremiumUpgradeSource(normalizedSource);
       trackGaEvent('vip_modal_opened', {
         source: normalizedSource,
         months,
         upgrade_context: context,
+        tab,
       });
       setIsPremiumModalOpen(true);
     },
@@ -1651,6 +1655,7 @@ export default function App() {
         adFreeState={adFreeState} 
         onStateChange={(newState) => setAdFreeState(newState)}
         initialMonths={premiumInitialMonths}
+        initialTab={premiumInitialTab}
         upgradeContext={premiumUpgradeContext}
         upgradeSource={premiumUpgradeSource}
       />

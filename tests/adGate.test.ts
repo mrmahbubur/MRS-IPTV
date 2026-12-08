@@ -7656,7 +7656,125 @@ test('57. Ad exclusions are decoupled from ad-manager.js & HourlyAdReminderOverl
   }
 });
 
+test('58. Expanded ActivateCodeResult metadata, structured redemption error mapping, and PremiumModal initialTab support', async () => {
+  const { activateAdFreeCode } = await import('../src/lib/codes.js');
 
+  const prevFetch = (globalThis as any).fetch;
+  const prevLs = (globalThis as any).localStorage;
+  const prevSs = (globalThis as any).sessionStorage;
+  const ls = new Map<string, string>();
+  const ss = new Map<string, string>();
 
+  try {
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => (ls.has(k) ? ls.get(k)! : null),
+      setItem: (k: string, v: string) => ls.set(k, String(v)),
+      removeItem: (k: string) => ls.delete(k),
+    };
+    (globalThis as any).sessionStorage = {
+      getItem: (k: string) => (ss.has(k) ? ss.get(k)! : null),
+      setItem: (k: string, v: string) => ss.set(k, String(v)),
+      removeItem: (k: string) => ss.delete(k),
+    };
 
+    // 1. Invalid format returns structured 'invalid_format' status without network call
+    const badFormat = await activateAdFreeCode('BAD-CODE');
+    assert.equal(badFormat.success, false);
+    assert.equal(badFormat.activationStatus, 'invalid_format');
+    assert.equal(badFormat.errorCode, 'INVALID_FORMAT');
+
+    // 2. Successful /api/activate response populates full plan, expiry, and device metadata
+    const futureExpiry = new Date(Date.now() + 180 * 86_400_000).toISOString();
+    const activatedAt = new Date().toISOString();
+    (globalThis as any).fetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        extended: true,
+        plan: '6m',
+        planLabel: '6 Months',
+        months: 6,
+        durationDays: 180,
+        daysRemaining: 180,
+        activatedAt,
+        expiresAt: futureExpiry,
+        deviceLimit: 2,
+        devices: [
+          { deviceHash: 'aaa111', label: 'Living Room TV', lastSeen: activatedAt, isCurrent: true },
+        ],
+        email: 'vip@example.com',
+        token: 'signed-vip-token',
+      }),
+    });
+
+    const okRes = await activateAdFreeCode('MRS-6M-AB23-CD45-EF67', 'vip@example.com');
+    assert.equal(okRes.success, true);
+    assert.equal(okRes.activationStatus, 'extended');
+    assert.equal(okRes.extended, true);
+    assert.equal(okRes.plan, '6m');
+    assert.equal(okRes.planLabel, '6 Months');
+    assert.equal(okRes.durationMonths, 6);
+    assert.equal(okRes.durationDays, 180);
+    assert.equal(okRes.daysRemaining, 180);
+    assert.equal(okRes.activatedAt, activatedAt);
+    assert.equal(okRes.expiresAt, futureExpiry);
+    assert.ok(okRes.expiresAtFormatted && okRes.expiresAtFormatted.length > 0);
+    assert.equal(okRes.deviceLimit, 2);
+    assert.equal(okRes.devicesCount, 1);
+    assert.equal(okRes.devices?.length, 1);
+    assert.equal(okRes.email, 'vip@example.com');
+
+    // 3. Rate-limited server failure returns 'rate_limited' + retryAfterSeconds
+    (globalThis as any).fetch = async () => ({
+      ok: false,
+      status: 429,
+      json: async () => ({
+        ok: false,
+        error: {
+          code: 'TOO_MANY_ATTEMPTS',
+          message: 'Too many failed code attempts. Try again in 45s.',
+        },
+      }),
+    });
+    const lockRes = await activateAdFreeCode('MRS-1M-AB23-CD45-EF67');
+    assert.equal(lockRes.success, false);
+    assert.equal(lockRes.activationStatus, 'rate_limited');
+    assert.equal(lockRes.status, 429);
+    assert.equal(lockRes.retryAfterSeconds, 45);
+
+    // 4. Device limit failure maps to 'device_limit'
+    (globalThis as any).fetch = async () => ({
+      ok: false,
+      status: 409,
+      json: async () => ({
+        ok: false,
+        error: {
+          code: 'DEVICE_LIMIT',
+          message: 'Device limit (2) reached for this VIP Pass.',
+        },
+      }),
+    });
+    const devLimitRes = await activateAdFreeCode('MRS-1M-AB23-CD45-EF67');
+    assert.equal(devLimitRes.success, false);
+    assert.equal(devLimitRes.activationStatus, 'device_limit');
+    assert.equal(devLimitRes.status, 409);
+
+    // 5. Verify PremiumModal initialTab wiring & structured error UI in source
+    const premiumSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/PremiumModal.tsx'), 'utf8');
+    const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
+    assert.ok(premiumSrc.includes('initialTab?: PremiumModalTab'));
+    assert.ok(premiumSrc.includes('getStructuredRedeemErrorMeta'));
+    assert.ok(premiumSrc.includes('redeemResult.daysRemaining'));
+    assert.ok(premiumSrc.includes('redeemResult.expiresAtFormatted'));
+    assert.ok(appSrc.includes('initialTab={premiumInitialTab}'));
+  } finally {
+    if (prevFetch === undefined) delete (globalThis as any).fetch;
+    else (globalThis as any).fetch = prevFetch;
+    if (prevLs === undefined) delete (globalThis as any).localStorage;
+    else (globalThis as any).localStorage = prevLs;
+    if (prevSs === undefined) delete (globalThis as any).sessionStorage;
+    else (globalThis as any).sessionStorage = prevSs;
+  }
+});
 
