@@ -12,8 +12,8 @@
     apiBaseUrl: '',
     testMode: false,
 
-    excludedViews: ['checkout', 'activate', 'account', 'support', 'legal', 'admin'],
-    excludedPages: ['/checkout', '/activate', '/account', '/support', '/legal', '/admin'],
+    excludedViews: ['checkout', 'activate', 'account', 'support', 'legal'],
+    excludedPages: ['/checkout', '/activate', '/account', '/support', '/legal'],
 
     publisherMeta: {
       monetag: 'fa9656182dbc7301dcd9a2326441dcf3'

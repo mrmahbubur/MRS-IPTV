@@ -184,7 +184,7 @@
       var path = (win.location && win.location.pathname ? win.location.pathname : '/').toLowerCase();
       var hash = (win.location && win.location.hash ? win.location.hash : '').toLowerCase();
       var attrView = (doc.documentElement && doc.documentElement.getAttribute('data-mrs-view') || '').toLowerCase();
-      var excluded = ['checkout', 'activate', 'account', 'support', 'legal', 'admin'];
+      var excluded = ['checkout', 'activate', 'account', 'support', 'legal'];
       for (var i = 0; i < excluded.length; i++) {
         var token = excluded[i];
         if (path.indexOf(token) !== -1 || hash.indexOf(token) !== -1 || attrView === token) {
