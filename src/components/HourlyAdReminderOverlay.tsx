@@ -8,6 +8,7 @@ import {
   canTriggerInterstitialAd,
   markInterstitialAdShown,
   hasUserViewedAdInLastHour,
+  isAdExcludedContext,
 } from '../lib/adSystem';
 import { AdFreeState } from '../types';
 import { useAdGate } from '../lib/useAdGate';
@@ -139,10 +140,13 @@ export const HourlyAdReminderOverlay: React.FC<HourlyAdReminderOverlayProps> = (
     const isBlockedContext = () => {
       try {
         const docEl = document.documentElement;
-        if (docEl.getAttribute('data-mrs-player-active') === '1') return true;
-        if (docEl.getAttribute('data-mrs-modal-open') === '1') return true;
-        const v = (docEl.getAttribute('data-mrs-view') || '').toLowerCase();
-        if (['checkout', 'activate', 'account', 'support', 'legal'].includes(v)) {
+        if (
+          adConfig.exclusions?.playerActive !== false &&
+          docEl.getAttribute('data-mrs-player-active') === '1'
+        ) {
+          return true;
+        }
+        if (isAdExcludedContext()) {
           return true;
         }
       } catch {}
@@ -170,7 +174,7 @@ export const HourlyAdReminderOverlay: React.FC<HourlyAdReminderOverlayProps> = (
       clearTimeout(initialTimer);
       clearInterval(periodicInterval);
     };
-  }, [canOperate]);
+  }, [canOperate, adConfig.exclusions?.playerActive]);
 
   useEffect(() => {
     if (!isVisible) return;
@@ -219,6 +223,8 @@ export const HourlyAdReminderOverlay: React.FC<HourlyAdReminderOverlayProps> = (
             src={hourlySupportBannerImg}
             alt="Support Free Live TV Streaming"
             referrerPolicy="no-referrer"
+            loading="lazy"
+            decoding="async"
             onError={(e) => {
               (e.currentTarget as HTMLImageElement).src = '/mrs-iptv-logo.png';
             }}

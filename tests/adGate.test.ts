@@ -7427,6 +7427,236 @@ test('56. Complete Live Run Mode audit, 4-tier channel URL gating, MRS_ADS.tier/
   assert.ok(premiumSrc.includes('data-vip-discount-compare="1"') && premiumSrc.includes("upgradeContext = 'default'"));
 });
 
+test('57. Ad exclusions are decoupled from ad-manager.js & HourlyAdReminderOverlay and customizable via MRS_ADS_CONFIG', async () => {
+  // 1. Verify no hardcoded checkout/activate/account/support/legal arrays remain in ad-manager.js or HourlyAdReminderOverlay.tsx
+  assert.equal(
+    /['"]checkout['"]\s*,\s*['"]activate['"]/.test(adManagerSource),
+    false,
+    'ad-manager.js must not contain hardcoded excluded view/page lists'
+  );
+  const hourlyOverlaySrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/components/HourlyAdReminderOverlay.tsx'),
+    'utf8'
+  );
+  assert.equal(
+    /['"]checkout['"]\s*,\s*['"]activate['"]/.test(hourlyOverlaySrc),
+    false,
+    'HourlyAdReminderOverlay.tsx must not contain hardcoded excluded view lists'
+  );
+  assert.ok(hourlyOverlaySrc.includes('isAdExcludedContext'));
+
+  // 2. Load public/ads.config.js and verify default exclusions live in MRS_ADS_CONFIG
+  const cfgSandbox: any = { console };
+  cfgSandbox.window = cfgSandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(process.cwd(), 'public', 'ads.config.js'), 'utf8'), cfgSandbox, {
+    filename: 'ads.config.js',
+  });
+  assert.deepEqual(Array.from(cfgSandbox.MRS_ADS_CONFIG.excludedViews), ['checkout', 'activate', 'account', 'support', 'legal']);
+  assert.deepEqual(Array.from(cfgSandbox.MRS_ADS_CONFIG.excludedPages), ['/checkout', '/activate', '/account', '/support', '/legal']);
+  assert.equal(cfgSandbox.MRS_ADS_CONFIG.exclusions.modalOpen, true);
+  assert.equal(cfgSandbox.MRS_ADS_CONFIG.exclusions.playerActive, true);
+
+  // 3. Verify ad-manager.js defaults to empty exclusion arrays when MRS_ADS_CONFIG omits exclusions
+  const makeMgrSandbox = (opts: {
+    config?: any;
+    pathname?: string;
+    hash?: string;
+    search?: string;
+    viewAttr?: string;
+    modalOpenAttr?: string;
+    playerActiveAttr?: string;
+    selectorMatch?: string | null;
+  }) => {
+    const store = new Map<string, string>();
+    const listeners: Record<string, Array<(e?: any) => void>> = {};
+    const domAttrs: Record<string, string> = {
+      'data-mrs-view': opts.viewAttr ?? '',
+      'data-mrs-modal-open': opts.modalOpenAttr ?? '0',
+      'data-mrs-player-active': opts.playerActiveAttr ?? '0',
+    };
+    let stickyElement: any = null;
+    const sb: any = {
+      console, Date, Math, JSON, Number, String, Array, Object, Boolean, RegExp, decodeURIComponent,
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      CustomEvent: class CustomEvent {
+        type: string;
+        detail: any;
+        constructor(t: string, o?: any) {
+          this.type = t;
+          this.detail = o?.detail;
+        }
+      },
+      addEventListener: (ev: string, fn: (e?: any) => void) => {
+        (listeners[ev] = listeners[ev] || []).push(fn);
+      },
+      dispatchEvent: (ev: any) => {
+        (listeners[ev.type] || []).forEach((fn) => fn(ev));
+        return true;
+      },
+      location: {
+        pathname: opts.pathname ?? '/',
+        hash: opts.hash ?? '',
+        search: opts.search ?? '',
+      },
+      navigator: { userAgent: 'Mozilla/5.0 Chrome/120.0.0.0', language: 'en-US' },
+      innerWidth: 390,
+      localStorage: {
+        getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+        setItem: (k: string, v: string) => store.set(k, String(v)),
+        removeItem: (k: string) => store.delete(k),
+      },
+      sessionStorage: {
+        getItem: () => null,
+        setItem: () => {},
+      },
+      fetch: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, data: {} }) }),
+      MRS_ADS: {
+        state: () => 'free',
+        tier: () => 'none',
+        _trackLoadedScript: () => {},
+      },
+      MRS_ADS_CONFIG: opts.config,
+      document: {
+        readyState: 'complete',
+        documentElement: {
+          getAttribute: (k: string) => domAttrs[k] ?? null,
+          setAttribute: (k: string, v: string) => {
+            domAttrs[k] = String(v);
+          },
+        },
+        body: {
+          appendChild: (el: any) => {
+            if (el?.id === 'mrs-sticky-mobile-ad') {
+              stickyElement = {
+                ...el,
+                parentNode: {
+                  removeChild: () => {
+                    stickyElement = null;
+                  },
+                },
+              };
+            }
+            return el;
+          },
+        },
+        head: { appendChild: (el: any) => el },
+        getElementById: (id: string) => (id === 'mrs-sticky-mobile-ad' ? stickyElement : null),
+        createElement: (tag: string) => ({
+          tagName: tag.toUpperCase(),
+          style: {},
+          setAttribute: () => {},
+          appendChild: () => {},
+          addEventListener: () => {},
+        }),
+        querySelector: (sel: string) => (opts.selectorMatch && sel === opts.selectorMatch ? { id: 'matched' } : null),
+        querySelectorAll: () => [],
+        addEventListener: () => {},
+      },
+    };
+    sb.window = sb;
+    vm.runInNewContext(adManagerSource, sb, { filename: 'ad-manager.js' });
+    return { sb, domAttrs, listeners, getSticky: () => stickyElement };
+  };
+
+  // Without MRS_ADS_CONFIG exclusions, /checkout and view="checkout" are NOT hardcoded/excluded
+  const bareMgr = makeMgrSandbox({
+    config: { apiBaseUrl: '' },
+    pathname: '/checkout',
+    viewAttr: 'checkout',
+  });
+  assert.equal(bareMgr.sb.MRS_ADS_IS_EXCLUDED(), false);
+  assert.deepEqual(Array.from(bareMgr.sb.MRS_ADS_GET_EXCLUSIONS().views), []);
+  assert.deepEqual(Array.from(bareMgr.sb.MRS_ADS_GET_EXCLUSIONS().pages), []);
+
+  // With custom MRS_ADS_CONFIG exclusions (views, pages, wildcards, hashes, queryParams, selectors, modalOpen)
+  const customCfg = {
+    apiBaseUrl: '',
+    excludedViews: ['vip-lobby', 'category:*'],
+    excludedPages: ['/billing', '/studio/*'],
+    excludedHashes: ['promo-off', '#private/*'],
+    excludedQueryParams: ['noAds', 'embed=1', 'mode=kiosk*'],
+    excludedSelectors: ['[data-hide-ads="1"]'],
+    exclusions: {
+      modalOpen: false,
+      playerActive: false,
+    },
+  };
+
+  // View exact, sub-view, hash segment, and wildcard matching (without sibling false positives)
+  assert.equal(makeMgrSandbox({ config: customCfg, viewAttr: 'vip-lobby' }).sb.MRS_ADS_IS_EXCLUDED(), true);
+  assert.equal(makeMgrSandbox({ config: customCfg, viewAttr: 'category:Sports' }).sb.MRS_ADS_IS_EXCLUDED(), true);
+  assert.equal(makeMgrSandbox({ config: customCfg, hash: '#/vip-lobby/step2' }).sb.MRS_ADS_IS_EXCLUDED(), true);
+  assert.equal(makeMgrSandbox({ config: customCfg, hash: '#vip-lobby-extra' }).sb.MRS_ADS_IS_EXCLUDED(), false);
+  assert.equal(makeMgrSandbox({ config: customCfg, viewAttr: 'home' }).sb.MRS_ADS_IS_EXCLUDED(), false);
+
+  // Page segment prefix vs non-matching sibling path (/billing vs /billing-faq)
+  assert.equal(makeMgrSandbox({ config: customCfg, pathname: '/billing' }).sb.MRS_ADS_IS_EXCLUDED(), true);
+  assert.equal(makeMgrSandbox({ config: customCfg, pathname: '/billing/invoice' }).sb.MRS_ADS_IS_EXCLUDED(), true);
+  assert.equal(makeMgrSandbox({ config: customCfg, pathname: '/billing-faq' }).sb.MRS_ADS_IS_EXCLUDED(), false);
+  assert.equal(makeMgrSandbox({ config: customCfg, pathname: '/studio/camellia/live' }).sb.MRS_ADS_IS_EXCLUDED(), true);
+
+  // Hash, query param, and selector exclusions
+  assert.equal(makeMgrSandbox({ config: customCfg, hash: '#/private/room1' }).sb.MRS_ADS_IS_EXCLUDED(), true);
+  assert.equal(makeMgrSandbox({ config: customCfg, search: '?channel=1&noAds=0' }).sb.MRS_ADS_IS_EXCLUDED(), true);
+  assert.equal(makeMgrSandbox({ config: customCfg, search: '?embed=1' }).sb.MRS_ADS_IS_EXCLUDED(), true);
+  assert.equal(makeMgrSandbox({ config: customCfg, search: '?mode=kiosk-tv' }).sb.MRS_ADS_IS_EXCLUDED(), true);
+  assert.equal(makeMgrSandbox({ config: customCfg, search: '?embed=0' }).sb.MRS_ADS_IS_EXCLUDED(), false);
+  assert.equal(
+    makeMgrSandbox({ config: customCfg, selectorMatch: '[data-hide-ads="1"]' }).sb.MRS_ADS_IS_EXCLUDED(),
+    true
+  );
+
+  // Nested MRS_ADS_CONFIG.exclusions.{views,pages} overrides & modalOpen=false respected
+  const nestedMgr = makeMgrSandbox({
+    config: {
+      apiBaseUrl: '',
+      excludedViews: ['legacy-only'],
+      exclusions: {
+        views: ['partner-wall'],
+        pages: ['/partner'],
+        modalOpen: false,
+      },
+    },
+    viewAttr: 'legacy-only',
+    modalOpenAttr: '1',
+  });
+  assert.equal(nestedMgr.sb.MRS_ADS_IS_EXCLUDED(), false);
+  assert.equal(nestedMgr.sb.MRS_ADS_IS_EXCLUDED({ view: 'partner-wall' }), true);
+  assert.equal(nestedMgr.sb.MRS_ADS_IS_EXCLUDED({ path: '/partner/offer' }), true);
+
+  // 4. Verify React TS helper parity (getAdExclusionsConfig & isAdExcludedContext in src/lib/adSystem.ts)
+  const prevWin = (globalThis as any).window;
+  const prevDoc = (globalThis as any).document;
+  try {
+    (globalThis as any).window = {
+      MRS_ADS_CONFIG: customCfg,
+      location: { pathname: '/channels', hash: '', search: '' },
+    };
+    (globalThis as any).document = {
+      documentElement: { getAttribute: (k: string) => (k === 'data-mrs-view' ? 'home' : null) },
+      querySelector: () => null,
+    };
+    const { getAdExclusionsConfig, isAdExcludedContext } = await import('../src/lib/adSystem.js');
+    const resolved = getAdExclusionsConfig();
+    assert.deepEqual(resolved.views, ['vip-lobby', 'category:*']);
+    assert.deepEqual(resolved.pages, ['/billing', '/studio/*']);
+    assert.equal(resolved.modalOpen, false);
+    assert.equal(resolved.playerActive, false);
+
+    assert.equal(isAdExcludedContext(), false);
+    assert.equal(isAdExcludedContext({ view: 'category:Cricket' }), true);
+    assert.equal(isAdExcludedContext({ path: '/studio/panel' }), true);
+    assert.equal(isAdExcludedContext({ search: '?mode=kiosk-hotel' }), true);
+  } finally {
+    if (prevWin === undefined) delete (globalThis as any).window;
+    else (globalThis as any).window = prevWin;
+    if (prevDoc === undefined) delete (globalThis as any).document;
+    else (globalThis as any).document = prevDoc;
+  }
+});
+
+
 
 
 

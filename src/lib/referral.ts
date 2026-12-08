@@ -35,8 +35,8 @@ export function getAppBaseUrl(): string {
     } catch (e) {}
   }
 
-  // Deployed production cloud container URL for M R S IPTV
-  return 'https://ais-pre-5jyezfwcybgi7odkwqvxt6-640543945523.asia-east1.run.app';
+  // Canonical production address for M R S IPTV
+  return 'https://shahin-iptv.ai.studio';
 }
 
 /**

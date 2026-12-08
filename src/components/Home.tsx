@@ -16,7 +16,7 @@ import { getStoredAdFreeState } from '../lib/codes';
 import { useBroadcastTheme } from '../lib/themeSystem';
 import { LegalPolicyModal } from './LegalPolicyModal';
 import { useAdGate } from '../lib/useAdGate';
-import { isVipChannel, getSportsMatchTeaser } from '../lib/channelVip';
+import { isVipChannel, getSportsMatchTeaser, isMajorMatchChannel } from '../lib/channelVip';
 import { WatchAdVipButton } from './WatchAdVipButton';
 import type { ConversionFunnelSource } from '../lib/analytics';
 
@@ -731,6 +731,49 @@ export const Home: React.FC<HomeProps> = ({
   const activeRegionLabel =
     countryFilters.find(f => f.code === selectedCountryFilter)?.label || 'Global';
 
+  // Live now & upcoming matches real-text schedule generated from the live channel/match lineup
+  const liveMatchesSchedule = useMemo(() => {
+    const basePool = countryFilteredChannels.length > 0 ? countryFilteredChannels : channels;
+    const prioritized = [
+      ...basePool.filter((ch) => isMajorMatchChannel(ch)),
+      ...basePool.filter((ch) => !isMajorMatchChannel(ch) && (ch.currentProgram || ch.nextProgram)),
+    ];
+    const seenIds = new Set<string>();
+    const items: {
+      channel: Channel;
+      statusLabel: 'Live now' | 'Up next';
+      matchHeadline: string;
+      nextHeadline: string | null;
+      isVipLocked: boolean;
+    }[] = [];
+
+    for (const ch of prioritized) {
+      if (seenIds.has(ch.id)) continue;
+      seenIds.add(ch.id);
+      const teaser = getSportsMatchTeaser(ch);
+      const currentProg =
+        ch.currentProgram && ch.currentProgram !== 'No Program Found' ? ch.currentProgram.trim() : '';
+      const nextProg =
+        ch.nextProgram && ch.nextProgram !== 'No Program Found' ? ch.nextProgram.trim() : '';
+      const matchHeadline =
+        teaser.matchTitle || currentProg || `${ch.name} — ${ch.category || 'Live Sports & TV'}`;
+      const statusLabel: 'Live now' | 'Up next' =
+        teaser.isLiveSports || Boolean(currentProg) || !nextProg ? 'Live now' : 'Up next';
+      const isVipLocked =
+        isVipChannel(ch) && isFreeMode && !adFreeState?.isActive && !adFreeState?.isAdFree;
+
+      items.push({
+        channel: ch,
+        statusLabel,
+        matchHeadline,
+        nextHeadline: nextProg || null,
+        isVipLocked,
+      });
+      if (items.length >= 8) break;
+    }
+    return items;
+  }, [countryFilteredChannels, channels, isFreeMode, adFreeState?.isActive, adFreeState?.isAdFree]);
+
   /* -------------------------------------------------------------------------- */
   /*                            Sub-Views Handling                              */
   /* -------------------------------------------------------------------------- */
@@ -1013,11 +1056,11 @@ export const Home: React.FC<HomeProps> = ({
                       </span>
                     </div>
 
-                    <h1 className="font-display text-2xl sm:text-4xl lg:text-[2.75rem] font-black text-white tracking-tight leading-[1.08]">
+                    <h2 className="font-display text-2xl sm:text-4xl lg:text-[2.75rem] font-black text-white tracking-tight leading-[1.08]">
                       <span className="text-highlight-luminous">
                         {featuredChannel.name}
                       </span>
-                    </h1>
+                    </h2>
 
                     <p className="text-[#C9D1E0]/90 text-sm sm:text-[15px] line-clamp-2 max-w-2xl leading-relaxed font-medium">
                       {featuredChannel.currentProgram
@@ -1472,8 +1515,141 @@ export const Home: React.FC<HomeProps> = ({
             </section>
           )}
 
-          {/* Section G: Automated Annual Copyright & Compliance Policy Footer */}
-          <footer className="mt-8 pt-6 pb-6 border-t border-white/[0.06] space-y-3 text-xs text-[#C9D1E0]">
+          {/* Section F.2: Visible Live Now / Upcoming Matches Real-Text Schedule */}
+          {liveMatchesSchedule.length > 0 && (
+            <section
+              aria-labelledby="live-upcoming-matches-heading"
+              className="space-y-4 pt-4 border-t border-white/[0.06]"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h2
+                    id="live-upcoming-matches-heading"
+                    className="font-display text-base sm:text-lg font-extrabold text-white tracking-tight flex items-center gap-2"
+                  >
+                    <Trophy strokeWidth={1.75} className={`w-4 h-4 shrink-0 ${theme.accentTextClass}`} />
+                    <span>Live now / Upcoming matches</span>
+                  </h2>
+                  <p className="text-xs text-[#C9D1E0]/80">
+                    Real-time sports, World Cup, and live broadcast lineup across active channels
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveView('category:Sports')}
+                  className="min-h-[36px] text-xs font-bold text-[#C9D1E0] hover:text-white hover:bg-white/[0.06] flex items-center gap-1 px-2.5 py-1.5 rounded-lg cursor-pointer self-start sm:self-auto shrink-0 transition-colors motion-reduce:transition-none"
+                >
+                  <span>All Sports</span>
+                  <ChevronRight strokeWidth={1.75} className={`w-4 h-4 shrink-0 ${theme.accentTextClass}`} />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {liveMatchesSchedule.map((entry) => (
+                  <div
+                    key={entry.channel.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => onSelectChannel(entry.channel, countryFilteredChannels)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onSelectChannel(entry.channel, countryFilteredChannels);
+                      }
+                    }}
+                    className="channel-item bg-[var(--theme-card,#131B2B)]/60 hover:bg-[var(--theme-card-hover,#182236)] border border-white/[0.06] rounded-xl p-3.5 flex items-start justify-between gap-3 cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent,#38BDF8)] transition-colors motion-reduce:transition-none"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                        <span className={entry.statusLabel === 'Live now' ? 'text-emerald-400 font-bold' : 'text-amber-300 font-bold'}>
+                          {entry.statusLabel}
+                        </span>
+                        <span className="text-[#C9D1E0]/40" aria-hidden="true">·</span>
+                        <span className="text-[#C9D1E0]/85 truncate">
+                          {entry.channel.category || 'Sports'}
+                        </span>
+                        {entry.isVipLocked && (
+                          <>
+                            <span className="text-[#C9D1E0]/40" aria-hidden="true">·</span>
+                            <span className="text-amber-300 font-bold">VIP</span>
+                          </>
+                        )}
+                      </div>
+                      <h3 className="text-xs sm:text-sm font-extrabold text-white group-hover:text-[var(--theme-accent,#38BDF8)] transition-colors truncate">
+                        {entry.channel.name}
+                      </h3>
+                      <p className="text-xs text-[#C9D1E0] leading-snug line-clamp-2">
+                        {entry.matchHeadline}
+                        {entry.nextHeadline ? ` — Up next: ${entry.nextHeadline}` : ''}
+                      </p>
+                    </div>
+                    <span className={`text-xs font-extrabold shrink-0 flex items-center gap-1 pt-1 ${theme.accentTextClass}`}>
+                      <span>Watch</span>
+                      <ArrowRight strokeWidth={1.75} className="w-3.5 h-3.5 shrink-0 group-hover:translate-x-0.5 transition-transform motion-reduce:transition-none" />
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* Section F.3: Visible H1 & Platform Overview Guide (300+ words) */}
+          <section
+            aria-labelledby="mrs-home-platform-heading"
+            className="rounded-2xl bg-[var(--theme-surface,#0E131F)]/80 border border-white/[0.06] p-5 sm:p-7 space-y-3.5"
+          >
+            <h1
+              id="mrs-home-platform-heading"
+              className="font-display text-lg sm:text-2xl font-black text-white tracking-tight"
+            >
+              M R S IPTV – Live Sports, World Cup &amp; Global TV Channels Online
+            </h1>
+            <p className="md:columns-2 md:gap-8 text-xs sm:text-[13px] leading-relaxed text-[#C9D1E0]/90 font-normal">
+              M R S IPTV is a fast, browser-based live sports and international television streaming platform built for instant access across mobile phones, desktop computers, and Smart TVs with no account signup required. Viewers can explore thousands of verified live TV channels spanning international cricket tournaments, World Cup qualifiers and finals, European and global football leagues, Formula 1 races, tennis championships, combat sports, breaking 24/7 news, blockbuster cinema, family entertainment, music networks, and regional broadcasts from Bangladesh, India, Pakistan, the Middle East, the United Kingdom, and the United States. Every stream uses adaptive HLS playback with automated server-side health checks and multi-line mirror routing, keeping video smooth on both high-speed fiber Wi-Fi and everyday 4G or 5G mobile connections. If a live broadcast ever stalls or slows down during peak World Cup or derby traffic, the built-in Stream Doctor tests alternate proxy routes and mirror lines automatically so you return to live action without refreshing the page. Real-time program guides and the live match schedule section help you see what is currently on air and what kicks off next before opening a stream, while built-in compatibility polyfills ensure reliable playback across both modern high-refresh flagship devices and older Android WebViews or smart TV boxes. On Android smartphones, iPhones, and iPads, channels open directly inside Chrome or Safari with touch-friendly controls and landscape fullscreen support. Windows, Mac, and Chromebook users enjoy widescreen program browsing, keyboard shortcuts, and Picture-in-Picture multitasking while working or following live scores. Living-room viewers on Android TV and Smart TV browsers can navigate effortlessly with DPAD remote controls, big-screen TV mode layouts, and rapid next-or-previous channel zapping. Free viewers unlock daily access to open channels with one quick daily sponsor check, and anyone can earn a temporary ad-free VIP hour when rewarded slots are available or activate a multi-month VIP pass for zero ads and full sports access. Bookmark your favorite channels, switch regions in one tap, or read our streaming guides below anytime.
+            </p>
+          </section>
+
+          {/* Section G: Automated Annual Copyright, Content Guides & Compliance Policy Footer */}
+          <footer className="mt-8 pt-6 pb-6 border-t border-white/[0.06] space-y-4 text-xs text-[#C9D1E0]">
+            <nav
+              aria-label="Streaming guides and help pages"
+              className="flex flex-wrap items-center justify-center md:justify-start gap-x-4 gap-y-2 pb-3 border-b border-white/[0.05] text-[12px] font-semibold"
+            >
+              <span className="text-white/70 font-mono text-[11px] uppercase tracking-wider">Guides:</span>
+              <a
+                href="https://mrmahbubur.github.io/MRS-IPTV/live-sports/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[var(--theme-accent,#38BDF8)] hover:text-white underline-offset-4 hover:underline transition-colors"
+              >
+                Live Sports
+              </a>
+              <a
+                href="https://mrmahbubur.github.io/MRS-IPTV/world-cup/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[var(--theme-accent,#38BDF8)] hover:text-white underline-offset-4 hover:underline transition-colors"
+              >
+                World Cup
+              </a>
+              <a
+                href="https://mrmahbubur.github.io/MRS-IPTV/how-to-watch/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[var(--theme-accent,#38BDF8)] hover:text-white underline-offset-4 hover:underline transition-colors"
+              >
+                How to Watch
+              </a>
+              <a
+                href="https://mrmahbubur.github.io/MRS-IPTV/faq/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[var(--theme-accent,#38BDF8)] hover:text-white underline-offset-4 hover:underline transition-colors"
+              >
+                FAQ
+              </a>
+            </nav>
+
             <div className="flex flex-col md:flex-row items-center justify-between gap-4">
               <div className="flex flex-col sm:flex-row items-center gap-2 text-center sm:text-left">
                 <span className="font-mono text-white font-semibold">

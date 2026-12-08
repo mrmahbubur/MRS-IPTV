@@ -1116,10 +1116,10 @@ async function startServer() {
       architecture: "Full-Stack React 18 + Vite + Express + Google GenAI + HLS Video.js",
       repositoryAccess: "Google AI Studio Cloud Project (App ID: ff57123c-8fc0-4ab3-962e-feb7e6b7d775)",
       exportOption: "Exportable to GitHub and ZIP via AI Studio Settings Menu",
-      sharedAppUrl: "https://ais-pre-5jyezfwcybgi7odkwqvxt6-640543945523.asia-east1.run.app",
-      devAppUrl: "https://ais-dev-5jyezfwcybgi7odkwqvxt6-640543945523.asia-east1.run.app",
-      licenseUrl: "https://ais-pre-5jyezfwcybgi7odkwqvxt6-640543945523.asia-east1.run.app/api/license",
-      noticeUrl: "https://ais-pre-5jyezfwcybgi7odkwqvxt6-640543945523.asia-east1.run.app/api/notice",
+      sharedAppUrl: "https://shahin-iptv.ai.studio",
+      devAppUrl: "https://shahin-iptv.ai.studio",
+      licenseUrl: "https://shahin-iptv.ai.studio/api/license",
+      noticeUrl: "https://shahin-iptv.ai.studio/api/notice",
       techStack: [
         "React 18 + TypeScript",
         "Tailwind CSS v4",
@@ -6779,7 +6779,7 @@ M R S IPTV Team
       return `${proto}://${parsedHost.host}`;
     }
     // Default production cloud address for M R S IPTV
-    return 'https://ais-pre-5jyezfwcybgi7odkwqvxt6-640543945523.asia-east1.run.app';
+    return 'https://shahin-iptv.ai.studio';
   }
 
   // --- Referral API Endpoints ---

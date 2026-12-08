@@ -131,11 +131,11 @@ async function run() {
   );
   console.log(`  [PASS] Home page <head> Monetag verification tag & Monetag-only CSP header verified`);
 
-  // 8. Monetag ad-gate configuration (starts in testMode), daily gate status & static bundle consistency check
+  // 8. Monetag ad-gate configuration (Live Run Mode testMode: false), daily gate status & static bundle consistency check
   const adsCfg = await fetchJson('/api/ads/config');
   assert.equal(adsCfg.res.status, 200, `/api/ads/config expected 200, got ${adsCfg.res.status}`);
   assert.equal(adsCfg.json?.ok, true, '/api/ads/config missing ok: true');
-  assert.equal(adsCfg.json?.data?.testMode, true, '/api/ads/config testMode should default to true');
+  assert.equal(adsCfg.json?.data?.testMode, false, '/api/ads/config testMode should be false in Live Run Mode');
   assert.equal(adsCfg.json?.data?.daily?.requiredAdsPerDay, 1, '/api/ads/config daily.requiredAdsPerDay should default to 1');
   assert.equal(adsCfg.json?.data?.monetag?.verificationId, 'fa9656182dbc7301dcd9a2326441dcf3', '/api/ads/config verificationId mismatch');
   assert.equal(adsCfg.json?.data?.monetag?.showRegularAds, true, '/api/ads/config monetag.showRegularAds should be true');
@@ -150,7 +150,7 @@ async function run() {
   const adsStaticRes = await fetch(`${baseUrl}/ads.config.js`);
   assert.equal(adsStaticRes.status, 200, `GET /ads.config.js expected 200, got ${adsStaticRes.status}`);
   const adsStaticText = await adsStaticRes.text();
-  assert.match(adsStaticText, /testMode:\s*true/, '/ads.config.js testMode should default to true');
+  assert.match(adsStaticText, /testMode:\s*false/, '/ads.config.js testMode should be false in Live Run Mode');
   assert.match(adsStaticText, /showRegularAds:\s*true/, '/ads.config.js showRegularAds should be true');
   assert.equal(/adsterra|admitad|mitgo/i.test(adsStaticText), false, '/ads.config.js contains legacy ad network references');
 
@@ -162,7 +162,7 @@ async function run() {
   const adGateStatus = await fetchJson('/api/status');
   assert.equal(adGateStatus.res.status, 401, `Unauthenticated /api/status expected 401, got ${adGateStatus.res.status}`);
   assert.equal(adGateStatus.json?.data?.active, false, 'Unauthenticated /api/status must return active: false');
-  console.log(`  [PASS] Ad-gate testMode defaults, /api/daily/status, ads.config.js sync, and /api/status boundary verified (10 Monetag zones)`);
+  console.log(`  [PASS] Ad-gate Live Run Mode defaults, /api/daily/status, ads.config.js sync, and /api/status boundary verified (10 Monetag zones)`);
 
   // 9. Helmet security headers, strict API CORS policy & custom header validation
   assert.equal(homeRes.headers.get('x-powered-by'), null, 'X-Powered-By header must be suppressed');

@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://ais-pre-5jyezfwcybgi7odkwqvxt6-640543945523.asia-east1.run.app/sitemap.xml
+Sitemap: https://shahin-iptv.ai.studio/sitemap.xml

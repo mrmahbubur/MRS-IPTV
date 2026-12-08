@@ -1179,7 +1179,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                 </div>
                 <div>
                   {screenshotUrl ? (
-                    <img src={screenshotUrl} alt="Payment Screenshot Proof" className="max-h-72 rounded-xl border border-white/20 object-contain bg-black" />
+                    <img src={screenshotUrl} alt="Payment Screenshot Proof" loading="lazy" decoding="async" className="max-h-72 rounded-xl border border-white/20 object-contain bg-black" />
                   ) : (
                     <div className="p-6 rounded-xl bg-[#050816] border border-white/10 text-[#94A3B8] text-center">No uploaded screenshot attached to this order.</div>
                   )}

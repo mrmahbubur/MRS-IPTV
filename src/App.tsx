@@ -69,7 +69,11 @@ import {
   setLastConversionSource,
   type ConversionFunnelSource,
 } from './lib/analytics';
-import { canPromptRewardedVipOnEvent, isVipChannel } from './lib/channelVip';
+import { canPromptRewardedVipOnEvent, getSportsMatchTeaser, isVipChannel } from './lib/channelVip';
+
+const DEFAULT_APP_TITLE = 'Watch Live Sports & TV Channels Online Free | M R S IPTV';
+const DEFAULT_APP_DESCRIPTION =
+  'Watch live sports, World Cup matches and TV channels online with M R S IPTV. Fast HD streaming on mobile, PC and Smart TV, no signup.';
 
 
 const VideoPlayer = lazy(() => import('./components/VideoPlayer'));
@@ -363,12 +367,30 @@ export default function App() {
   }, [activeView]);
 
   useEffect(() => {
+    if (typeof document === 'undefined') return;
+    let nextTitle = DEFAULT_APP_TITLE;
+    let nextDescription = DEFAULT_APP_DESCRIPTION;
+
     if (selectedChannel) {
       try {
         localStorage.setItem('shahintv_last_played_channel_id', selectedChannel.id);
       } catch (e) {
         console.warn("Failed to save selectedChannel to localStorage", e);
       }
+      const teaser = getSportsMatchTeaser(selectedChannel);
+      const programText = teaser.matchTitle
+        ? ` featuring ${teaser.matchTitle}`
+        : selectedChannel.currentProgram && selectedChannel.currentProgram !== 'No Program Found'
+          ? ` featuring ${selectedChannel.currentProgram}`
+          : '';
+      nextTitle = `Watch ${selectedChannel.name} Live Online | M R S IPTV`;
+      nextDescription = `Watch ${selectedChannel.name} (${selectedChannel.category || 'Live TV'}) live online in HD on M R S IPTV${programText} across mobile, PC, and Smart TV.`;
+    }
+
+    document.title = nextTitle;
+    const metaDesc = document.querySelector('meta[name="description"]');
+    if (metaDesc) {
+      metaDesc.setAttribute('content', nextDescription);
     }
   }, [selectedChannel]);
 
@@ -852,6 +874,15 @@ export default function App() {
       );
       root.dataset.mrsModalOpen = anyProtectedModal ? '1' : '0';
       root.dataset.mrsView = activeView || 'home';
+      window.dispatchEvent(
+        new CustomEvent('mrs_ads_view_change', {
+          detail: {
+            view: activeView || 'home',
+            modalOpen: anyProtectedModal,
+            playerActive: Boolean(selectedChannel),
+          },
+        })
+      );
     } catch {}
   }, [
     selectedChannel,

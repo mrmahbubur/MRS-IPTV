@@ -1,0 +1,33 @@
+name: Update sitemap
+on:
+  push:
+    branches: [main, master]
+jobs:
+  sitemap:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build sitemap
+        run: |
+          BASE="https://mrmahbubur.github.io/MRS-IPTV"
+          TODAY=$(date +%F)
+          {
+            echo '<?xml version="1.0" encoding="UTF-8"?>'
+            echo '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            for f in $(find . -mindepth 2 -name index.html -not -path "./.git/*" -not -path "./.github/*" -not -path "./node_modules/*" -not -path "./assets/*" -not -path "./dist/*" | sort); do
+              d=$(dirname "$f" | sed 's|^\./||')
+              echo "  <url><loc>$BASE/$d/</loc><lastmod>$TODAY</lastmod></url>"
+            done
+            echo '</urlset>'
+          } > sitemap.xml
+      - name: Commit sitemap
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add sitemap.xml
+          if ! git diff --cached --quiet; then
+            git commit -m "Update sitemap"
+            git push
+          fi

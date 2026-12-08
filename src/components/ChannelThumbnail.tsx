@@ -61,7 +61,7 @@ export const ChannelThumbnail: React.FC<ChannelThumbnailProps> = ({
       <img
         key={channel.id || channel.name}
         src={src}
-        alt={channel.name}
+        alt={`${channel.name}${channel.category ? ` — ${channel.category}` : ''} channel logo`}
         referrerPolicy="no-referrer"
         loading="lazy"
         decoding="async"

@@ -23,7 +23,11 @@ import {
   sanitizeDynamicMonetagZones,
   synchronizeMonetagRewardedConfig,
 } from './monetagConfig';
-import { fetchDynamicAdConfig } from './adSystem';
+import {
+  fetchDynamicAdConfig,
+  getAdExclusionsConfig,
+  type ResolvedAdExclusions,
+} from './adSystem';
 
 export type AdGateState = 'pending' | 'vip' | 'free';
 export type UserAdTier = 'pending' | 'vip' | 'reward' | 'daily' | 'none';
@@ -75,6 +79,7 @@ export interface AdFormatConfig {
   daily: DailyAdPolicy;
   monetag: NetworkGateConfig;
   rewards: RewardsGateConfig;
+  exclusions: ResolvedAdExclusions;
 }
 
 const DEFAULT_AD_CONFIG: AdFormatConfig = {
@@ -119,6 +124,15 @@ const DEFAULT_AD_CONFIG: AdFormatConfig = {
     unlocksVipChannels: true,
     countsTowardDailyPass: true,
     anyRewardedAvailable: false,
+  },
+  exclusions: {
+    views: [],
+    pages: [],
+    hashes: [],
+    queryParams: [],
+    selectors: [],
+    modalOpen: true,
+    playerActive: true,
   },
 };
 
@@ -328,6 +342,7 @@ export function getAdRuntimeConfig(): AdFormatConfig {
           ? Boolean(serverCfg.rewards.anyRewardedAvailable || syncedRewarded.rewardedEnabled)
           : Boolean(syncedRewarded.rewardedEnabled || syncedRewarded.hasServerTarget),
     },
+    exclusions: getAdExclusionsConfig(),
   };
 }
 
@@ -388,6 +403,9 @@ export function useAdGate() {
 
     window.addEventListener('mrs_ads_state_change', syncState);
     window.addEventListener('mrs_ads_config_loaded', syncConfig);
+    window.addEventListener('mrs_ads_view_change', syncConfig);
+    window.addEventListener('hashchange', syncConfig);
+    window.addEventListener('popstate', syncConfig);
     window.addEventListener('shahintv_adfree_updated', syncState);
     window.addEventListener('mrs_daily_pass_updated', syncState);
     window.addEventListener('mrs_reward_expired_once', onRewardExpiredOnce);
@@ -396,6 +414,9 @@ export function useAdGate() {
     return () => {
       window.removeEventListener('mrs_ads_state_change', syncState);
       window.removeEventListener('mrs_ads_config_loaded', syncConfig);
+      window.removeEventListener('mrs_ads_view_change', syncConfig);
+      window.removeEventListener('hashchange', syncConfig);
+      window.removeEventListener('popstate', syncConfig);
       window.removeEventListener('shahintv_adfree_updated', syncState);
       window.removeEventListener('mrs_daily_pass_updated', syncState);
       window.removeEventListener('mrs_reward_expired_once', onRewardExpiredOnce);

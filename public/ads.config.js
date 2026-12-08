@@ -12,8 +12,17 @@
     apiBaseUrl: '',
     testMode: false,
 
+    // Ad Exclusions Configuration (customizable per page, view, hash, query param, or DOM context).
+    // Supports exact names, path segments/prefixes (e.g. '/account'), and '*' wildcards (e.g. 'category:*', '/vip/*').
     excludedViews: ['checkout', 'activate', 'account', 'support', 'legal'],
     excludedPages: ['/checkout', '/activate', '/account', '/support', '/legal'],
+    excludedHashes: [],
+    excludedQueryParams: [],
+    excludedSelectors: [],
+    exclusions: {
+      modalOpen: true,
+      playerActive: true
+    },
 
     publisherMeta: {
       monetag: 'fa9656182dbc7301dcd9a2326441dcf3'

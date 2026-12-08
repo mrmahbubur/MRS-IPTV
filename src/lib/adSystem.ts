@@ -927,3 +927,319 @@ export function openRewardedSponsorLink(_hours: number = 1): { url: string; stat
   return { url, state: getStoredAdFreeState() };
 }
 
+export interface ResolvedAdExclusions {
+  views: string[];
+  pages: string[];
+  hashes: string[];
+  queryParams: string[];
+  selectors: string[];
+  modalOpen: boolean;
+  playerActive: boolean;
+}
+
+function normalizeAdExclusionList(raw: unknown, preserveCase = false): string[] {
+  let list: unknown[];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (typeof raw === 'string' && raw.trim()) {
+    list = raw.split(',');
+  } else {
+    return [];
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const entry of list) {
+    let token = String(entry ?? '').trim();
+    if (!preserveCase) token = token.toLowerCase();
+    if (!token || seen.has(token)) continue;
+    seen.add(token);
+    out.push(token);
+  }
+  return out;
+}
+
+function matchesExclusionWildcard(target: string, pattern: string): boolean {
+  if (!pattern) return false;
+  const parts = pattern.split('*');
+  if (parts.length === 1) return target === pattern;
+  let pos = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (i === 0 && part !== '') {
+      if (!target.startsWith(part)) return false;
+      pos = part.length;
+      continue;
+    }
+    if (i === parts.length - 1 && part !== '') {
+      const idxEnd = target.lastIndexOf(part);
+      return idxEnd !== -1 && idxEnd >= pos && idxEnd + part.length === target.length;
+    }
+    if (part !== '') {
+      const found = target.indexOf(part, pos);
+      if (found === -1) return false;
+      pos = found + part.length;
+    }
+  }
+  return true;
+}
+
+function normalizeExclusionPathname(rawPath: string): string {
+  let p = String(rawPath || '/').toLowerCase().trim();
+  const qIdx = p.indexOf('?');
+  if (qIdx !== -1) p = p.slice(0, qIdx);
+  const hIdx = p.indexOf('#');
+  if (hIdx !== -1) p = p.slice(0, hIdx);
+  if (!p) return '/';
+  if (!p.startsWith('/')) p = '/' + p;
+  if (p.length > 1 && p.endsWith('/')) {
+    p = p.replace(/\/+$/, '') || '/';
+  }
+  return p;
+}
+
+function matchesExclusionPageRule(pathname: string, pattern: string): boolean {
+  const normPath = normalizeExclusionPathname(pathname);
+  const normPattern = String(pattern || '').toLowerCase().trim();
+  if (!normPattern) return false;
+
+  if (normPattern.includes('*')) {
+    const wildPat = normPattern.startsWith('/') ? normPattern : `*${normPattern}*`;
+    return matchesExclusionWildcard(normPath, wildPat);
+  }
+
+  if (normPattern.startsWith('/')) {
+    const cleanPat = normPattern.length > 1 ? normPattern.replace(/\/+$/, '') : '/';
+    if (cleanPat === '/') return normPath === '/';
+    if (normPath === cleanPat) return true;
+    if (normPath.startsWith(cleanPat + '/')) return true;
+    if (normPath.includes('/' + cleanPat.slice(1) + '/')) return true;
+    if (normPath.length > cleanPat.length && normPath.endsWith(cleanPat)) return true;
+    return false;
+  }
+
+  return normPath.includes(normPattern);
+}
+
+function matchesExclusionViewRule(attrView: string, hash: string, pattern: string): boolean {
+  const normAttr = String(attrView || '').toLowerCase().trim();
+  const normHash = String(hash || '').toLowerCase().trim();
+  const hashClean = normHash.replace(/^#\/?/, '');
+  const hashBase = hashClean.split('?')[0];
+  const normPattern = String(pattern || '').toLowerCase().trim();
+  if (!normPattern) return false;
+
+  if (normPattern.includes('*')) {
+    return (
+      Boolean(normAttr && matchesExclusionWildcard(normAttr, normPattern)) ||
+      Boolean(hashBase && matchesExclusionWildcard(hashBase, normPattern))
+    );
+  }
+
+  if (normAttr) {
+    if (
+      normAttr === normPattern ||
+      normAttr.startsWith(normPattern + ':') ||
+      normAttr.startsWith(normPattern + '/')
+    ) {
+      return true;
+    }
+  }
+
+  if (hashClean) {
+    if (
+      hashBase === normPattern ||
+      hashBase.startsWith(normPattern + '/') ||
+      hashBase.startsWith(normPattern + ':') ||
+      hashBase.includes('/' + normPattern + '/') ||
+      hashBase.endsWith('/' + normPattern)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function matchesExclusionHashRule(hash: string, pattern: string): boolean {
+  const normHash = String(hash || '').toLowerCase().trim();
+  if (!normHash) return false;
+  const hashClean = normHash.replace(/^#\/?/, '');
+  const hashBase = hashClean.split('?')[0];
+  const normPattern = String(pattern || '').toLowerCase().trim().replace(/^#\/?/, '');
+  if (!normPattern) return false;
+
+  if (normPattern.includes('*')) {
+    return matchesExclusionWildcard(hashClean, normPattern) || matchesExclusionWildcard(hashBase, normPattern);
+  }
+  return (
+    hashBase === normPattern ||
+    hashClean === normPattern ||
+    hashClean.startsWith(normPattern + '/') ||
+    hashClean.startsWith(normPattern + '?')
+  );
+}
+
+function matchesExclusionQueryParamRule(search: string, pattern: string): boolean {
+  const normSearch = String(search || '').trim();
+  const normPattern = String(pattern || '').toLowerCase().trim();
+  if (!normSearch || !normPattern) return false;
+
+  const eqIdx = normPattern.indexOf('=');
+  const expectedKey = eqIdx === -1 ? normPattern : normPattern.slice(0, eqIdx).trim();
+  const expectedVal = eqIdx === -1 ? null : normPattern.slice(eqIdx + 1).trim();
+  if (!expectedKey) return false;
+
+  const pairs = normSearch.replace(/^\?/, '').split('&');
+  for (const pair of pairs) {
+    if (!pair) continue;
+    const parts = pair.split('=');
+    let k = parts[0];
+    let v = parts.length > 1 ? parts.slice(1).join('=') : '';
+    try { k = decodeURIComponent(k.replace(/\+/g, ' ')); } catch {}
+    try { v = decodeURIComponent(v.replace(/\+/g, ' ')); } catch {}
+    const normK = String(k || '').toLowerCase().trim();
+    const normV = String(v || '').toLowerCase().trim();
+    if (normK !== expectedKey) continue;
+    if (expectedVal === null) return true;
+    if (expectedVal.includes('*')) {
+      if (matchesExclusionWildcard(normV, expectedVal)) return true;
+    } else if (normV === expectedVal) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function getAdExclusionsConfig(): ResolvedAdExclusions {
+  if (typeof window === 'undefined') {
+    return {
+      views: [],
+      pages: [],
+      hashes: [],
+      queryParams: [],
+      selectors: [],
+      modalOpen: true,
+      playerActive: true,
+    };
+  }
+  const win = window as any;
+  const cfg = win.MRS_ADS_CONFIG && typeof win.MRS_ADS_CONFIG === 'object' ? win.MRS_ADS_CONFIG : {};
+  const ex =
+    cfg.exclusions && typeof cfg.exclusions === 'object' && !Array.isArray(cfg.exclusions)
+      ? cfg.exclusions
+      : {};
+
+  const rawViews =
+    Array.isArray(ex.views) || typeof ex.views === 'string'
+      ? ex.views
+      : Array.isArray(cfg.excludedViews) || typeof cfg.excludedViews === 'string'
+        ? cfg.excludedViews
+        : [];
+
+  const rawPages =
+    Array.isArray(ex.pages) || typeof ex.pages === 'string'
+      ? ex.pages
+      : Array.isArray(ex.paths) || typeof ex.paths === 'string'
+        ? ex.paths
+        : Array.isArray(cfg.excludedPages) || typeof cfg.excludedPages === 'string'
+          ? cfg.excludedPages
+          : Array.isArray(cfg.excludedPaths) || typeof cfg.excludedPaths === 'string'
+            ? cfg.excludedPaths
+            : [];
+
+  const rawHashes =
+    Array.isArray(ex.hashes) || typeof ex.hashes === 'string'
+      ? ex.hashes
+      : Array.isArray(cfg.excludedHashes) || typeof cfg.excludedHashes === 'string'
+        ? cfg.excludedHashes
+        : [];
+
+  const rawQueryParams =
+    Array.isArray(ex.queryParams) || typeof ex.queryParams === 'string'
+      ? ex.queryParams
+      : Array.isArray(cfg.excludedQueryParams) || typeof cfg.excludedQueryParams === 'string'
+        ? cfg.excludedQueryParams
+        : [];
+
+  const rawSelectors =
+    Array.isArray(ex.selectors) || typeof ex.selectors === 'string'
+      ? ex.selectors
+      : Array.isArray(cfg.excludedSelectors) || typeof cfg.excludedSelectors === 'string'
+        ? cfg.excludedSelectors
+        : [];
+
+  const modalOpen =
+    typeof ex.modalOpen === 'boolean'
+      ? ex.modalOpen
+      : typeof cfg.excludeWhenModalOpen === 'boolean'
+        ? cfg.excludeWhenModalOpen
+        : true;
+
+  const playerActive =
+    typeof ex.playerActive === 'boolean'
+      ? ex.playerActive
+      : typeof cfg.excludeWhenPlayerActive === 'boolean'
+        ? cfg.excludeWhenPlayerActive
+        : true;
+
+  return {
+    views: normalizeAdExclusionList(rawViews, false),
+    pages: normalizeAdExclusionList(rawPages, false),
+    hashes: normalizeAdExclusionList(rawHashes, false),
+    queryParams: normalizeAdExclusionList(rawQueryParams, false),
+    selectors: normalizeAdExclusionList(rawSelectors, true),
+    modalOpen,
+    playerActive,
+  };
+}
+
+export function isAdExcludedContext(overrideContext?: {
+  view?: string;
+  path?: string;
+  hash?: string;
+  search?: string;
+}): boolean {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return false;
+  try {
+    const win = window as any;
+    if (!overrideContext && typeof win.MRS_ADS_IS_EXCLUDED === 'function') {
+      return Boolean(win.MRS_ADS_IS_EXCLUDED());
+    }
+    const ctx = overrideContext || {};
+    const path = ctx.path !== undefined ? String(ctx.path) : window.location?.pathname || '/';
+    const hash = ctx.hash !== undefined ? String(ctx.hash) : window.location?.hash || '';
+    const search = ctx.search !== undefined ? String(ctx.search) : window.location?.search || '';
+    const attrView =
+      ctx.view !== undefined
+        ? String(ctx.view)
+        : document.documentElement?.getAttribute('data-mrs-view') || '';
+
+    const exCfg = getAdExclusionsConfig();
+
+    for (const viewRule of exCfg.views) {
+      if (matchesExclusionViewRule(attrView, hash, viewRule)) return true;
+    }
+    for (const pageRule of exCfg.pages) {
+      if (matchesExclusionPageRule(path, pageRule)) return true;
+    }
+    for (const hashRule of exCfg.hashes) {
+      if (matchesExclusionHashRule(hash, hashRule)) return true;
+    }
+    for (const qpRule of exCfg.queryParams) {
+      if (matchesExclusionQueryParamRule(search, qpRule)) return true;
+    }
+    if (exCfg.selectors.length > 0 && typeof document.querySelector === 'function') {
+      for (const selector of exCfg.selectors) {
+        try {
+          if (document.querySelector(selector)) return true;
+        } catch {}
+      }
+    }
+    if (exCfg.modalOpen && document.documentElement?.getAttribute('data-mrs-modal-open') === '1') {
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
+

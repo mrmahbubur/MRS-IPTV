@@ -179,29 +179,276 @@
     return false;
   }
 
-  function isExcludedPageOrContext() {
+  function normalizeExclusionList(raw, preserveCase) {
+    var list = [];
+    if (Array.isArray(raw)) {
+      list = raw;
+    } else if (typeof raw === 'string' && raw.trim()) {
+      list = raw.split(',');
+    } else {
+      return [];
+    }
+    var out = [];
+    var seen = {};
+    for (var i = 0; i < list.length; i++) {
+      var item = String(list[i] === undefined || list[i] === null ? '' : list[i]).trim();
+      if (!preserveCase) item = item.toLowerCase();
+      if (!item || Object.prototype.hasOwnProperty.call(seen, item)) continue;
+      seen[item] = true;
+      out.push(item);
+    }
+    return out;
+  }
+
+  function getExclusionConfig() {
+    var cfg = (win.MRS_ADS_CONFIG && typeof win.MRS_ADS_CONFIG === 'object') ? win.MRS_ADS_CONFIG : {};
+    var ex = (cfg.exclusions && typeof cfg.exclusions === 'object' && !Array.isArray(cfg.exclusions)) ? cfg.exclusions : {};
+
+    var rawViews = Array.isArray(ex.views) || typeof ex.views === 'string'
+      ? ex.views
+      : (Array.isArray(cfg.excludedViews) || typeof cfg.excludedViews === 'string' ? cfg.excludedViews : []);
+
+    var rawPages = Array.isArray(ex.pages) || typeof ex.pages === 'string'
+      ? ex.pages
+      : (Array.isArray(ex.paths) || typeof ex.paths === 'string'
+        ? ex.paths
+        : (Array.isArray(cfg.excludedPages) || typeof cfg.excludedPages === 'string'
+          ? cfg.excludedPages
+          : (Array.isArray(cfg.excludedPaths) || typeof cfg.excludedPaths === 'string' ? cfg.excludedPaths : [])));
+
+    var rawHashes = Array.isArray(ex.hashes) || typeof ex.hashes === 'string'
+      ? ex.hashes
+      : (Array.isArray(cfg.excludedHashes) || typeof cfg.excludedHashes === 'string' ? cfg.excludedHashes : []);
+
+    var rawQueryParams = Array.isArray(ex.queryParams) || typeof ex.queryParams === 'string'
+      ? ex.queryParams
+      : (Array.isArray(cfg.excludedQueryParams) || typeof cfg.excludedQueryParams === 'string' ? cfg.excludedQueryParams : []);
+
+    var rawSelectors = Array.isArray(ex.selectors) || typeof ex.selectors === 'string'
+      ? ex.selectors
+      : (Array.isArray(cfg.excludedSelectors) || typeof cfg.excludedSelectors === 'string' ? cfg.excludedSelectors : []);
+
+    var modalOpen = typeof ex.modalOpen === 'boolean'
+      ? ex.modalOpen
+      : (typeof cfg.excludeWhenModalOpen === 'boolean' ? cfg.excludeWhenModalOpen : true);
+
+    var playerActive = typeof ex.playerActive === 'boolean'
+      ? ex.playerActive
+      : (typeof cfg.excludeWhenPlayerActive === 'boolean' ? cfg.excludeWhenPlayerActive : true);
+
+    return {
+      views: normalizeExclusionList(rawViews, false),
+      pages: normalizeExclusionList(rawPages, false),
+      hashes: normalizeExclusionList(rawHashes, false),
+      queryParams: normalizeExclusionList(rawQueryParams, false),
+      selectors: normalizeExclusionList(rawSelectors, true),
+      modalOpen: modalOpen,
+      playerActive: playerActive
+    };
+  }
+
+  function matchesWildcardPattern(target, pattern) {
+    if (!pattern) return false;
+    var parts = pattern.split('*');
+    if (parts.length === 1) return target === pattern;
+    var pos = 0;
+    for (var i = 0; i < parts.length; i++) {
+      var part = parts[i];
+      if (i === 0 && part !== '') {
+        if (target.indexOf(part) !== 0) return false;
+        pos = part.length;
+        continue;
+      }
+      if (i === parts.length - 1 && part !== '') {
+        var idxEnd = target.lastIndexOf(part);
+        return idxEnd !== -1 && idxEnd >= pos && (idxEnd + part.length === target.length);
+      }
+      if (part !== '') {
+        var found = target.indexOf(part, pos);
+        if (found === -1) return false;
+        pos = found + part.length;
+      }
+    }
+    return true;
+  }
+
+  function normalizePathname(rawPath) {
+    var p = String(rawPath || '/').toLowerCase().trim();
+    var qIdx = p.indexOf('?');
+    if (qIdx !== -1) p = p.slice(0, qIdx);
+    var hIdx = p.indexOf('#');
+    if (hIdx !== -1) p = p.slice(0, hIdx);
+    if (!p) return '/';
+    if (p.charAt(0) !== '/') p = '/' + p;
+    if (p.length > 1 && p.charAt(p.length - 1) === '/') {
+      p = p.replace(/\/+$/, '') || '/';
+    }
+    return p;
+  }
+
+  function matchesPageRule(pathname, pattern) {
+    var normPath = normalizePathname(pathname);
+    var normPattern = String(pattern || '').toLowerCase().trim();
+    if (!normPattern) return false;
+
+    if (normPattern.indexOf('*') !== -1) {
+      var wildPat = normPattern.charAt(0) === '/' ? normPattern : ('*' + normPattern + '*');
+      return matchesWildcardPattern(normPath, wildPat);
+    }
+
+    if (normPattern.charAt(0) === '/') {
+      var cleanPat = normPattern.length > 1 ? normPattern.replace(/\/+$/, '') : '/';
+      if (cleanPat === '/') return normPath === '/';
+      if (normPath === cleanPat) return true;
+      if (normPath.indexOf(cleanPat + '/') === 0) return true;
+      if (normPath.indexOf('/' + cleanPat.slice(1) + '/') !== -1) return true;
+      if (normPath.length > cleanPat.length && normPath.slice(-cleanPat.length) === cleanPat) {
+        return true;
+      }
+      return false;
+    }
+
+    return normPath.indexOf(normPattern) !== -1;
+  }
+
+  function matchesViewRule(attrView, hash, pattern) {
+    var normAttr = String(attrView || '').toLowerCase().trim();
+    var normHash = String(hash || '').toLowerCase().trim();
+    var hashClean = normHash.replace(/^#\/?/, '');
+    var hashBase = hashClean.split('?')[0];
+    var normPattern = String(pattern || '').toLowerCase().trim();
+    if (!normPattern) return false;
+
+    if (normPattern.indexOf('*') !== -1) {
+      return (
+        (normAttr && matchesWildcardPattern(normAttr, normPattern)) ||
+        (hashBase && matchesWildcardPattern(hashBase, normPattern))
+      );
+    }
+
+    if (normAttr) {
+      if (
+        normAttr === normPattern ||
+        normAttr.indexOf(normPattern + ':') === 0 ||
+        normAttr.indexOf(normPattern + '/') === 0
+      ) {
+        return true;
+      }
+    }
+
+    if (hashClean) {
+      if (
+        hashBase === normPattern ||
+        hashBase.indexOf(normPattern + '/') === 0 ||
+        hashBase.indexOf(normPattern + ':') === 0 ||
+        hashBase.indexOf('/' + normPattern + '/') !== -1 ||
+        (hashBase.length > normPattern.length && hashBase.slice(-(normPattern.length + 1)) === ('/' + normPattern))
+      ) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  function matchesHashRule(hash, pattern) {
+    var normHash = String(hash || '').toLowerCase().trim();
+    if (!normHash) return false;
+    var hashClean = normHash.replace(/^#\/?/, '');
+    var hashBase = hashClean.split('?')[0];
+    var normPattern = String(pattern || '').toLowerCase().trim().replace(/^#\/?/, '');
+    if (!normPattern) return false;
+
+    if (normPattern.indexOf('*') !== -1) {
+      return matchesWildcardPattern(hashClean, normPattern) || matchesWildcardPattern(hashBase, normPattern);
+    }
+    return (
+      hashBase === normPattern ||
+      hashClean === normPattern ||
+      hashClean.indexOf(normPattern + '/') === 0 ||
+      hashClean.indexOf(normPattern + '?') === 0
+    );
+  }
+
+  function matchesQueryParamRule(search, pattern) {
+    var normSearch = String(search || '').trim();
+    var normPattern = String(pattern || '').toLowerCase().trim();
+    if (!normSearch || !normPattern) return false;
+
+    var eqIdx = normPattern.indexOf('=');
+    var expectedKey = eqIdx === -1 ? normPattern : normPattern.slice(0, eqIdx).trim();
+    var expectedVal = eqIdx === -1 ? null : normPattern.slice(eqIdx + 1).trim();
+    if (!expectedKey) return false;
+
+    var pairs = normSearch.replace(/^\?/, '').split('&');
+    for (var i = 0; i < pairs.length; i++) {
+      if (!pairs[i]) continue;
+      var parts = pairs[i].split('=');
+      var k = parts[0];
+      var v = parts.length > 1 ? parts.slice(1).join('=') : '';
+      try { k = decodeURIComponent(k.replace(/\+/g, ' ')); } catch (e1) {}
+      try { v = decodeURIComponent(v.replace(/\+/g, ' ')); } catch (e2) {}
+      var normK = String(k || '').toLowerCase().trim();
+      var normV = String(v || '').toLowerCase().trim();
+      if (normK !== expectedKey) continue;
+      if (expectedVal === null) return true;
+      if (expectedVal.indexOf('*') !== -1) {
+        if (matchesWildcardPattern(normV, expectedVal)) return true;
+      } else if (normV === expectedVal) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function isExcludedPageOrContext(overrideContext) {
     try {
-      var path = (win.location && win.location.pathname ? win.location.pathname : '/').toLowerCase();
-      var hash = (win.location && win.location.hash ? win.location.hash : '').toLowerCase();
-      var attrView = (doc.documentElement && doc.documentElement.getAttribute('data-mrs-view') || '').toLowerCase();
-      var cfg = (win.MRS_ADS_CONFIG && typeof win.MRS_ADS_CONFIG === 'object') ? win.MRS_ADS_CONFIG : {};
-      var excludedViews = Array.isArray(cfg.excludedViews) ? cfg.excludedViews : ['checkout', 'activate', 'account', 'support', 'legal'];
-      var excludedPages = Array.isArray(cfg.excludedPages) ? cfg.excludedPages : ['/checkout', '/activate', '/account', '/support', '/legal'];
-      for (var i = 0; i < excludedViews.length; i++) {
-        var viewToken = String(excludedViews[i] || '').toLowerCase().trim();
-        if (!viewToken) continue;
-        if (hash.indexOf(viewToken) !== -1 || attrView === viewToken) {
+      var ctx = (overrideContext && typeof overrideContext === 'object') ? overrideContext : {};
+      var path = ctx.path !== undefined
+        ? String(ctx.path)
+        : (win.location && win.location.pathname ? win.location.pathname : '/');
+      var hash = ctx.hash !== undefined
+        ? String(ctx.hash)
+        : (win.location && win.location.hash ? win.location.hash : '');
+      var search = ctx.search !== undefined
+        ? String(ctx.search)
+        : (win.location && win.location.search ? win.location.search : '');
+      var attrView = ctx.view !== undefined
+        ? String(ctx.view)
+        : (doc.documentElement && doc.documentElement.getAttribute('data-mrs-view') || '');
+
+      var exCfg = getExclusionConfig();
+
+      for (var i = 0; i < exCfg.views.length; i++) {
+        if (matchesViewRule(attrView, hash, exCfg.views[i])) {
           return true;
         }
       }
-      for (var j = 0; j < excludedPages.length; j++) {
-        var pageToken = String(excludedPages[j] || '').toLowerCase().trim();
-        if (!pageToken) continue;
-        if (path.indexOf(pageToken) !== -1) {
+      for (var j = 0; j < exCfg.pages.length; j++) {
+        if (matchesPageRule(path, exCfg.pages[j])) {
           return true;
         }
       }
-      if (doc.documentElement && doc.documentElement.getAttribute('data-mrs-modal-open') === '1') {
+      for (var h = 0; h < exCfg.hashes.length; h++) {
+        if (matchesHashRule(hash, exCfg.hashes[h])) {
+          return true;
+        }
+      }
+      for (var q = 0; q < exCfg.queryParams.length; q++) {
+        if (matchesQueryParamRule(search, exCfg.queryParams[q])) {
+          return true;
+        }
+      }
+      if (exCfg.selectors.length > 0 && doc.querySelector) {
+        for (var s = 0; s < exCfg.selectors.length; s++) {
+          try {
+            if (doc.querySelector(exCfg.selectors[s])) {
+              return true;
+            }
+          } catch (selErr) {}
+        }
+      }
+      if (exCfg.modalOpen && doc.documentElement && doc.documentElement.getAttribute('data-mrs-modal-open') === '1') {
         return true;
       }
     } catch (e) {}
@@ -210,6 +457,8 @@
 
   function isPlayerActive() {
     try {
+      var exCfg = getExclusionConfig();
+      if (!exCfg.playerActive) return false;
       return Boolean(doc.documentElement && doc.documentElement.getAttribute('data-mrs-player-active') === '1');
     } catch (e) {
       return false;
@@ -1248,9 +1497,31 @@
     renderConsentBanner(true);
   };
 
+  win.MRS_ADS_IS_EXCLUDED = isExcludedPageOrContext;
+
+  win.MRS_ADS_GET_EXCLUSIONS = getExclusionConfig;
+
   win.MRS_ADS_PICK_BANNER_ZONE = pickStickyMonetagZone;
 
   win.MRS_ADS_TRACK_EVENT = enqueueAdEvent;
+
+  function syncExcludedContextUi() {
+    if (!isFreeState() || isExcludedPageOrContext() || isPlayerActive()) {
+      var stickyEl = doc.getElementById('mrs-sticky-mobile-ad');
+      if (stickyEl && stickyEl.parentNode) stickyEl.parentNode.removeChild(stickyEl);
+      var pushEl = doc.getElementById('mrs-push-preprompt');
+      if (pushEl && pushEl.parentNode) pushEl.parentNode.removeChild(pushEl);
+      return;
+    }
+    if (hasAdConsent() && !areExtraFormatsSuppressed()) {
+      renderStickyMobileBanner();
+    }
+  }
+
+  win.addEventListener('mrs_ads_view_change', syncExcludedContextUi);
+  win.addEventListener('hashchange', syncExcludedContextUi);
+  win.addEventListener('popstate', syncExcludedContextUi);
+  win.addEventListener('mrs_ads_config_loaded', syncExcludedContextUi);
 
   win.addEventListener('mrs_daily_pass_updated', function () {
     if (areExtraFormatsSuppressed()) {

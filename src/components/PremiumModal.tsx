@@ -1170,6 +1170,8 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                               <img
                                 src={screenshotImage}
                                 alt="Payment Document Preview"
+                                loading="lazy"
+                                decoding="async"
                                 className="w-full h-full object-cover"
                               />
                             )}
@@ -1492,6 +1494,8 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                           <img
                             src={orderSuccess.screenshotImage}
                             alt="Receipt Preview"
+                            loading="lazy"
+                            decoding="async"
                             className="w-full h-full object-cover"
                           />
                         </div>

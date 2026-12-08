@@ -1242,7 +1242,9 @@ export default function VideoPlayer({
             <img
               key={`wm-${channel.id}`}
               src={getChannelLogo(channel)}
-              alt=""
+              alt={`${channel.name} watermark logo`}
+              loading="lazy"
+              decoding="async"
               onError={(e) => {
                 const img = e.target as HTMLImageElement;
                 if (img.dataset.fallbackApplied) return;
@@ -1403,7 +1405,9 @@ export default function VideoPlayer({
                 <img
                   key={`buf-${channel.id}`}
                   src={getChannelLogo(channel)}
-                  alt=""
+                  alt={`${channel.name} channel logo`}
+                  loading="lazy"
+                  decoding="async"
                   onError={(e) => {
                     const img = e.target as HTMLImageElement;
                     if (img.dataset.fallbackApplied) return;
@@ -1659,7 +1663,9 @@ export default function VideoPlayer({
                     <img
                       key={`top-${channel.id}`}
                       src={getChannelLogo(channel)}
-                      alt=""
+                      alt={`${channel.name} channel icon`}
+                      loading="lazy"
+                      decoding="async"
                       onError={(e) => {
                         const img = e.target as HTMLImageElement;
                         if (img.dataset.fallbackApplied) return;

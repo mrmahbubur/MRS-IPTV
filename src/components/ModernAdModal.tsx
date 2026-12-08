@@ -6,6 +6,7 @@ import {
   canTriggerInterstitialAd,
   recordAdEvent,
   markInterstitialAdShown,
+  isAdExcludedContext,
 } from '../lib/adSystem';
 import { AdFreeState } from '../types';
 import { useAdGate, detectClientVipState } from '../lib/useAdGate';
@@ -31,8 +32,10 @@ export const ModernAdModal: React.FC<ModernAdModalProps> = ({
   const clientVip = detectClientVipState();
   const hasRegularNetworkInterstitials = Boolean(adConfig.monetag?.showRegularAds);
   const isPlayerBusy =
+    adConfig.exclusions?.playerActive !== false &&
     typeof document !== 'undefined' &&
     document.documentElement?.getAttribute('data-mrs-player-active') === '1';
+  const isContextExcluded = isAdExcludedContext();
 
   const prevOpenRef = useRef<boolean>(false);
   const [capAllowedForOpen, setCapAllowedForOpen] = useState<boolean>(false);
@@ -48,6 +51,7 @@ export const ModernAdModal: React.FC<ModernAdModalProps> = ({
     !clientVip.isLocked &&
     !Boolean(adFreeState?.isActive) &&
     !isPlayerBusy &&
+    !isContextExcluded &&
     adConfig.formats.interstitial &&
     hasRegularNetworkInterstitials;
 

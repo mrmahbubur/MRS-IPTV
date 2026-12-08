@@ -4,6 +4,7 @@ import {
   AdZoneConfig,
   getDynamicAdZones,
   recordAdEvent,
+  isAdExcludedContext,
 } from '../lib/adSystem';
 import { AdFreeState } from '../types';
 import { useRemoteConfig } from '../hooks/useRemoteConfig';
@@ -79,11 +80,13 @@ export const AdBannerUnit: React.FC<AdBannerUnitProps> = ({
   }, []);
 
   const isVip = isVipLocked || clientVip.isVip || clientVip.isLocked || Boolean(adFreeState?.isActive);
+  const isContextExcluded = isAdExcludedContext();
   // Tier rules: vip/reward/pending/none see zero static banners; daily sees only static non-sticky home-top (plus desktop static player-below)
   const canRenderAds =
     isFreeMode &&
     userTier === 'daily' &&
     !isVip &&
+    !isContextExcluded &&
     !compact &&
     adConfig.formats.banner &&
     Boolean(adConfig.monetag?.showRegularAds) &&
