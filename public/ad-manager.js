@@ -184,10 +184,20 @@
       var path = (win.location && win.location.pathname ? win.location.pathname : '/').toLowerCase();
       var hash = (win.location && win.location.hash ? win.location.hash : '').toLowerCase();
       var attrView = (doc.documentElement && doc.documentElement.getAttribute('data-mrs-view') || '').toLowerCase();
-      var excluded = ['checkout', 'activate', 'account', 'support', 'legal'];
-      for (var i = 0; i < excluded.length; i++) {
-        var token = excluded[i];
-        if (path.indexOf(token) !== -1 || hash.indexOf(token) !== -1 || attrView === token) {
+      var cfg = (win.MRS_ADS_CONFIG && typeof win.MRS_ADS_CONFIG === 'object') ? win.MRS_ADS_CONFIG : {};
+      var excludedViews = Array.isArray(cfg.excludedViews) ? cfg.excludedViews : ['checkout', 'activate', 'account', 'support', 'legal'];
+      var excludedPages = Array.isArray(cfg.excludedPages) ? cfg.excludedPages : ['/checkout', '/activate', '/account', '/support', '/legal'];
+      for (var i = 0; i < excludedViews.length; i++) {
+        var viewToken = String(excludedViews[i] || '').toLowerCase().trim();
+        if (!viewToken) continue;
+        if (hash.indexOf(viewToken) !== -1 || attrView === viewToken) {
+          return true;
+        }
+      }
+      for (var j = 0; j < excludedPages.length; j++) {
+        var pageToken = String(excludedPages[j] || '').toLowerCase().trim();
+        if (!pageToken) continue;
+        if (path.indexOf(pageToken) !== -1) {
           return true;
         }
       }
