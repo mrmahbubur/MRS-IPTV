@@ -327,8 +327,7 @@ export default function App() {
     if (
       document.documentElement.dataset.mrsModalOpen === '1' ||
       isAccountModalOpen ||
-      isLegalModalOpen ||
-      activeView === 'admin'
+      isLegalModalOpen
     ) {
       onSuccessPlay(channel);
       return;
@@ -351,7 +350,7 @@ export default function App() {
     }
 
     onSuccessPlay(channel);
-  }, [dailyStatus, isFreeMode, isAccountModalOpen, isLegalModalOpen, activeView]);
+  }, [dailyStatus, isFreeMode, isAccountModalOpen, isLegalModalOpen]);
 
   useEffect(() => {
     try {

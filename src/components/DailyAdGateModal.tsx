@@ -364,6 +364,7 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
       const updated = await syncDailyStatus();
       onUnlocked(updated);
     } catch (err: any) {
+      trackGaEvent('reward_vip_aborted', { source });
       setStatusMessage(err?.message || 'Rewarded ad closed before completion.');
     } finally {
       setIsBusy(false);
