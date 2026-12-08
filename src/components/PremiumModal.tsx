@@ -86,6 +86,72 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
   const [checkoutChallenge, setCheckoutChallenge] = useState<CheckoutChallenge | null>(null);
   const [captchaResetKey, setCaptchaResetKey] = useState(0);
 
+  // Redeem Code State
+  const [inputCode, setInputCode] = useState('');
+  const [redeemEmail, setRedeemEmail] = useState('');
+  const [isRedeeming, setIsRedeeming] = useState(false);
+  const [redeemResult, setRedeemResult] = useState<{ success: boolean; message: string } | null>(null);
+
+  // Copy feedback
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const { isFreeMode, isVipLocked, adConfig } = useAdGate();
+  const vipCountdown = useRealtimeVipCountdown(adFreeState);
+  const isVipActive = vipCountdown.isActive;
+
+  useEffect(() => {
+    if (isOpen && initialMonths) {
+      setSelectedMonths(initialMonths);
+      setActiveTab('packages');
+    }
+  }, [isOpen, initialMonths]);
+
+  useEffect(() => {
+    if (isOpen) {
+      setFormError('');
+      setRedeemResult(null);
+      setWebsiteUrl('');
+      setCaptchaToken('');
+      getCheckoutChallenge().then(setCheckoutChallenge).catch(() => {});
+      getPaymentMethods()
+        .then((res) => {
+          if (Array.isArray(res?.methods)) setPaymentMethods(res.methods);
+          if (res?.support) setSupportMeta({ whatsapp: res.support.whatsapp, email: res.support.email });
+        })
+        .catch(() => {});
+      syncPendingOrderVip().then((res) => {
+        if (res.claimed && res.entitlement) {
+          const claimedMonths = Number(String(res.order?.plan || '1m').replace('m', '')) || 1;
+          const claimSource = effectiveSource !== 'direct' ? effectiveSource : 'boot_sync';
+          trackVipOrderCompleted({
+            orderId: res.order?.orderId || getLastOrderId(),
+            plan: res.order?.plan || res.entitlement.plan,
+            months: claimedMonths,
+            channel: res.order?.channel,
+            verificationMethod: res.order?.verificationMethod || 'auto_activate',
+            autoActivated: true,
+            source: claimSource,
+          });
+          trackGaEvent('vip_code_activated', {
+            duration_months: claimedMonths,
+            source: claimSource,
+          });
+          onStateChange({
+            isActive: true,
+            isAdFree: true,
+            activatedAt: res.order?.autoActivatedAt || new Date().toISOString(),
+            expiryDate: res.entitlement.expiresAt,
+            durationMonths: claimedMonths,
+            code: 'VIP_PASS',
+            deviceId: localStorage.getItem('mrs_device_id') || ''
+          });
+        }
+      }).catch(() => {});
+    }
+  }, [isOpen, onStateChange]);
+
+  if (!isOpen) return null;
+
   // Handle Payment Document / Screenshot Upload (JPG, PNG, WebP, or PDF)
   const handleImageFile = (file: File) => {
     setScreenshotError('');
@@ -188,72 +254,6 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
     setScreenshotFileSize('');
     setScreenshotError('');
   };
-
-  // Redeem Code State
-  const [inputCode, setInputCode] = useState('');
-  const [redeemEmail, setRedeemEmail] = useState('');
-  const [isRedeeming, setIsRedeeming] = useState(false);
-  const [redeemResult, setRedeemResult] = useState<{ success: boolean; message: string } | null>(null);
-
-  // Copy feedback
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
-
-  const { isFreeMode, isVipLocked, adConfig } = useAdGate();
-  const vipCountdown = useRealtimeVipCountdown(adFreeState);
-  const isVipActive = vipCountdown.isActive;
-
-  useEffect(() => {
-    if (isOpen) {
-      setFormError('');
-      setRedeemResult(null);
-      setWebsiteUrl('');
-      setCaptchaToken('');
-      getCheckoutChallenge().then(setCheckoutChallenge).catch(() => {});
-      getPaymentMethods()
-        .then((res) => {
-          if (Array.isArray(res?.methods)) setPaymentMethods(res.methods);
-          if (res?.support) setSupportMeta({ whatsapp: res.support.whatsapp, email: res.support.email });
-        })
-        .catch(() => {});
-      syncPendingOrderVip().then((res) => {
-        if (res.claimed && res.entitlement) {
-          const claimedMonths = Number(String(res.order?.plan || '1m').replace('m', '')) || 1;
-          const claimSource = effectiveSource !== 'direct' ? effectiveSource : 'boot_sync';
-          trackVipOrderCompleted({
-            orderId: res.order?.orderId || getLastOrderId(),
-            plan: res.order?.plan || res.entitlement.plan,
-            months: claimedMonths,
-            channel: res.order?.channel,
-            verificationMethod: res.order?.verificationMethod || 'auto_activate',
-            autoActivated: true,
-            source: claimSource,
-          });
-          trackGaEvent('vip_code_activated', {
-            duration_months: claimedMonths,
-            source: claimSource,
-          });
-          onStateChange({
-            isActive: true,
-            isAdFree: true,
-            activatedAt: res.order?.autoActivatedAt || new Date().toISOString(),
-            expiryDate: res.entitlement.expiresAt,
-            durationMonths: claimedMonths,
-            code: 'VIP_PASS',
-            deviceId: localStorage.getItem('mrs_device_id') || ''
-          });
-        }
-      }).catch(() => {});
-    }
-  }, [isOpen, onStateChange]);
-
-  useEffect(() => {
-    if (isOpen && initialMonths) {
-      setSelectedMonths(initialMonths);
-      setActiveTab('packages');
-    }
-  }, [isOpen, initialMonths]);
-
-  if (!isOpen) return null;
 
   const handleCopy = (text: string, key: string) => {
     navigator.clipboard.writeText(text);
