@@ -65,6 +65,7 @@ import {
   trackGaEvent,
   trackGaPageView,
   trackVipOrderCompleted,
+  getLastConversionSource,
   setLastConversionSource,
   type ConversionFunnelSource,
 } from './lib/analytics';
@@ -644,6 +645,8 @@ export default function App() {
     syncPendingOrderVip().then((res) => {
       if (res.claimed && res.entitlement) {
         const claimedMonths = Number(String(res.order?.plan || '1m').replace('m', '')) || 1;
+        const persistedSource = getLastConversionSource();
+        const resolvedClaimSource = persistedSource !== 'direct' ? persistedSource : 'boot_sync';
         trackVipOrderCompleted({
           orderId: res.order?.orderId || getLastOrderId(),
           plan: res.order?.plan || res.entitlement.plan,
@@ -651,11 +654,11 @@ export default function App() {
           channel: res.order?.channel,
           verificationMethod: res.order?.verificationMethod || 'auto_activate',
           autoActivated: true,
-          source: 'boot_sync',
+          source: resolvedClaimSource,
         });
         trackGaEvent('vip_code_activated', {
           duration_months: claimedMonths,
-          source: 'boot_auto_claim',
+          source: resolvedClaimSource,
         });
         setAdFreeState({
           isActive: true,

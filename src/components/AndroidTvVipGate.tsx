@@ -54,6 +54,7 @@ export const AndroidTvVipGate: React.FC<AndroidTvVipGateProps> = ({ onActivated 
   });
 
   useEffect(() => {
+    setLastConversionSource('android_tv_gate');
     getPaymentMethods()
       .then((res) => {
         if (Array.isArray(res?.methods)) setPaymentMethods(res.methods);
@@ -64,6 +65,7 @@ export const AndroidTvVipGate: React.FC<AndroidTvVipGateProps> = ({ onActivated 
 
   useEffect(() => {
     if (showProofModal) {
+      setLastConversionSource('android_tv_gate');
       setProofError('');
       setProofWebsiteUrl('');
       setProofCaptchaToken('');

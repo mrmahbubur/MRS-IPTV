@@ -849,9 +849,7 @@ html[data-mrs-ad-state="free"] .ad-banner-slot.ad-banner-compact {
 html[data-mrs-player-active="1"] .ad-sticky-banner,
 html[data-mrs-player-active="1"] #mrs-sticky-mobile-ad,
 html[data-mrs-modal-open="1"] .ad-sticky-banner,
-html[data-mrs-modal-open="1"] #mrs-sticky-mobile-ad,
-html[data-mrs-view="admin"] .ad-sticky-banner,
-html[data-mrs-view="admin"] #mrs-sticky-mobile-ad {
+html[data-mrs-modal-open="1"] #mrs-sticky-mobile-ad {
   display: none !important;
 }
 
