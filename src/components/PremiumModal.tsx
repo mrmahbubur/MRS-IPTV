@@ -246,6 +246,13 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
     }
   }, [isOpen, onStateChange]);
 
+  useEffect(() => {
+    if (isOpen && initialMonths) {
+      setSelectedMonths(initialMonths);
+      setActiveTab('packages');
+    }
+  }, [isOpen, initialMonths]);
+
   if (!isOpen) return null;
 
   const handleCopy = (text: string, key: string) => {
@@ -266,13 +273,6 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
       }
     }
   };
-
-  useEffect(() => {
-    if (isOpen && initialMonths) {
-      setSelectedMonths(initialMonths);
-      setActiveTab('packages');
-    }
-  }, [isOpen, initialMonths]);
 
   const PACKAGES = [
     { months: 1 as const, bdPrice: '110 TK', usdPrice: '$1', label: '1 Month Pass', badge: 'Standard', savings: null as string | null },
