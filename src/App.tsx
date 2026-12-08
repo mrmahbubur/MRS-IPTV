@@ -1,5 +1,5 @@
 import React, { useState, useEffect, Suspense, useMemo, useCallback, useRef } from 'react';
-import { RefreshCw, Radio, X, Maximize, SkipBack, SkipForward } from 'lucide-react';
+import { RefreshCw, Radio, X, Maximize, SkipBack, SkipForward, Tv, Crown } from 'lucide-react';
 import { Channel } from './types';
 
 declare global {
@@ -1259,19 +1259,6 @@ export default function App() {
           </div>
         )}
 
-        {showFirstVisitTip && isFreeMode && !selectedChannel && !adFreeState.isActive && (
-          <div className="mx-3 sm:mx-6 mt-2 px-3.5 py-2 rounded-lg bg-[#0E131F]/95 border border-sky-400/35 text-xs text-slate-200 flex items-center justify-between gap-3">
-            <span>Free access = one short ad per day. VIP removes ads.</span>
-            <button
-              type="button"
-              aria-label="Dismiss free access note"
-              onClick={dismissFirstVisitTip}
-              className="w-7 h-7 flex items-center justify-center rounded-md text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
-            >
-              <X className="w-3.5 h-3.5 shrink-0" />
-            </button>
-          </div>
-        )}
 
         {firstTimeVipExpiryTip && rewardExpiredNotice === null && isFreeMode && !selectedChannel && !expiredNotice && !adFreeState.isActive && !adFreeState.isAdFree && (
           <div className="fixed bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-[125] w-[92%] max-w-lg p-3.5 rounded-xl bg-[rgba(12,18,40,0.96)] border border-[#F5B301]/50 shadow-[0_18px_45px_rgba(0,0,0,0.92)] backdrop-blur-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-white midnight-glass-noise">
@@ -1352,38 +1339,92 @@ export default function App() {
           onClearSearchHistory={clearSearchHistory}
         />}
 
+        {/* First-Visit Free Access Utility Bar (Theme-Reactive Broadcast Strip) */}
+        {showFirstVisitTip && isFreeMode && !selectedChannel && !adFreeState.isActive && (
+          <div
+            role="region"
+            aria-label="Free access notice"
+            className="shrink-0 relative overflow-hidden bg-[var(--theme-surface,#0E131F)]/95 [background-image:linear-gradient(90deg,var(--theme-accent-soft,rgba(14,165,233,0.16))_0%,rgba(255,255,255,0.015)_55%,rgba(245,158,11,0.08)_100%)] backdrop-blur-xl border-b border-[var(--theme-border,rgba(56,189,248,0.22))] px-3 sm:px-4 lg:px-8 py-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]"
+          >
+            <div className="max-w-[1720px] mx-auto flex items-center justify-between gap-2.5 sm:gap-4">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span
+                  aria-hidden="true"
+                  className="w-7 h-7 rounded-lg bg-[var(--theme-accent-soft,rgba(14,165,233,0.20))] border border-[var(--theme-border,rgba(56,189,248,0.32))] flex items-center justify-center shrink-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]"
+                >
+                  <Tv className="w-3.5 h-3.5 text-[var(--theme-accent,#38BDF8)] shrink-0" />
+                </span>
+                <span className="text-xs sm:text-[13px] font-medium text-[#E2E8F0] leading-snug tracking-[0.01em]">
+                  Free access = one short ad per day. VIP removes ads.
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    dismissFirstVisitTip();
+                    openVipModal(1, 'default', 'header');
+                  }}
+                  className="mrs-free-upsell inline-flex items-center gap-1.5 min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-lg btn-premium-gold text-[11px] sm:text-xs font-bold whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/80"
+                >
+                  <Crown className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  <span>Go VIP</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="Dismiss free access note"
+                  onClick={dismissFirstVisitTip}
+                  className="w-10 h-10 flex items-center justify-center rounded-lg text-[#C9D1E0]/80 hover:text-white hover:bg-white/10 border border-transparent hover:border-white/10 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent,#38BDF8)]"
+                >
+                  <X className="w-4 h-4 shrink-0" />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Automated Renewal Reminder Header Banner (24h before paid VIP expires, one-time per expiry cycle) */}
         {(!selectedChannel || isAppPip) && renewalReminder.shouldShow && (
           <div
             data-vip-renewal-banner="1"
-            className="mx-3 sm:mx-6 mt-2 px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-400/40 text-xs text-white flex flex-wrap items-center justify-between gap-2.5"
+            className="shrink-0 bg-[var(--theme-surface,#0E131F)]/95 [background-image:linear-gradient(90deg,rgba(245,158,11,0.14)_0%,rgba(255,255,255,0.015)_60%,rgba(245,158,11,0.06)_100%)] backdrop-blur-xl border-b border-amber-400/35 px-3 sm:px-4 lg:px-8 py-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]"
           >
-            <div className="min-w-0">
-              <span className="font-bold text-amber-300">VIP Renewal Reminder:</span>{' '}
-              <span className="text-slate-200">
-                Your {renewalReminder.planMonths}-Month VIP Pass expires in{' '}
-                <strong className="text-white tabular-nums">{renewalReminder.remainingLabel}</strong>. Renew cleanly to keep zero ads.
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  dismissRenewalReminder();
-                  openVipModal(renewalReminder.planMonths, 'renewal_reminder', 'renewal_reminder');
-                }}
-                className="min-h-[32px] px-3 py-1 rounded-lg btn-premium-gold text-[11px] font-extrabold text-white cursor-pointer whitespace-nowrap"
-              >
-                Renew {renewalReminder.planMonths}M Pass
-              </button>
-              <button
-                type="button"
-                aria-label="Dismiss VIP renewal reminder"
-                onClick={dismissRenewalReminder}
-                className="w-7 h-7 flex items-center justify-center rounded-md text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
-              >
-                <X className="w-3.5 h-3.5 shrink-0" />
-              </button>
+            <div className="max-w-[1720px] mx-auto flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2.5 min-w-0 text-xs sm:text-[13px]">
+                <span
+                  aria-hidden="true"
+                  className="w-7 h-7 rounded-lg bg-amber-500/15 border border-amber-400/35 flex items-center justify-center shrink-0"
+                >
+                  <Crown className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                </span>
+                <div className="min-w-0">
+                  <span className="font-bold text-amber-300">VIP Renewal Reminder:</span>{' '}
+                  <span className="text-[#E2E8F0]">
+                    Your {renewalReminder.planMonths}-Month VIP Pass expires in{' '}
+                    <strong className="text-white tabular-nums">{renewalReminder.remainingLabel}</strong>. Renew cleanly to keep zero ads.
+                  </span>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    dismissRenewalReminder();
+                    openVipModal(renewalReminder.planMonths, 'renewal_reminder', 'renewal_reminder');
+                  }}
+                  className="min-h-[36px] px-3 py-1.5 rounded-lg btn-premium-gold text-[11px] sm:text-xs font-extrabold text-white cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/80"
+                >
+                  Renew {renewalReminder.planMonths}M Pass
+                </button>
+                <button
+                  type="button"
+                  aria-label="Dismiss VIP renewal reminder"
+                  onClick={dismissRenewalReminder}
+                  className="w-10 h-10 flex items-center justify-center rounded-lg text-[#C9D1E0]/80 hover:text-white hover:bg-white/10 border border-transparent hover:border-white/10 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/80"
+                >
+                  <X className="w-4 h-4 shrink-0" />
+                </button>
+              </div>
             </div>
           </div>
         )}
