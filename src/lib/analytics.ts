@@ -193,10 +193,11 @@ export function trackVipOrderCompleted(params: VipOrderCompletedTrackingParams):
     }
     trackedCompletedOrderIds.add(cleanOrderId);
   }
-  const persistedSource = getLastConversionSource();
-  const normalizedSource = params.source
-    ? normalizeConversionSource(params.source)
-    : persistedSource;
+  const explicitSource =
+    typeof params.source === 'string' && params.source.trim()
+      ? params.source.trim().slice(0, 120)
+      : '';
+  const resolvedSource = explicitSource || getLastConversionSource();
   trackGaEvent('vip_order_completed', {
     ...(cleanOrderId ? { transaction_id: cleanOrderId } : {}),
     ...(params.plan ? { plan: params.plan } : {}),
@@ -205,7 +206,7 @@ export function trackVipOrderCompleted(params: VipOrderCompletedTrackingParams):
     ...(params.currency ? { currency: params.currency } : {}),
     ...(params.verificationMethod ? { verification_method: params.verificationMethod } : {}),
     ...(typeof params.autoActivated === 'boolean' ? { auto_activated: params.autoActivated } : {}),
-    source: normalizedSource,
+    source: resolvedSource,
   });
   return true;
 }

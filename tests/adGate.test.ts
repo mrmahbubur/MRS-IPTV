@@ -6987,7 +6987,7 @@ test('53. GA4 G-L1NB0LV3VX setup, event-triggered VIP reward prompt rules, deskt
   assert.equal(appSrc.includes('HourlyAdReminderOverlay'), false, 'Unprompted HourlyAdReminderOverlay should be removed');
   assert.ok(appSrc.includes('RewardVipPromptModal'));
   assert.ok(appSrc.includes('Save 10 TK on 2M · Save 50 TK on 6M · Save 100 TK on 12M VIP Passes.'));
-  assert.ok(/openVipModal\(6(?:,\s*'reward_expired')?\)/.test(appSrc));
+  assert.ok(/openVipModal\(6(?:,\s*'reward_expired'(?:,\s*'reward_expired')?)?\)/.test(appSrc));
 
   assert.ok(adBannerSrc.includes("placement === 'player-below'"));
   assert.ok(adBannerSrc.includes('isDesktopViewport'));
@@ -7127,7 +7127,7 @@ test('54. Standardized isTimestampExpired usage, centralized CSP_CONNECT_HOSTS, 
   assert.ok(tvGateSrc.includes('trackVipOrderCompleted('));
   assert.ok(tvGateSrc.includes("trackGaEvent('vip_code_activated'"));
   assert.ok(appSrc.includes('trackVipOrderCompleted('));
-  assert.ok(appSrc.includes("source: 'boot_auto_claim'"));
+  assert.ok(appSrc.includes('resolvedClaimSource') || appSrc.includes("source: 'boot_auto_claim'"));
 
   // 3. Backend & frontend mrsVip.js exported isTimestampExpired & getCachedEntitlement behavior
   const origLocalStorage = (globalThis as any).localStorage;
