@@ -224,6 +224,19 @@ export function getStoredAdFreeState(): AdFreeState {
   }
 }
 
+export interface ActivateCodeResult {
+  success: boolean;
+  message: string;
+  state?: AdFreeState;
+  errorCode?: string;
+  status?: number;
+  extended?: boolean;
+  planLabel?: string;
+  email?: string;
+  deviceLimit?: number;
+  devicesCount?: number;
+}
+
 /**
  * Strict server-verified VIP activation via POST /api/activate (and fallback to POST /api/redeem).
  * Never falls back to hardcoded offline codes.
@@ -231,11 +244,12 @@ export function getStoredAdFreeState(): AdFreeState {
 export async function activateAdFreeCode(
   codeRaw: string,
   email?: string
-): Promise<{ success: boolean; message: string; state?: AdFreeState }> {
+): Promise<ActivateCodeResult> {
   const cleanCode = normalizeCodeForServer(codeRaw);
   if (!cleanCode || !isValidCodeFormat(cleanCode)) {
     return {
       success: false,
+      errorCode: 'INVALID_FORMAT',
       message: 'Please enter a valid VIP activation code (e.g. MRS-1M-XXXX-XXXX-XXXX).',
     };
   }
@@ -257,6 +271,7 @@ export async function activateAdFreeCode(
     if (redeemRes && redeemRes.expiresAt) {
       const duration =
         redeemRes.plan === '12m' ? 12 : redeemRes.plan === '6m' ? 6 : redeemRes.plan === '2m' ? 2 : 1;
+      const planLabel = redeemRes.planLabel || `${duration} Month${duration > 1 ? 's' : ''}`;
       const newState: AdFreeState = {
         isActive: true,
         isAdFree: true,
@@ -268,17 +283,32 @@ export async function activateAdFreeCode(
       };
       localStorage.setItem(ENTITLEMENT_STORAGE_KEYS.adFree, JSON.stringify(newState));
       setVipCookieAndRuntimeFlag(redeemRes.expiresAt);
+      const isExtended = Boolean(redeemRes.extended);
+      const expiryFormatted = new Date(redeemRes.expiresAt).toLocaleDateString();
       return {
         success: true,
-        message: `VIP mode activated (${redeemRes.planLabel || `${duration} Month`}). Expires on ${new Date(redeemRes.expiresAt).toLocaleDateString()}.`,
+        extended: isExtended,
+        planLabel,
+        email: redeemRes.email || email?.trim() || undefined,
+        deviceLimit: typeof redeemRes.deviceLimit === 'number' ? redeemRes.deviceLimit : undefined,
+        devicesCount: Array.isArray(redeemRes.devices) ? redeemRes.devices.length : undefined,
+        message: isExtended
+          ? `VIP plan extended (${planLabel}). New expiry: ${expiryFormatted}.`
+          : `VIP mode activated (${planLabel}). Expires on ${expiryFormatted}.`,
         state: newState,
       };
     }
 
-    return { success: false, message: 'Server did not return a valid VIP entitlement.' };
+    return {
+      success: false,
+      errorCode: 'INVALID_RESPONSE',
+      message: 'Server did not return a valid VIP entitlement.',
+    };
   } catch (err: any) {
     return {
       success: false,
+      errorCode: err?.code,
+      status: err?.status,
       message: err?.message || 'Invalid, revoked, expired, or already redeemed activation code.',
     };
   }

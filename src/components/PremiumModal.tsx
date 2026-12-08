@@ -1,11 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
   X, Crown, CheckCircle2, Copy, Smartphone, Tv,
   ArrowRight, Key, ShieldCheck, Zap, Check, ChevronDown,
   MessageCircle, ExternalLink, Coins, Wallet, CreditCard,
-  Upload, Image as ImageIcon, FileText, Trash2, Loader2, AlertCircle, Clock, Radio
+  Upload, Image as ImageIcon, FileText, Trash2, Loader2, AlertCircle, Clock, Radio,
+  ClipboardPaste, Sparkles
 } from 'lucide-react';
-import { activateAdFreeCode } from '../lib/codes';
+import { activateAdFreeCode, isValidCodeFormat, parseDurationFromCode, type ActivateCodeResult } from '../lib/codes';
 import { 
   submitOrder, 
   waitForVerification, 
@@ -16,6 +17,7 @@ import {
   getLastOrderId,
   getPaymentMethods,
   getCheckoutChallenge,
+  getCachedEntitlement,
   formatActivationCodeInput,
   finalizeVipActivationReload,
   CheckoutChallenge,
@@ -40,8 +42,21 @@ interface PremiumModalProps {
   adFreeState: AdFreeState;
   onStateChange: (newState: AdFreeState) => void;
   initialMonths?: 1 | 2 | 6 | 12;
+  initialTab?: 'packages' | 'redeem' | 'perks';
   upgradeContext?: 'reward_expired' | 'plan_expired' | 'renewal_reminder' | 'default';
   upgradeSource?: ConversionFunnelSource;
+}
+
+interface RedeemUiResult {
+  success: boolean;
+  message: string;
+  errorCode?: string;
+  extended?: boolean;
+  planLabel?: string;
+  expiryDate?: string;
+  devicesCount?: number;
+  deviceLimit?: number;
+  email?: string;
 }
 
 export const PremiumModal: React.FC<PremiumModalProps> = ({ 
@@ -50,11 +65,12 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
   adFreeState, 
   onStateChange,
   initialMonths,
+  initialTab,
   upgradeContext = 'default',
   upgradeSource,
 }) => {
   const effectiveSource: ConversionFunnelSource = upgradeSource || getLastConversionSource();
-  const [activeTab, setActiveTab] = useState<'packages' | 'redeem' | 'perks'>('packages');
+  const [activeTab, setActiveTab] = useState<'packages' | 'redeem' | 'perks'>(initialTab || 'packages');
   const [currencyTab, setCurrencyTab] = useState<'bd' | 'intl'>('bd');
   const [selectedMonths, setSelectedMonths] = useState<1 | 2 | 6 | 12>(initialMonths || 1);
   const [paymentChannel, setPaymentChannel] = useState<'bkash' | 'nagad' | 'binance' | 'skrill' | 'payoneer' | 'email'>('bkash');
@@ -89,8 +105,14 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
   // Redeem Code State
   const [inputCode, setInputCode] = useState('');
   const [redeemEmail, setRedeemEmail] = useState('');
+  const [redeemCodeError, setRedeemCodeError] = useState('');
+  const [redeemEmailError, setRedeemEmailError] = useState('');
+  const [isPastingCode, setIsPastingCode] = useState(false);
   const [isRedeeming, setIsRedeeming] = useState(false);
-  const [redeemResult, setRedeemResult] = useState<{ success: boolean; message: string } | null>(null);
+  const [redeemReloadPending, setRedeemReloadPending] = useState(false);
+  const [redeemResult, setRedeemResult] = useState<RedeemUiResult | null>(null);
+  const redeemReloadTimerRef = useRef<number | null>(null);
+  const redeemCodeInputRef = useRef<HTMLInputElement>(null);
 
   // Copy feedback
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -99,19 +121,40 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
   const vipCountdown = useRealtimeVipCountdown(adFreeState);
   const isVipActive = vipCountdown.isActive;
 
+  const detectedCodeDuration = useMemo(() => parseDurationFromCode(inputCode), [inputCode]);
+  const isInputCodeValid = useMemo(() => isValidCodeFormat(inputCode), [inputCode]);
+  const cachedVipEntitlement = useMemo(
+    () => (isOpen ? getCachedEntitlement() : null),
+    [isOpen, adFreeState.expiryDate, adFreeState.isActive]
+  );
+
   useEffect(() => {
-    if (isOpen && initialMonths) {
+    if (!isOpen) return;
+    if (initialTab) {
+      setActiveTab(initialTab);
+      if (initialMonths) {
+        setSelectedMonths(initialMonths);
+      }
+    } else if (initialMonths) {
       setSelectedMonths(initialMonths);
       setActiveTab('packages');
     }
-  }, [isOpen, initialMonths]);
+  }, [isOpen, initialMonths, initialTab]);
 
   useEffect(() => {
     if (isOpen) {
       setFormError('');
       setRedeemResult(null);
+      setRedeemCodeError('');
+      setRedeemEmailError('');
+      setRedeemReloadPending(false);
       setWebsiteUrl('');
       setCaptchaToken('');
+      const cached = getCachedEntitlement();
+      const suggestedEmail = cached?.email || orderSuccess?.email || email;
+      if (suggestedEmail && !redeemEmail) {
+        setRedeemEmail(suggestedEmail);
+      }
       getCheckoutChallenge().then(setCheckoutChallenge).catch(() => {});
       getPaymentMethods()
         .then((res) => {
@@ -149,6 +192,25 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
       }).catch(() => {});
     }
   }, [isOpen, onStateChange]);
+
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'redeem') return;
+    if (!redeemEmail) {
+      const suggested = cachedVipEntitlement?.email || orderSuccess?.email || email;
+      if (suggested) {
+        setRedeemEmail(suggested);
+      }
+    }
+  }, [isOpen, activeTab, cachedVipEntitlement?.email, orderSuccess?.email, email, redeemEmail]);
+
+  useEffect(() => {
+    return () => {
+      if (redeemReloadTimerRef.current !== null) {
+        window.clearTimeout(redeemReloadTimerRef.current);
+        redeemReloadTimerRef.current = null;
+      }
+    };
+  }, []);
 
   if (!isOpen) return null;
 
@@ -540,33 +602,123 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
     }
   };
 
+  const handleRedeemCodeChange = (rawValue: string) => {
+    setRedeemCodeError('');
+    setRedeemResult(null);
+    setInputCode(formatActivationCodeInput(rawValue));
+  };
+
+  const handleRedeemEmailChange = (rawEmail: string) => {
+    setRedeemEmailError('');
+    setRedeemResult(null);
+    setRedeemEmail(rawEmail);
+  };
+
+  const handleClearRedeemCode = () => {
+    setInputCode('');
+    setRedeemCodeError('');
+    setRedeemResult(null);
+    redeemCodeInputRef.current?.focus();
+  };
+
+  const handlePasteRedeemCode = async () => {
+    if (isRedeeming || redeemReloadPending) return;
+    setRedeemCodeError('');
+    setRedeemResult(null);
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
+      setRedeemCodeError('Clipboard paste is unavailable in this browser. Please paste manually into the box.');
+      redeemCodeInputRef.current?.focus();
+      return;
+    }
+    setIsPastingCode(true);
+    try {
+      const text = await navigator.clipboard.readText();
+      const formatted = formatActivationCodeInput(text);
+      if (!formatted) {
+        setRedeemCodeError('Clipboard is empty or does not contain a VIP code.');
+        redeemCodeInputRef.current?.focus();
+      } else {
+        setInputCode(formatted);
+      }
+    } catch {
+      setRedeemCodeError('Clipboard permission denied. Tap the input box and paste your code directly.');
+      redeemCodeInputRef.current?.focus();
+    } finally {
+      setIsPastingCode(false);
+    }
+  };
+
   const handleRedeem = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inputCode.trim()) return;
+    if (isRedeeming || redeemReloadPending) return;
 
+    const trimmedCode = inputCode.trim();
+    const trimmedEmail = redeemEmail.trim();
+
+    if (!trimmedCode) {
+      setRedeemCodeError('Please enter your VIP activation code (e.g. MRS-1M-XXXX-XXXX-XXXX).');
+      redeemCodeInputRef.current?.focus();
+      return;
+    }
+
+    if (!isValidCodeFormat(trimmedCode)) {
+      setRedeemCodeError('Check your code format: MRS-1M-XXXX-XXXX-XXXX (or your 10-12 digit legacy pass code).');
+      redeemCodeInputRef.current?.focus();
+      return;
+    }
+
+    if (trimmedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setRedeemEmailError('Please enter a valid email address or leave this field empty.');
+      return;
+    }
+
+    setRedeemCodeError('');
+    setRedeemEmailError('');
     setIsRedeeming(true);
     setRedeemResult(null);
 
     try {
-      const res = await activateAdFreeCode(inputCode.trim(), redeemEmail.trim() || undefined);
+      const res: ActivateCodeResult = await activateAdFreeCode(trimmedCode, trimmedEmail || undefined);
       setIsRedeeming(false);
-      setRedeemResult({
-        success: res.success,
-        message: res.message
-      });
 
       if (res.success && res.state) {
+        setRedeemResult({
+          success: true,
+          message: res.message,
+          extended: res.extended,
+          planLabel: res.planLabel,
+          expiryDate: res.state.expiryDate,
+          devicesCount: res.devicesCount,
+          deviceLimit: res.deviceLimit,
+          email: res.email,
+        });
         trackGaEvent('vip_code_activated', {
-          duration_months: res.state.durationMonths || selectedMonths,
+          duration_months: res.state.durationMonths || detectedCodeDuration || selectedMonths,
           source: effectiveSource,
         });
         onStateChange(res.state);
-        await finalizeVipActivationReload(res.state.expiryDate);
+        setRedeemReloadPending(true);
+        const expiryToFinalize = res.state.expiryDate;
+        redeemReloadTimerRef.current = window.setTimeout(() => {
+          finalizeVipActivationReload(expiryToFinalize);
+        }, 900);
+      } else {
+        if (res.errorCode === 'INVALID_EMAIL') {
+          setRedeemEmailError(res.message);
+        } else if (res.errorCode === 'INVALID_FORMAT') {
+          setRedeemCodeError(res.message);
+        }
+        setRedeemResult({
+          success: false,
+          message: res.message,
+          errorCode: res.errorCode,
+        });
       }
     } catch (err: any) {
       setIsRedeeming(false);
       setRedeemResult({
         success: false,
+        errorCode: err?.code,
         message: err?.message || 'Failed to verify pass code. Please check code or contact support.'
       });
     }
@@ -1524,6 +1676,19 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        if (orderSuccess?.email && !redeemEmail) {
+                          setRedeemEmail(orderSuccess.email);
+                        }
+                        setActiveTab('redeem');
+                      }}
+                      className="min-h-[42px] px-4 rounded-xl btn-premium-primary text-xs font-bold text-white cursor-pointer flex items-center justify-center gap-1.5"
+                    >
+                      <Key className="w-3.5 h-3.5 text-[#00D9FF] shrink-0" />
+                      <span>Redeem Pass Code</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
                         setOrderSuccess(null);
                         setVerificationStatus(null);
                       }}
@@ -1550,81 +1715,266 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                 </div>
               </div>
 
-              <form onSubmit={handleRedeem} className="space-y-3">
+              <form onSubmit={handleRedeem} noValidate className="space-y-3.5">
                 <div>
-                  <label className="text-[11px] font-bold text-[#C9D1E0] block mb-1">
-                    Pass Activation Code <span className="text-rose-400">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={inputCode}
-                    onChange={(e) => setInputCode(formatActivationCodeInput(e.target.value))}
-                    placeholder="MRS-1M-XXXX-XXXX-XXXX"
-                    className="w-full min-h-[44px] px-3.5 py-3 bg-[#070C1E] border border-[#00D9FF]/35 rounded-lg text-sm font-mono uppercase tracking-wider text-white placeholder-[#C9D1E0]/45 focus:outline-none focus:border-[#00D9FF]"
-                  />
+                  <div className="flex items-center justify-between gap-2 mb-1.5 flex-wrap">
+                    <label htmlFor="mrs-redeem-code-input" className="text-[11px] font-bold text-[#C9D1E0]">
+                      Pass Activation Code <span className="text-rose-400">*</span>
+                    </label>
+                    {inputCode.trim().length > 0 && (
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-mono font-bold border ${
+                          isInputCodeValid
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-400/40'
+                            : 'bg-amber-500/10 text-amber-300 border-amber-400/30'
+                        }`}
+                      >
+                        {isInputCodeValid ? (
+                          <>
+                            <Check className="w-3 h-3 shrink-0" />
+                            <span>
+                              {detectedCodeDuration
+                                ? `Valid · ${detectedCodeDuration} Month${detectedCodeDuration > 1 ? 's' : ''} VIP`
+                                : 'Valid Pass Code'}
+                            </span>
+                          </>
+                        ) : (
+                          <span>Format: MRS-1M-XXXX-XXXX-XXXX</span>
+                        )}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="relative flex items-center">
+                    <input
+                      ref={redeemCodeInputRef}
+                      id="mrs-redeem-code-input"
+                      type="text"
+                      autoComplete="off"
+                      autoCapitalize="characters"
+                      spellCheck={false}
+                      disabled={isRedeeming || redeemReloadPending}
+                      value={inputCode}
+                      onChange={(e) => handleRedeemCodeChange(e.target.value)}
+                      placeholder="MRS-1M-XXXX-XXXX-XXXX"
+                      aria-invalid={Boolean(redeemCodeError)}
+                      className={`w-full min-h-[46px] pl-3.5 pr-24 py-3 bg-[#070C1E] border rounded-lg text-sm font-mono uppercase tracking-wider text-white placeholder-[#C9D1E0]/45 focus:outline-none disabled:opacity-60 transition-colors ${
+                        redeemCodeError
+                          ? 'border-rose-400/70 focus:border-rose-400'
+                          : isInputCodeValid
+                            ? 'border-emerald-400/60 focus:border-emerald-400'
+                            : 'border-[#00D9FF]/35 focus:border-[#00D9FF]'
+                      }`}
+                    />
+                    <div className="absolute right-1.5 flex items-center gap-1">
+                      {inputCode && !isRedeeming && !redeemReloadPending && (
+                        <button
+                          type="button"
+                          onClick={handleClearRedeemCode}
+                          aria-label="Clear activation code"
+                          title="Clear code"
+                          className="min-h-[34px] min-w-[34px] px-2 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-[#C9D1E0] hover:text-white flex items-center justify-center cursor-pointer transition-colors"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handlePasteRedeemCode}
+                        disabled={isRedeeming || redeemReloadPending || isPastingCode}
+                        aria-label="Paste code from clipboard"
+                        title="Paste code"
+                        className="min-h-[34px] px-2.5 rounded-md bg-[#00D9FF]/15 hover:bg-[#00D9FF]/25 border border-[#00D9FF]/35 text-[#00D9FF] text-[10px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50 transition-colors"
+                      >
+                        <ClipboardPaste className="w-3.5 h-3.5 shrink-0" />
+                        <span>Paste</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {redeemCodeError && (
+                    <p className="mt-1.5 text-[11px] text-rose-300 flex items-center gap-1.5">
+                      <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                      <span>{redeemCodeError}</span>
+                    </p>
+                  )}
                 </div>
 
                 <div>
-                  <label className="text-[11px] font-bold text-[#C9D1E0] block mb-1">
-                    Account Email <span className="text-[#C9D1E0]/50">(Optional — links &amp; extends existing plan)</span>
+                  <label htmlFor="mrs-redeem-email-input" className="text-[11px] font-bold text-[#C9D1E0] block mb-1.5">
+                    Account Email <span className="text-[#C9D1E0]/55">(Optional — links &amp; extends existing plan)</span>
                   </label>
                   <input
+                    id="mrs-redeem-email-input"
                     type="email"
+                    disabled={isRedeeming || redeemReloadPending}
                     value={redeemEmail}
-                    onChange={(e) => setRedeemEmail(e.target.value)}
+                    onChange={(e) => handleRedeemEmailChange(e.target.value)}
                     placeholder="you@gmail.com"
-                    className="w-full min-h-[44px] px-3.5 py-2.5 bg-[#070C1E] border border-[#00D9FF]/25 rounded-lg text-xs text-white placeholder-[#C9D1E0]/45 focus:outline-none focus:border-[#00D9FF]"
+                    aria-invalid={Boolean(redeemEmailError)}
+                    className={`w-full min-h-[44px] px-3.5 py-2.5 bg-[#070C1E] border rounded-lg text-xs text-white placeholder-[#C9D1E0]/45 focus:outline-none disabled:opacity-60 transition-colors ${
+                      redeemEmailError
+                        ? 'border-rose-400/70 focus:border-rose-400'
+                        : 'border-[#00D9FF]/25 focus:border-[#00D9FF]'
+                    }`}
                   />
+                  {redeemEmailError ? (
+                    <p className="mt-1.5 text-[11px] text-rose-300 flex items-center gap-1.5">
+                      <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                      <span>{redeemEmailError}</span>
+                    </p>
+                  ) : (
+                    <p className="mt-1 text-[10px] text-[#94A3B8]">
+                      Enter the email used at checkout to sync multi-device slots and stack extra months onto an active pass.
+                    </p>
+                  )}
                 </div>
 
                 {redeemResult && (
-                  <div className={`p-3 rounded-lg text-xs font-semibold border ${
-                    redeemResult.success 
-                      ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-300' 
-                      : 'bg-rose-500/15 border-rose-400/50 text-rose-200'
-                  }`}>
-                    {redeemResult.message}
+                  <div
+                    role={redeemResult.success ? 'status' : 'alert'}
+                    className={`p-3.5 rounded-xl text-xs border space-y-2 ${
+                      redeemResult.success
+                        ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-200'
+                        : 'bg-rose-500/15 border-rose-400/50 text-rose-200'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5">
+                      {redeemResult.success ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                      ) : (
+                        <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                      )}
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <p className="font-bold text-white">
+                          {redeemResult.success
+                            ? redeemResult.extended
+                              ? 'VIP Plan Extended Successfully!'
+                              : 'VIP Pass Activated!'
+                            : redeemResult.errorCode === 'DEVICE_LIMIT'
+                              ? '2-Device Limit Reached'
+                              : redeemResult.errorCode === 'TOO_MANY_ATTEMPTS'
+                                ? 'Too Many Failed Attempts'
+                                : redeemResult.errorCode === 'EXPIRED'
+                                  ? 'Activation Code Expired'
+                                  : redeemResult.errorCode === 'REVOKED'
+                                    ? 'Activation Code Disabled'
+                                    : 'Could Not Activate Code'}
+                        </p>
+                        <p className="leading-relaxed">{redeemResult.message}</p>
+
+                        {redeemResult.success && (
+                          <div className="pt-1 flex flex-wrap items-center gap-2 text-[10px] font-mono text-emerald-300">
+                            {redeemResult.planLabel && (
+                              <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/35">
+                                {redeemResult.planLabel}
+                              </span>
+                            )}
+                            {typeof redeemResult.devicesCount === 'number' && typeof redeemResult.deviceLimit === 'number' && (
+                              <span className="px-2 py-0.5 rounded bg-white/10 border border-white/15 text-white">
+                                Devices: {redeemResult.devicesCount}/{redeemResult.deviceLimit}
+                              </span>
+                            )}
+                            {redeemReloadPending && (
+                              <span className="inline-flex items-center gap-1 text-[#00D9FF]">
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                                Unlocking ad-free VIP mode...
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {!redeemResult.success && (redeemResult.errorCode === 'EXPIRED' || redeemResult.errorCode === 'INVALID_CODE') && (
+                      <div className="pt-1 flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('packages')}
+                          className="min-h-[34px] px-3 py-1 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                        >
+                          <Sparkles className="w-3 h-3 shrink-0" />
+                          <span>Get a New VIP Pass</span>
+                          <ArrowRight className="w-3 h-3 shrink-0" />
+                        </button>
+                      </div>
+                    )}
+
+                    {!redeemResult.success && (redeemResult.errorCode === 'DEVICE_LIMIT' || redeemResult.errorCode === 'ALREADY_USED') && (
+                      <p className="text-[11px] text-rose-100/90 pl-6">
+                        Tip: Open <strong>Account &amp; Devices</strong> from the menu on an already-linked device to remove an old device slot, or contact support below.
+                      </p>
+                    )}
                   </div>
                 )}
 
                 <button
                   type="submit"
-                  disabled={isRedeeming}
+                  disabled={isRedeeming || redeemReloadPending || !inputCode.trim()}
                   className="w-full min-h-[46px] px-4 rounded-xl btn-premium-primary disabled:opacity-50 text-white font-black text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2 active:scale-[0.99] cursor-pointer"
                 >
-                  {isRedeeming ? (
+                  {isRedeeming || redeemReloadPending ? (
                     <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                   ) : (
                     <Key className="w-4 h-4 shrink-0" />
                   )}
-                  <span>{isRedeeming ? 'Verifying Code...' : 'Activate Pass Now'}</span>
+                  <span>
+                    {redeemReloadPending
+                      ? 'VIP Unlocked! Applying Ad-Free Mode...'
+                      : isRedeeming
+                        ? 'Verifying Code...'
+                        : 'Activate Pass Now'}
+                  </span>
                 </button>
               </form>
 
               {/* Current Active Status Card */}
               {isVipActive && (
-                <div className="premium-card border-emerald-400/50 rounded-xl p-4 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-9 h-9 rounded-lg bg-emerald-500/20 text-emerald-400 border border-emerald-400/45 flex items-center justify-center shrink-0">
-                      <Check className="w-4 h-4 shrink-0" />
+                <div className="premium-card border-emerald-400/50 rounded-xl p-4 space-y-2">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-lg bg-emerald-500/20 text-emerald-400 border border-emerald-400/45 flex items-center justify-center shrink-0">
+                        <Check className="w-4 h-4 shrink-0" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-white">
+                          {cachedVipEntitlement?.planLabel || 'VIP Mode Active'}
+                        </p>
+                        <p className="text-[11px] font-mono tabular-nums text-emerald-400 font-bold mt-0.5">
+                          {vipCountdown.isTemporary
+                            ? `Real-Time Remaining: ${vipCountdown.formattedClock}`
+                            : adFreeState.expiryDate
+                              ? `Expires: ${new Date(adFreeState.expiryDate).toLocaleDateString()}`
+                              : 'Active'}
+                        </p>
+                        {cachedVipEntitlement?.email && (
+                          <p className="text-[10px] font-mono text-[#C9D1E0] truncate mt-0.5">
+                            Linked: {cachedVipEntitlement.email}
+                          </p>
+                        )}
+                      </div>
                     </div>
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-white">VIP Mode Active</p>
-                      <p className="text-[11px] font-mono tabular-nums text-emerald-400 font-bold mt-0.5">
-                        {vipCountdown.isTemporary
-                          ? `Real-Time Remaining: ${vipCountdown.formattedClock}`
-                          : adFreeState.expiryDate
-                            ? `Expires: ${new Date(adFreeState.expiryDate).toLocaleDateString()}`
-                            : 'Active'}
-                      </p>
-                    </div>
+                    <span className="text-[10px] font-mono tabular-nums font-extrabold px-2.5 py-1 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-400/45 shrink-0">
+                      {vipCountdown.isTemporary ? vipCountdown.formattedClock : 'PROTECTED'}
+                    </span>
                   </div>
-                  <span className="text-[10px] font-mono tabular-nums font-extrabold px-2.5 py-1 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-400/45 shrink-0">
-                    {vipCountdown.isTemporary ? vipCountdown.formattedClock : 'PROTECTED'}
-                  </span>
+                  {!vipCountdown.isTemporary && (
+                    <p className="text-[10px] text-[#94A3B8] pt-1 border-t border-white/10">
+                      Redeeming another code of the same plan with your linked email automatically extends this expiry date.
+                    </p>
+                  )}
                 </div>
               )}
+
+              <div className="pt-1 text-center">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('packages')}
+                  className="text-[11px] font-semibold text-[#00D9FF] hover:text-white underline-offset-4 hover:underline cursor-pointer"
+                >
+                  Don&apos;t have an activation code yet? Order a VIP Pass →
+                </button>
+              </div>
             </div>
           )}
 
