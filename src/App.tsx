@@ -27,7 +27,7 @@ import { CamelliaAutoDevModal } from './components/CamelliaAutoDevModal';
 import { MonthlyReportModal } from './components/MonthlyReportModal';
 import { AccountSupportModal } from './components/AccountSupportModal';
 import { LegalPolicyModal } from './components/LegalPolicyModal';
-import { getStoredAdFreeState, getDeviceId } from './lib/codes';
+import { getStoredAdFreeState, getDeviceId, parseVipDeepLink } from './lib/codes';
 import { 
   configure as configureMrsVip, 
   getLastOrderId,
@@ -592,6 +592,7 @@ export default function App() {
   const [isPremiumModalOpen, setIsPremiumModalOpen] = useState(false);
   const [premiumInitialMonths, setPremiumInitialMonths] = useState<1 | 2 | 6 | 12>(1);
   const [premiumInitialTab, setPremiumInitialTab] = useState<PremiumModalTab>('packages');
+  const [premiumInitialCode, setPremiumInitialCode] = useState('');
   const [premiumUpgradeContext, setPremiumUpgradeContext] = useState<
     'reward_expired' | 'plan_expired' | 'renewal_reminder' | 'default'
   >('default');
@@ -626,11 +627,13 @@ export default function App() {
       months: 1 | 2 | 6 | 12 = 1,
       context: 'reward_expired' | 'plan_expired' | 'renewal_reminder' | 'default' = 'default',
       source: ConversionFunnelSource = 'direct',
-      tab: PremiumModalTab = 'packages'
+      tab: PremiumModalTab = 'packages',
+      code?: string
     ) => {
       const normalizedSource = setLastConversionSource(source);
       setPremiumInitialMonths(months);
       setPremiumInitialTab(tab);
+      setPremiumInitialCode(typeof code === 'string' ? code : '');
       setPremiumUpgradeContext(context);
       setPremiumUpgradeSource(normalizedSource);
       trackGaEvent('vip_modal_opened', {
@@ -643,6 +646,83 @@ export default function App() {
     },
     []
   );
+
+  const handleClosePremiumModal = useCallback(() => {
+    setIsPremiumModalOpen(false);
+    setPremiumInitialCode('');
+    try {
+      if (typeof window === 'undefined' || !window.history?.replaceState) return;
+      const url = new URL(window.location.href);
+      let changed = false;
+      const modalParam = (url.searchParams.get('modal') || '').trim().toLowerCase();
+      if (modalParam === 'vip' || modalParam === 'premium') {
+        url.searchParams.delete('modal');
+        url.searchParams.delete('tab');
+        changed = true;
+      }
+      for (const key of ['vip', 'vipTab', 'vip_tab', 'code', 'vipCode', 'passCode', 'months']) {
+        if (url.searchParams.has(key)) {
+          url.searchParams.delete(key);
+          changed = true;
+        }
+      }
+      const lowerHash = (url.hash || '').trim().toLowerCase();
+      if (lowerHash.startsWith('#vip') || lowerHash === '#redeem' || lowerHash === '#redeem-vip' || lowerHash === '#perks') {
+        url.hash = '';
+        changed = true;
+      }
+      if (changed) {
+        window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+      }
+    } catch {
+      // ignore URL cleanup errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const syncFromUrl = () => {
+      const target = parseVipDeepLink(window.location.search, window.location.hash);
+      if (!target.shouldOpen) return;
+      openVipModal(
+        target.months || 1,
+        'default',
+        'direct',
+        target.tab,
+        target.code
+      );
+    };
+
+    const handleCustomOpenEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<{
+        tab?: PremiumModalTab;
+        months?: 1 | 2 | 6 | 12;
+        code?: string;
+        context?: 'reward_expired' | 'plan_expired' | 'renewal_reminder' | 'default';
+        source?: ConversionFunnelSource;
+      }>)?.detail;
+      const resolvedTab: PremiumModalTab =
+        detail?.tab || (detail?.code ? 'redeem' : 'packages');
+      openVipModal(
+        detail?.months || 1,
+        detail?.context || 'default',
+        detail?.source || 'direct',
+        resolvedTab,
+        detail?.code
+      );
+    };
+
+    syncFromUrl();
+    window.addEventListener('hashchange', syncFromUrl);
+    window.addEventListener('popstate', syncFromUrl);
+    window.addEventListener('mrs:open-vip-modal', handleCustomOpenEvent);
+    return () => {
+      window.removeEventListener('hashchange', syncFromUrl);
+      window.removeEventListener('popstate', syncFromUrl);
+      window.removeEventListener('mrs:open-vip-modal', handleCustomOpenEvent);
+    };
+  }, [openVipModal]);
   const [rewardPromptState, setRewardPromptState] = useState<{
     isOpen: boolean;
     reason: 'vip_channel' | 'major_match_finished';
@@ -1651,11 +1731,25 @@ export default function App() {
       {/* Premium / Ad-Free Modal */}
       <PremiumModal 
         isOpen={isPremiumModalOpen} 
-        onClose={() => setIsPremiumModalOpen(false)} 
+        onClose={handleClosePremiumModal} 
         adFreeState={adFreeState} 
         onStateChange={(newState) => setAdFreeState(newState)}
         initialMonths={premiumInitialMonths}
         initialTab={premiumInitialTab}
+        initialCode={premiumInitialCode}
+        onTabChange={(nextTab) => {
+          setPremiumInitialTab(nextTab);
+          try {
+            if (typeof window !== 'undefined' && window.history?.replaceState) {
+              const lowerHash = (window.location.hash || '').trim().toLowerCase();
+              if (lowerHash.startsWith('#vip') || lowerHash === '#redeem' || lowerHash === '#redeem-vip' || lowerHash === '#perks') {
+                const url = new URL(window.location.href);
+                url.hash = `#vip-${nextTab}`;
+                window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+              }
+            }
+          } catch {}
+        }}
         upgradeContext={premiumUpgradeContext}
         upgradeSource={premiumUpgradeSource}
       />
@@ -1764,7 +1858,7 @@ export default function App() {
         initialTab={accountInitialTab}
         adFreeState={adFreeState}
         onStateChange={(newState) => setAdFreeState(newState)}
-        onOpenPremiumModal={() => openVipModal(1, 'default', 'account_modal')}
+        onOpenPremiumModal={(tab) => openVipModal(1, 'default', 'account_modal', tab || 'packages')}
         onOpenLegalModal={handleOpenLegalModal}
         favoritesCount={favorites.length}
         watchHistoryCount={watchHistory.length}

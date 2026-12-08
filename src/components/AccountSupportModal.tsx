@@ -36,7 +36,7 @@ interface AccountSupportModalProps {
   initialTab?: 'account' | 'support';
   adFreeState: AdFreeState;
   onStateChange: (state: AdFreeState) => void;
-  onOpenPremiumModal: () => void;
+  onOpenPremiumModal: (tab?: 'packages' | 'redeem' | 'perks') => void;
   onOpenLegalModal: (tab?: 'terms' | 'dmca' | 'vip' | 'refund' | 'privacy' | 'security' | 'about') => void;
   favoritesCount: number;
   watchHistoryCount: number;
@@ -258,16 +258,28 @@ export const AccountSupportModal: React.FC<AccountSupportModalProps> = ({
                         </div>
                       </>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onClose();
-                          onOpenPremiumModal();
-                        }}
-                        className="min-h-[44px] px-4 rounded-xl bg-[#F5B301] text-[#0B0D12] font-black text-xs uppercase tracking-wider cursor-pointer"
-                      >
-                        Upgrade to VIP
-                      </button>
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            onOpenPremiumModal('redeem');
+                          }}
+                          className="min-h-[44px] px-3.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/20 text-white font-bold text-xs uppercase tracking-wider cursor-pointer"
+                        >
+                          Redeem Code
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            onOpenPremiumModal('packages');
+                          }}
+                          className="min-h-[44px] px-4 rounded-xl bg-[#F5B301] text-[#0B0D12] font-black text-xs uppercase tracking-wider cursor-pointer"
+                        >
+                          Upgrade to VIP
+                        </button>
+                      </div>
                     )}
                   </div>
                 </div>

@@ -207,12 +207,13 @@ export function issueDailyPassToken({ deviceId, deviceHash: explicitHash, day, a
   });
 }
 
-const fail = (status, code, message, friendlyCode = null) => ({
+const fail = (status, code, message, friendlyCode = null, meta = null) => ({
   ok: false,
   status,
   code,
   friendlyCode: friendlyCode || code.toUpperCase(),
   message,
+  ...(meta && typeof meta === 'object' ? meta : {}),
 });
 
 export function redeem({ code, deviceId }) {
@@ -234,8 +235,12 @@ export function redeem({ code, deviceId }) {
     if (!row || row.status === 'available') {
       return fail(404, 'invalid_code', 'This activation code is not valid.', 'INVALID_CODE');
     }
+    const rowPlan = PLANS[row.plan] || PLANS['1m'];
     if (row.status === 'revoked') {
-      return fail(403, 'revoked', 'This code has been disabled. Contact support.', 'REVOKED');
+      return fail(403, 'revoked', 'This code has been disabled. Contact support.', 'REVOKED', {
+        plan: row.plan,
+        planLabel: rowPlan?.label,
+      });
     }
 
     if (row.status === 'issued') {
@@ -249,7 +254,11 @@ export function redeem({ code, deviceId }) {
 
     // already redeemed
     if (isTimestampExpired(row.expires_at)) {
-      return fail(410, 'expired', 'This pass has expired. Get a new VIP Pass to continue.', 'EXPIRED');
+      return fail(410, 'expired', 'This pass has expired. Get a new VIP Pass to continue.', 'EXPIRED', {
+        expiredAt: row.expires_at,
+        plan: row.plan,
+        planLabel: rowPlan?.label,
+      });
     }
     if (!row.device_id) {
       run('UPDATE codes SET device_id=? WHERE id=?', deviceId, row.id);
@@ -257,7 +266,12 @@ export function redeem({ code, deviceId }) {
       return { ok: true, ...entitlement({ ...row, device_id: deviceId }, deviceId) };
     }
     if (row.device_id !== deviceId) {
-      return fail(409, 'device_mismatch', 'This code is already active on another device. Contact support to move it.', 'DEVICE_LIMIT');
+      return fail(409, 'device_mismatch', 'This code is already active on another device. Contact support to move it.', 'DEVICE_LIMIT', {
+        deviceLimit: 1,
+        devicesCount: 1,
+        plan: row.plan,
+        planLabel: rowPlan?.label,
+      });
     }
     return { ok: true, ...entitlement(row, deviceId) };
   });
@@ -293,8 +307,12 @@ export function activatePass({ code, email, deviceId, deviceLabel = 'Web Browser
     if (!row || row.status === 'available') {
       return fail(404, 'INVALID_CODE', 'This activation code is invalid.');
     }
+    const rowPlan = PLANS[row.plan] || PLANS['1m'];
     if (row.status === 'revoked') {
-      return fail(403, 'REVOKED', 'This activation code has been revoked.');
+      return fail(403, 'REVOKED', 'This activation code has been revoked.', 'REVOKED', {
+        plan: row.plan,
+        planLabel: rowPlan?.label,
+      });
     }
 
     const order = row.order_id ? get('SELECT email, customer_name FROM orders WHERE id=?', row.order_id) : null;
@@ -408,14 +426,22 @@ export function activatePass({ code, email, deviceId, deviceLabel = 'Web Browser
 
     const effectiveExpiresAt = ent?.ends_at || row.expires_at;
     if (!effectiveExpiresAt || isTimestampExpired(effectiveExpiresAt)) {
-      return fail(410, 'EXPIRED', 'This VIP Pass has expired. Renew your plan to continue.');
+      return fail(410, 'EXPIRED', 'This VIP Pass has expired. Renew your plan to continue.', 'EXPIRED', {
+        expiredAt: effectiveExpiresAt || null,
+        plan: row.plan,
+        planLabel: plan.label,
+      });
     }
 
     if (ent) {
       if (ownerEmail) {
         const expectedUser = get('SELECT email FROM users WHERE id=?', ent.user_id);
         if (expectedUser?.email && expectedUser.email !== ownerEmail) {
-          return fail(409, 'ALREADY_USED', 'This activation code has already been redeemed by another account.');
+          return fail(409, 'ALREADY_USED', 'This activation code has already been redeemed by another account.', 'ALREADY_USED', {
+            plan: row.plan,
+            planLabel: plan.label,
+            deviceLimit: ent.device_limit || config.defaultDeviceLimit,
+          });
         }
       }
 
@@ -427,7 +453,18 @@ export function activatePass({ code, email, deviceId, deviceLabel = 'Web Browser
       const limit = ent.device_limit || config.defaultDeviceLimit;
 
       if (!existingDev && allDevs.length >= limit) {
-        return fail(409, 'DEVICE_LIMIT', `Device limit (${limit}) reached for this VIP Pass. Remove a device from your Account page to connect this one.`);
+        return fail(
+          409,
+          'DEVICE_LIMIT',
+          `Device limit (${limit}) reached for this VIP Pass. Remove a device from your Account page to connect this one.`,
+          'DEVICE_LIMIT',
+          {
+            deviceLimit: limit,
+            devicesCount: allDevs.length,
+            plan: row.plan,
+            planLabel: plan.label,
+          }
+        );
       }
 
       if (!existingDev) {
@@ -462,7 +499,12 @@ export function activatePass({ code, email, deviceId, deviceLabel = 'Web Browser
 
     // Legacy single-device redeemed code with no entitlement row
     if (row.device_id && row.device_id !== deviceId) {
-      return fail(409, 'ALREADY_USED', 'This activation code has already been redeemed on another device.');
+      return fail(409, 'ALREADY_USED', 'This activation code has already been redeemed on another device.', 'ALREADY_USED', {
+        deviceLimit: 1,
+        devicesCount: 1,
+        plan: row.plan,
+        planLabel: plan.label,
+      });
     }
     if (!row.device_id) {
       run('UPDATE codes SET device_id=? WHERE id=?', deviceId, row.id);

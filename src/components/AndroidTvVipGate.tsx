@@ -124,7 +124,25 @@ export const AndroidTvVipGate: React.FC<AndroidTvVipGateProps> = ({ onActivated 
           finalizeVipActivationReload(res.state!.expiryDate);
         }, 500);
       } else {
-        setErrorMessage(res.message || 'Invalid VIP Pass code. Please verify your code and try again.');
+        const details = res.errorDetails;
+        const suffixParts: string[] = [];
+        if (typeof res.deviceLimit === 'number') {
+          suffixParts.push(
+            typeof res.devicesCount === 'number'
+              ? `Devices: ${res.devicesCount}/${res.deviceLimit}`
+              : `Limit: ${res.deviceLimit} devices`
+          );
+        }
+        if (res.expiredAtFormatted) {
+          suffixParts.push(`Expired: ${res.expiredAtFormatted}`);
+        }
+        if (typeof res.retryAfterSeconds === 'number' && res.retryAfterSeconds > 0) {
+          suffixParts.push(`Retry in ${res.retryAfterSeconds}s`);
+        }
+        const headline = details?.title ? `${details.title}: ` : '';
+        const body = res.message || details?.hint || 'Invalid VIP Pass code. Please verify your code and try again.';
+        const suffix = suffixParts.length > 0 ? ` (${suffixParts.join(' · ')})` : '';
+        setErrorMessage(`${headline}${body}${suffix}`);
       }
     } catch (err: any) {
       setErrorMessage(err?.message || 'Network error verifying VIP pass code. Please try again.');

@@ -6,7 +6,16 @@ import {
   Upload, Image as ImageIcon, FileText, Trash2, Loader2, AlertCircle, Clock, Radio,
   ClipboardPaste, Sparkles
 } from 'lucide-react';
-import { activateAdFreeCode, isValidCodeFormat, parseDurationFromCode, type ActivateCodeResult } from '../lib/codes';
+import {
+  activateAdFreeCode,
+  buildActivateCodeErrorDetails,
+  isValidCodeFormat,
+  parseDurationFromCode,
+  parseVipDeepLink,
+  type ActivateCodeErrorDetails,
+  type ActivateCodeResult,
+  type VipDeepLinkTarget,
+} from '../lib/codes';
 import { 
   submitOrder, 
   waitForVerification, 
@@ -36,6 +45,8 @@ import {
   type ConversionFunnelSource,
 } from '../lib/analytics';
 
+export { parseVipDeepLink, type VipDeepLinkTarget };
+
 export type PremiumModalTab = 'packages' | 'redeem' | 'perks';
 
 interface PremiumModalProps {
@@ -45,79 +56,46 @@ interface PremiumModalProps {
   onStateChange: (newState: AdFreeState) => void;
   initialMonths?: 1 | 2 | 6 | 12;
   initialTab?: PremiumModalTab;
+  initialCode?: string;
+  onTabChange?: (tab: PremiumModalTab) => void;
   upgradeContext?: 'reward_expired' | 'plan_expired' | 'renewal_reminder' | 'default';
   upgradeSource?: ConversionFunnelSource;
 }
 
-interface StructuredRedeemErrorMeta {
-  title: string;
-  hint?: string;
+interface StructuredRedeemErrorMeta extends ActivateCodeErrorDetails {
   showPackagesCta?: boolean;
   showSupportCta?: boolean;
 }
 
-function getStructuredRedeemErrorMeta(result: ActivateCodeResult): StructuredRedeemErrorMeta {
-  switch (result.activationStatus) {
-    case 'device_limit':
-      return {
-        title: 'Device Limit Reached',
-        hint: 'Open Account & Devices from the menu on a previously linked device to remove an old slot, or message support to reset.',
-        showSupportCta: true,
-      };
-    case 'already_used':
-      return {
-        title: 'Activation Code Already Redeemed',
-        hint: 'If this code belongs to your email, verify you entered the matching email above or check Account & Devices.',
-        showSupportCta: true,
-      };
-    case 'rate_limited':
-      return {
-        title: 'Too Many Failed Attempts',
-        hint: result.retryAfterSeconds
-          ? `Verification is temporarily paused for ${result.retryAfterSeconds}s to protect your pass code.`
-          : 'Please wait a few minutes before trying another code.',
-      };
-    case 'expired':
-      return {
-        title: 'Activation Code Expired',
-        hint: 'This pass has reached its expiration date. Choose a new VIP Pass plan below to continue ad-free streaming.',
-        showPackagesCta: true,
-      };
-    case 'revoked':
-      return {
-        title: 'Activation Code Disabled',
-        hint: 'This code is currently disabled or revoked. Contact admin support with your payment order details.',
-        showSupportCta: true,
-      };
-    case 'invalid_format':
-      return {
-        title: 'Invalid Code Format',
-        hint: 'Use the full format sent to your email (e.g. MRS-1M-XXXX-XXXX-XXXX or your 10-12 digit legacy pass code).',
-      };
-    case 'invalid_code':
-      return {
-        title: 'Activation Code Not Found',
-        hint: 'Double-check every character in your email (or spam folder), or purchase a new VIP Pass if you do not have one yet.',
-        showPackagesCta: true,
-        showSupportCta: true,
-      };
-    case 'invalid_email':
-      return {
-        title: 'Invalid Account Email',
-        hint: 'Enter a valid email address or leave the email box blank to activate without account linking.',
-      };
-    case 'network_error':
-      return {
-        title: 'Connection Unavailable',
-        hint: 'Unable to reach the verification server right now. Check your internet connection and try again.',
-      };
-    default:
-      return {
-        title: 'Could Not Activate Code',
-        hint: 'Verify your code and try again, or contact support if your order was recently confirmed.',
-        showSupportCta: true,
-      };
-  }
+function getStructuredRedeemErrorMeta(
+  result: ActivateCodeResult,
+  liveCooldownSeconds = 0
+): StructuredRedeemErrorMeta {
+  const effectiveRetryAfter =
+    liveCooldownSeconds > 0 ? liveCooldownSeconds : result.retryAfterSeconds;
+  const details =
+    result.errorDetails && !(liveCooldownSeconds > 0 && result.activationStatus === 'rate_limited')
+      ? result.errorDetails
+      : buildActivateCodeErrorDetails({
+          activationStatus: result.activationStatus,
+          status: result.status,
+          retryAfterSeconds: effectiveRetryAfter,
+          deviceLimit: result.deviceLimit,
+          devicesCount: result.devicesCount,
+          expiredAt: result.expiredAt,
+          expiredAtFormatted: result.expiredAtFormatted,
+          plan: result.plan,
+          planLabel: result.planLabel,
+        });
+
+  return {
+    ...details,
+    retryAfterSeconds: effectiveRetryAfter,
+    showPackagesCta: details.suggestedAction === 'buy_vip',
+    showSupportCta:
+      details.suggestedAction === 'contact_support' ||
+      details.suggestedAction === 'manage_devices',
+  };
 }
 
 export const PremiumModal: React.FC<PremiumModalProps> = ({ 
@@ -127,11 +105,13 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
   onStateChange,
   initialMonths,
   initialTab,
+  initialCode,
+  onTabChange,
   upgradeContext = 'default',
   upgradeSource,
 }) => {
   const effectiveSource: ConversionFunnelSource = upgradeSource || getLastConversionSource();
-  const [activeTab, setActiveTab] = useState<PremiumModalTab>(initialTab || 'packages');
+  const [activeTab, setActiveTab] = useState<PremiumModalTab>(initialTab || (initialCode ? 'redeem' : 'packages'));
   const [currencyTab, setCurrencyTab] = useState<'bd' | 'intl'>('bd');
   const [selectedMonths, setSelectedMonths] = useState<1 | 2 | 6 | 12>(initialMonths || 1);
   const [paymentChannel, setPaymentChannel] = useState<'bkash' | 'nagad' | 'binance' | 'skrill' | 'payoneer' | 'email'>('bkash');
@@ -164,7 +144,7 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
   const [captchaResetKey, setCaptchaResetKey] = useState(0);
 
   // Redeem Code State
-  const [inputCode, setInputCode] = useState('');
+  const [inputCode, setInputCode] = useState(initialCode ? formatActivationCodeInput(initialCode) : '');
   const [redeemEmail, setRedeemEmail] = useState('');
   const [redeemCodeError, setRedeemCodeError] = useState('');
   const [redeemEmailError, setRedeemEmailError] = useState('');
@@ -172,6 +152,7 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
   const [isRedeeming, setIsRedeeming] = useState(false);
   const [redeemReloadPending, setRedeemReloadPending] = useState(false);
   const [redeemResult, setRedeemResult] = useState<ActivateCodeResult | null>(null);
+  const [cooldownSecondsLeft, setCooldownSecondsLeft] = useState(0);
   const redeemReloadTimerRef = useRef<number | null>(null);
   const redeemCodeInputRef = useRef<HTMLInputElement>(null);
 
@@ -191,16 +172,29 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
+    if (initialCode && initialCode.trim()) {
+      setInputCode(formatActivationCodeInput(initialCode));
+    }
     if (initialTab) {
       setActiveTab(initialTab);
       if (initialMonths) {
         setSelectedMonths(initialMonths);
       }
+    } else if (initialCode && initialCode.trim()) {
+      setActiveTab('redeem');
     } else if (initialMonths) {
       setSelectedMonths(initialMonths);
       setActiveTab('packages');
     }
-  }, [isOpen, initialMonths, initialTab]);
+  }, [isOpen, initialMonths, initialTab, initialCode]);
+
+  useEffect(() => {
+    if (cooldownSecondsLeft <= 0) return;
+    const timer = window.setInterval(() => {
+      setCooldownSecondsLeft((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [cooldownSecondsLeft]);
 
   useEffect(() => {
     if (isOpen) {
@@ -209,6 +203,7 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
       setRedeemCodeError('');
       setRedeemEmailError('');
       setRedeemReloadPending(false);
+      setCooldownSecondsLeft(0);
       setWebsiteUrl('');
       setCaptchaToken('');
       const cached = getCachedEntitlement();
@@ -274,6 +269,11 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
   }, []);
 
   if (!isOpen) return null;
+
+  const handleSelectTab = (tab: PremiumModalTab) => {
+    setActiveTab(tab);
+    onTabChange?.(tab);
+  };
 
   // Handle Payment Document / Screenshot Upload (JPG, PNG, WebP, or PDF)
   const handleImageFile = (file: File) => {
@@ -711,7 +711,7 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
 
   const handleRedeem = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isRedeeming || redeemReloadPending) return;
+    if (isRedeeming || redeemReloadPending || cooldownSecondsLeft > 0) return;
 
     const trimmedCode = inputCode.trim();
     const trimmedEmail = redeemEmail.trim();
@@ -743,6 +743,7 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
       setIsRedeeming(false);
 
       if (res.success && res.state) {
+        setCooldownSecondsLeft(0);
         setRedeemResult(res);
         trackGaEvent('vip_code_activated', {
           duration_months: res.durationMonths || res.state.durationMonths || detectedCodeDuration || selectedMonths,
@@ -765,17 +766,35 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
         ) {
           setRedeemCodeError(res.fields?.code || res.message);
         }
+        if (typeof res.retryAfterSeconds === 'number' && res.retryAfterSeconds > 0) {
+          setCooldownSecondsLeft(res.retryAfterSeconds);
+        }
         setRedeemResult(res);
       }
     } catch (err: any) {
       setIsRedeeming(false);
+      const activationStatus = err?.code === 'network' ? 'network_error' : 'error';
+      const retryAfterSeconds =
+        typeof err?.retryAfterSeconds === 'number' && err.retryAfterSeconds > 0
+          ? err.retryAfterSeconds
+          : undefined;
+      if (retryAfterSeconds) {
+        setCooldownSecondsLeft(retryAfterSeconds);
+      }
       setRedeemResult({
         success: false,
-        activationStatus: err?.code === 'network' ? 'network_error' : 'error',
+        activationStatus,
         errorCode: err?.code,
+        friendlyCode: err?.friendlyCode,
         status: err?.status,
+        retryAfterSeconds,
         fields: err?.fields || null,
-        message: err?.message || 'Failed to verify pass code. Please check code or contact support.'
+        message: err?.message || 'Failed to verify pass code. Please check code or contact support.',
+        errorDetails: buildActivateCodeErrorDetails({
+          activationStatus,
+          status: err?.status,
+          retryAfterSeconds,
+        }),
       });
     }
   };
@@ -816,7 +835,7 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
         <div className="flex border-b border-[#00D9FF]/20 bg-[#070C1E] p-1.5 gap-1.5 text-xs font-bold">
           <button
             type="button"
-            onClick={() => setActiveTab('packages')}
+            onClick={() => handleSelectTab('packages')}
             className={`flex-1 min-h-[42px] px-3 rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
               activeTab === 'packages'
                 ? 'btn-premium-gold text-white font-extrabold'
@@ -828,7 +847,7 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('redeem')}
+            onClick={() => handleSelectTab('redeem')}
             className={`flex-1 min-h-[42px] px-3 rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
               activeTab === 'redeem'
                 ? 'btn-premium-primary text-white font-extrabold'
@@ -840,7 +859,7 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('perks')}
+            onClick={() => handleSelectTab('perks')}
             className={`flex-1 min-h-[42px] px-3 rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
               activeTab === 'perks'
                 ? 'btn-premium-purple text-white font-extrabold'
@@ -1548,7 +1567,7 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                           type="button"
                           onClick={() => {
                             setRedeemEmail(orderSuccess.email || '');
-                            setActiveTab('redeem');
+                            handleSelectTab('redeem');
                           }}
                           className="min-h-[44px] px-6 rounded-xl btn-premium-primary text-white font-black text-xs uppercase tracking-wider flex items-center gap-2 cursor-pointer shadow-[0_0_16px_rgba(0,217,255,0.35)]"
                         >
@@ -1735,7 +1754,7 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                         if (orderSuccess?.email && !redeemEmail) {
                           setRedeemEmail(orderSuccess.email);
                         }
-                        setActiveTab('redeem');
+                        handleSelectTab('redeem');
                       }}
                       className="min-h-[42px] px-4 rounded-xl btn-premium-primary text-xs font-bold text-white cursor-pointer flex items-center justify-center gap-1.5"
                     >
@@ -1887,7 +1906,13 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                 </div>
 
                 {redeemResult && (() => {
-                  const errMeta = !redeemResult.success ? getStructuredRedeemErrorMeta(redeemResult) : null;
+                  const errMeta = !redeemResult.success
+                    ? getStructuredRedeemErrorMeta(redeemResult, cooldownSecondsLeft)
+                    : null;
+                  const waitSeconds =
+                    cooldownSecondsLeft > 0
+                      ? cooldownSecondsLeft
+                      : redeemResult.retryAfterSeconds;
                   const supportWaHref = `https://wa.me/${supportMeta.whatsapp.replace(/[^\d]/g, '') || '8801810853282'}`;
                   return (
                     <div
@@ -1918,9 +1943,9 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                                 {redeemResult.daysRemaining}d left
                               </span>
                             )}
-                            {!redeemResult.success && redeemResult.retryAfterSeconds && (
+                            {!redeemResult.success && typeof waitSeconds === 'number' && waitSeconds > 0 && (
                               <span className="px-2 py-0.5 rounded bg-rose-500/25 border border-rose-400/40 text-rose-200 text-[10px] font-mono tabular-nums font-bold">
-                                Wait {redeemResult.retryAfterSeconds}s
+                                Wait {waitSeconds}s
                               </span>
                             )}
                           </div>
@@ -1931,6 +1956,32 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                             <p className="text-[11px] text-rose-100/85 leading-relaxed">
                               {errMeta.hint}
                             </p>
+                          )}
+
+                          {!redeemResult.success && errMeta && (
+                            (typeof errMeta.deviceLimit === 'number' ||
+                              errMeta.expiredAtFormatted ||
+                              errMeta.planLabel) && (
+                              <div className="pt-1 flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-rose-100">
+                                {errMeta.planLabel && (
+                                  <span className="px-2 py-0.5 rounded bg-white/10 border border-white/15 font-bold">
+                                    {errMeta.planLabel}
+                                  </span>
+                                )}
+                                {errMeta.expiredAtFormatted && (
+                                  <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/35 text-amber-200">
+                                    Expired {errMeta.expiredAtFormatted}
+                                  </span>
+                                )}
+                                {typeof errMeta.deviceLimit === 'number' && (
+                                  <span className="px-2 py-0.5 rounded bg-white/10 border border-white/15">
+                                    {typeof errMeta.devicesCount === 'number'
+                                      ? `Devices ${errMeta.devicesCount}/${errMeta.deviceLimit}`
+                                      : `${errMeta.deviceLimit}-Device Limit`}
+                                  </span>
+                                )}
+                              </div>
+                            )
                           )}
 
                           {redeemResult.success && (
@@ -1967,12 +2018,12 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                         </div>
                       </div>
 
-                      {!redeemResult.success && (errMeta?.showPackagesCta || errMeta?.showSupportCta) && (
+                      {!redeemResult.success && (errMeta?.showPackagesCta || errMeta?.showSupportCta || errMeta?.suggestedAction === 'retry') && (
                         <div className="pt-1 pl-6 flex flex-wrap gap-2">
                           {errMeta.showPackagesCta && (
                             <button
                               type="button"
-                              onClick={() => setActiveTab('packages')}
+                              onClick={() => handleSelectTab('packages')}
                               className="min-h-[34px] px-3 py-1 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
                             >
                               <Sparkles className="w-3 h-3 shrink-0" />
@@ -1992,6 +2043,18 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                               <ExternalLink className="w-3 h-3 shrink-0" />
                             </a>
                           )}
+                          {errMeta.suggestedAction === 'retry' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRedeemResult(null);
+                                redeemCodeInputRef.current?.focus();
+                              }}
+                              className="min-h-[34px] px-3 py-1 rounded-lg bg-white/10 hover:bg-white/15 border border-white/20 text-white text-[11px] font-bold cursor-pointer"
+                            >
+                              Try Again
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>
@@ -2000,7 +2063,7 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
 
                 <button
                   type="submit"
-                  disabled={isRedeeming || redeemReloadPending || !inputCode.trim()}
+                  disabled={isRedeeming || redeemReloadPending || !inputCode.trim() || cooldownSecondsLeft > 0}
                   className="w-full min-h-[46px] px-4 rounded-xl btn-premium-primary disabled:opacity-50 text-white font-black text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2 active:scale-[0.99] cursor-pointer"
                 >
                   {isRedeeming || redeemReloadPending ? (
@@ -2011,9 +2074,11 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                   <span>
                     {redeemReloadPending
                       ? 'VIP Unlocked! Applying Ad-Free Mode...'
-                      : isRedeeming
-                        ? 'Verifying Code...'
-                        : 'Activate Pass Now'}
+                      : cooldownSecondsLeft > 0
+                        ? `Try Again in ${cooldownSecondsLeft}s`
+                        : isRedeeming
+                          ? 'Verifying Code...'
+                          : 'Activate Pass Now'}
                   </span>
                 </button>
               </form>
@@ -2035,7 +2100,7 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                             ? `Real-Time Remaining: ${vipCountdown.formattedClock}`
                             : adFreeState.expiryDate
                               ? `Expires: ${new Date(adFreeState.expiryDate).toLocaleDateString()}`
-                              : 'Active'}
+                              : 'Active Session'}
                         </p>
                         {cachedVipEntitlement?.email && (
                           <p className="text-[10px] font-mono text-[#C9D1E0] truncate mt-0.5">
@@ -2059,7 +2124,7 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
               <div className="pt-1 text-center">
                 <button
                   type="button"
-                  onClick={() => setActiveTab('packages')}
+                  onClick={() => handleSelectTab('packages')}
                   className="text-[11px] font-semibold text-[#00D9FF] hover:text-white underline-offset-4 hover:underline cursor-pointer"
                 >
                   Don&apos;t have an activation code yet? Order a VIP Pass →

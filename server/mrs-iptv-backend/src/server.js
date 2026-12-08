@@ -301,11 +301,32 @@ export function createApp() {
     const lockKey = `${getTrustedClientIp(req)}:redeem`;
     const lock = checkActivationLockout(lockKey);
     if (lock.blocked) {
-      return res.status(429).json({ error: { code: 'TOO_MANY_ATTEMPTS', message: `Too many failed attempts. Try again in ${lock.retryAfterSeconds}s.` } });
+      res.set('Retry-After', String(lock.retryAfterSeconds));
+      return res.status(429).json({
+        error: {
+          code: 'TOO_MANY_ATTEMPTS',
+          friendlyCode: 'TOO_MANY_ATTEMPTS',
+          retryAfterSeconds: lock.retryAfterSeconds,
+          message: `Too many failed attempts. Try again in ${lock.retryAfterSeconds}s.`,
+        },
+      });
     }
     const r = redeem({ code: req.body?.code, deviceId: req.body?.deviceId });
     recordActivationAttempt(lockKey, r.ok);
-    if (!r.ok) return res.status(r.status).json({ error: { code: r.code, friendlyCode: r.friendlyCode, message: r.message } });
+    if (!r.ok) {
+      return res.status(r.status).json({
+        error: {
+          code: r.code,
+          friendlyCode: r.friendlyCode,
+          message: r.message,
+          ...(r.deviceLimit !== undefined ? { deviceLimit: r.deviceLimit } : {}),
+          ...(r.devicesCount !== undefined ? { devicesCount: r.devicesCount } : {}),
+          ...(r.expiredAt !== undefined ? { expiredAt: r.expiredAt } : {}),
+          ...(r.plan !== undefined ? { plan: r.plan } : {}),
+          ...(r.planLabel !== undefined ? { planLabel: r.planLabel } : {}),
+        },
+      });
+    }
     const { ok, ...rest } = r;
     res.json(rest);
   });
@@ -314,7 +335,16 @@ export function createApp() {
     const lockKey = `${getTrustedClientIp(req)}:${String(req.body?.email || '').toLowerCase()}`;
     const lock = checkActivationLockout(lockKey);
     if (lock.blocked) {
-      return res.status(429).json({ ok: false, error: { code: 'TOO_MANY_ATTEMPTS', message: `Too many failed code attempts. Try again in ${lock.retryAfterSeconds}s.` } });
+      res.set('Retry-After', String(lock.retryAfterSeconds));
+      return res.status(429).json({
+        ok: false,
+        error: {
+          code: 'TOO_MANY_ATTEMPTS',
+          friendlyCode: 'TOO_MANY_ATTEMPTS',
+          retryAfterSeconds: lock.retryAfterSeconds,
+          message: `Too many failed code attempts. Try again in ${lock.retryAfterSeconds}s.`,
+        },
+      });
     }
     const r = activatePass({
       code: req.body?.code,
@@ -323,7 +353,21 @@ export function createApp() {
       deviceLabel: req.body?.deviceLabel || req.get('user-agent')?.slice(0, 48),
     });
     recordActivationAttempt(lockKey, r.ok);
-    if (!r.ok) return res.status(r.status).json({ ok: false, error: { code: r.code, message: r.message } });
+    if (!r.ok) {
+      return res.status(r.status).json({
+        ok: false,
+        error: {
+          code: r.code,
+          friendlyCode: r.friendlyCode,
+          message: r.message,
+          ...(r.deviceLimit !== undefined ? { deviceLimit: r.deviceLimit } : {}),
+          ...(r.devicesCount !== undefined ? { devicesCount: r.devicesCount } : {}),
+          ...(r.expiredAt !== undefined ? { expiredAt: r.expiredAt } : {}),
+          ...(r.plan !== undefined ? { plan: r.plan } : {}),
+          ...(r.planLabel !== undefined ? { planLabel: r.planLabel } : {}),
+        },
+      });
+    }
     res.json({ ok: true, data: r, ...r });
   });
 

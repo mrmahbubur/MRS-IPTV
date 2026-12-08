@@ -7778,3 +7778,202 @@ test('58. Expanded ActivateCodeResult metadata, structured redemption error mapp
   }
 });
 
+test('59. Detailed activation error mapping (device limits, expired codes, rate limits + Retry-After) and PremiumModal deep-linking', async () => {
+  const {
+    activateAdFreeCode,
+    buildActivateCodeErrorDetails,
+    parseVipDeepLink,
+  } = await import('../src/lib/codes.js');
+
+  // 1. Verify parseVipDeepLink across query params & hash fragments
+  assert.deepEqual(parseVipDeepLink('', ''), { shouldOpen: false, tab: 'packages' });
+  assert.deepEqual(parseVipDeepLink('?vipTab=redeem', ''), {
+    shouldOpen: true,
+    tab: 'redeem',
+  });
+  assert.deepEqual(parseVipDeepLink('?vip=perks', ''), {
+    shouldOpen: true,
+    tab: 'perks',
+  });
+  assert.deepEqual(parseVipDeepLink('?modal=vip&tab=activate', ''), {
+    shouldOpen: true,
+    tab: 'redeem',
+  });
+  assert.deepEqual(parseVipDeepLink('?code=MRS-6M-AB23-CD45-EF67&months=6', ''), {
+    shouldOpen: true,
+    tab: 'redeem',
+    code: 'MRS-6M-AB23-CD45-EF67',
+    months: 6,
+  });
+  assert.deepEqual(parseVipDeepLink('', '#vip-redeem'), {
+    shouldOpen: true,
+    tab: 'redeem',
+  });
+  assert.deepEqual(parseVipDeepLink('', '#vip/perks'), {
+    shouldOpen: true,
+    tab: 'perks',
+  });
+  assert.deepEqual(parseVipDeepLink('', '#vip'), {
+    shouldOpen: true,
+    tab: 'packages',
+  });
+
+  // 2. Verify buildActivateCodeErrorDetails helper
+  const expiredDetails = buildActivateCodeErrorDetails({
+    activationStatus: 'expired',
+    status: 410,
+    expiredAt: '2026-01-15T12:00:00.000Z',
+    plan: '6m',
+    planLabel: '6 Months',
+  });
+  assert.equal(expiredDetails.category, 'expired');
+  assert.equal(expiredDetails.suggestedAction, 'buy_vip');
+  assert.equal(expiredDetails.planLabel, '6 Months');
+  assert.ok(expiredDetails.expiredAtFormatted);
+  assert.ok(expiredDetails.hint.includes('6 Months'));
+
+  const devDetails = buildActivateCodeErrorDetails({
+    activationStatus: 'device_limit',
+    status: 409,
+    deviceLimit: 2,
+    devicesCount: 2,
+  });
+  assert.equal(devDetails.category, 'device_limit');
+  assert.equal(devDetails.suggestedAction, 'manage_devices');
+  assert.equal(devDetails.title, '2-Device Limit Reached');
+
+  const rateDetails = buildActivateCodeErrorDetails({
+    activationStatus: 'rate_limited',
+    status: 429,
+    retryAfterSeconds: 75,
+  });
+  assert.equal(rateDetails.category, 'rate_limited');
+  assert.equal(rateDetails.suggestedAction, 'wait_cooldown');
+  assert.ok(rateDetails.hint.includes('75s'));
+
+  // 3. Verify activateAdFreeCode parses Retry-After headers, expiredAt, plan, deviceLimit & devicesCount
+  const prevFetch = (globalThis as any).fetch;
+  const prevLs = (globalThis as any).localStorage;
+  const prevSs = (globalThis as any).sessionStorage;
+  const ls = new Map<string, string>();
+  const ss = new Map<string, string>();
+
+  try {
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => (ls.has(k) ? ls.get(k)! : null),
+      setItem: (k: string, v: string) => ls.set(k, String(v)),
+      removeItem: (k: string) => ls.delete(k),
+    };
+    (globalThis as any).sessionStorage = {
+      getItem: (k: string) => (ss.has(k) ? ss.get(k)! : null),
+      setItem: (k: string, v: string) => ss.set(k, String(v)),
+      removeItem: (k: string) => ss.delete(k),
+    };
+
+    (globalThis as any).fetch = async () => ({
+      ok: false,
+      status: 410,
+      headers: new Headers(),
+      json: async () => ({
+        ok: false,
+        error: {
+          code: 'EXPIRED',
+          friendlyCode: 'EXPIRED',
+          message: 'Activation code has expired.',
+          expiredAt: '2026-01-15T12:00:00.000Z',
+          plan: '6m',
+          planLabel: '6 Months',
+        },
+      }),
+    });
+    const expRes = await activateAdFreeCode('MRS-6M-AB23-CD45-EF67');
+    assert.equal(expRes.success, false);
+    assert.equal(expRes.activationStatus, 'expired');
+    assert.equal(expRes.friendlyCode, 'EXPIRED');
+    assert.equal(expRes.expiredAt, '2026-01-15T12:00:00.000Z');
+    assert.ok(expRes.expiredAtFormatted);
+    assert.equal(expRes.planLabel, '6 Months');
+    assert.equal(expRes.errorDetails?.category, 'expired');
+    assert.equal(expRes.errorDetails?.suggestedAction, 'buy_vip');
+
+    (globalThis as any).fetch = async () => ({
+      ok: false,
+      status: 409,
+      headers: new Headers(),
+      json: async () => ({
+        ok: false,
+        error: {
+          code: 'DEVICE_LIMIT',
+          friendlyCode: 'DEVICE_LIMIT',
+          message: 'Device limit reached.',
+          deviceLimit: 2,
+          devicesCount: 2,
+          plan: '1m',
+          planLabel: '1 Month',
+        },
+      }),
+    });
+    const devRes = await activateAdFreeCode('MRS-1M-AB23-CD45-EF67');
+    assert.equal(devRes.success, false);
+    assert.equal(devRes.activationStatus, 'device_limit');
+    assert.equal(devRes.deviceLimit, 2);
+    assert.equal(devRes.devicesCount, 2);
+    assert.equal(devRes.errorDetails?.category, 'device_limit');
+    assert.equal(devRes.errorDetails?.deviceLimit, 2);
+    assert.equal(devRes.errorDetails?.devicesCount, 2);
+
+    (globalThis as any).fetch = async () => ({
+      ok: false,
+      status: 429,
+      headers: new Headers({ 'Retry-After': '90' }),
+      json: async () => ({
+        ok: false,
+        error: {
+          code: 'TOO_MANY_ATTEMPTS',
+          friendlyCode: 'RATE_LIMITED',
+          message: 'Too many failed code attempts.',
+        },
+      }),
+    });
+    const rateRes = await activateAdFreeCode('MRS-1M-AB23-CD45-EF67');
+    assert.equal(rateRes.success, false);
+    assert.equal(rateRes.activationStatus, 'rate_limited');
+    assert.equal(rateRes.retryAfterSeconds, 90);
+    assert.equal(rateRes.errorDetails?.category, 'rate_limited');
+    assert.equal(rateRes.errorDetails?.retryAfterSeconds, 90);
+
+    // 4. Verify backend & UI wiring
+    const redeemSrc = fs.readFileSync(
+      path.join(process.cwd(), 'server/mrs-iptv-backend/src/redeem.js'),
+      'utf8'
+    );
+    const backendSrvSrc = fs.readFileSync(
+      path.join(process.cwd(), 'server/mrs-iptv-backend/src/server.js'),
+      'utf8'
+    );
+    const premiumSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/PremiumModal.tsx'), 'utf8');
+    const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
+    const tvGateSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/AndroidTvVipGate.tsx'), 'utf8');
+
+    assert.ok(redeemSrc.includes('deviceLimit'));
+    assert.ok(redeemSrc.includes('expiredAt'));
+    assert.ok(backendSrvSrc.includes("res.set('Retry-After'"));
+    assert.ok(backendSrvSrc.includes('retryAfterSeconds'));
+    assert.ok(premiumSrc.includes('initialCode?: string'));
+    assert.ok(premiumSrc.includes('onTabChange?: (tab: PremiumModalTab) => void'));
+    assert.ok(premiumSrc.includes('cooldownSecondsLeft'));
+    assert.ok(appSrc.includes('parseVipDeepLink'));
+    assert.ok(appSrc.includes('mrs:open-vip-modal'));
+    assert.ok(appSrc.includes('initialCode={premiumInitialCode}'));
+    assert.ok(tvGateSrc.includes('res.errorDetails'));
+  } finally {
+    if (prevFetch === undefined) delete (globalThis as any).fetch;
+    else (globalThis as any).fetch = prevFetch;
+    if (prevLs === undefined) delete (globalThis as any).localStorage;
+    else (globalThis as any).localStorage = prevLs;
+    if (prevSs === undefined) delete (globalThis as any).sessionStorage;
+    else (globalThis as any).sessionStorage = prevSs;
+  }
+});
+
+

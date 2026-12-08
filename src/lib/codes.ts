@@ -240,12 +240,48 @@ export type ActivateCodeStatus =
   | 'network_error'
   | 'error';
 
+export type ActivateCodeErrorCategory =
+  | 'device_limit'
+  | 'expired'
+  | 'rate_limited'
+  | 'validation'
+  | 'revoked'
+  | 'ownership'
+  | 'network'
+  | 'unknown';
+
+export type ActivateCodeSuggestedAction =
+  | 'manage_devices'
+  | 'buy_vip'
+  | 'wait_cooldown'
+  | 'check_code'
+  | 'check_email'
+  | 'contact_support'
+  | 'retry';
+
+export interface ActivateCodeErrorDetails {
+  category: ActivateCodeErrorCategory;
+  title: string;
+  hint: string;
+  recoverable: boolean;
+  suggestedAction: ActivateCodeSuggestedAction;
+  httpStatus?: number;
+  retryAfterSeconds?: number;
+  deviceLimit?: number;
+  devicesCount?: number;
+  expiredAt?: string;
+  expiredAtFormatted?: string;
+  plan?: string;
+  planLabel?: string;
+}
+
 export interface ActivateCodeResult {
   success: boolean;
   activationStatus: ActivateCodeStatus;
   message: string;
   state?: AdFreeState;
   errorCode?: string;
+  friendlyCode?: string;
   status?: number;
   fields?: Record<string, string> | null;
   retryAfterSeconds?: number;
@@ -257,11 +293,107 @@ export interface ActivateCodeResult {
   activatedAt?: string;
   expiresAt?: string;
   expiresAtFormatted?: string;
+  expiredAt?: string;
+  expiredAtFormatted?: string;
   daysRemaining?: number;
   email?: string;
   deviceLimit?: number;
   devicesCount?: number;
   devices?: RegisteredDeviceInfo[];
+  errorDetails?: ActivateCodeErrorDetails;
+}
+
+export interface VipDeepLinkTarget {
+  shouldOpen: boolean;
+  tab: 'packages' | 'redeem' | 'perks';
+  months?: 1 | 2 | 6 | 12;
+  code?: string;
+}
+
+/**
+ * Parses URL query parameters & hash fragments for deep-linking directly into
+ * a specific PremiumModal tab (?vipTab=redeem, ?vip=perks, ?code=MRS-..., #vip-redeem, etc.).
+ */
+export function parseVipDeepLink(search = '', hash = ''): VipDeepLinkTarget {
+  const result: VipDeepLinkTarget = {
+    shouldOpen: false,
+    tab: 'packages',
+  };
+
+  try {
+    const cleanSearch = String(search || '').replace(/^\?/, '');
+    const params = new URLSearchParams(cleanSearch);
+    const cleanHash = String(hash || '').trim().toLowerCase();
+
+    const validTabs = new Set(['packages', 'redeem', 'perks']);
+    const normalizeTab = (val: string | null): 'packages' | 'redeem' | 'perks' | null => {
+      if (!val) return null;
+      const v = val.trim().toLowerCase();
+      if (v === 'redeem' || v === 'activate' || v === 'code') return 'redeem';
+      if (v === 'perks' || v === 'benefits' || v === 'faq') return 'perks';
+      if (v === 'packages' || v === 'plans' || v === 'buy' || v === 'pricing') return 'packages';
+      return validTabs.has(v) ? (v as 'packages' | 'redeem' | 'perks') : null;
+    };
+
+    const rawCode = params.get('code') || params.get('vipCode') || params.get('passCode');
+    if (rawCode && rawCode.trim()) {
+      result.code = rawCode.trim();
+      result.shouldOpen = true;
+      result.tab = 'redeem';
+    }
+
+    const rawMonths = Number(params.get('months') || params.get('plan'));
+    if (rawMonths === 1 || rawMonths === 2 || rawMonths === 6 || rawMonths === 12) {
+      result.months = rawMonths;
+    }
+
+    const rawVipTab = normalizeTab(params.get('vipTab') || params.get('vip_tab'));
+    const rawVipFlag = params.get('vip');
+    const rawModal = (params.get('modal') || '').trim().toLowerCase();
+    const rawTab = normalizeTab(params.get('tab'));
+
+    if (rawVipTab) {
+      result.shouldOpen = true;
+      result.tab = rawVipTab;
+    } else if (rawVipFlag) {
+      const normalizedVip = normalizeTab(rawVipFlag);
+      result.shouldOpen = true;
+      if (normalizedVip) {
+        result.tab = normalizedVip;
+      } else if (rawTab) {
+        result.tab = rawTab;
+      }
+    } else if ((rawModal === 'vip' || rawModal === 'premium') && rawTab) {
+      result.shouldOpen = true;
+      result.tab = rawTab;
+    } else if (rawModal === 'vip' || rawModal === 'premium') {
+      result.shouldOpen = true;
+    }
+
+    if (cleanHash === '#vip' || cleanHash === '#vip-packages' || cleanHash === '#vip/packages') {
+      result.shouldOpen = true;
+      if (!rawVipTab && !result.code) result.tab = 'packages';
+    } else if (
+      cleanHash === '#vip-redeem' ||
+      cleanHash === '#vip/redeem' ||
+      cleanHash === '#redeem-vip' ||
+      cleanHash === '#redeem'
+    ) {
+      result.shouldOpen = true;
+      result.tab = 'redeem';
+    } else if (
+      cleanHash === '#vip-perks' ||
+      cleanHash === '#vip/perks' ||
+      cleanHash === '#perks'
+    ) {
+      result.shouldOpen = true;
+      result.tab = 'perks';
+    }
+  } catch {
+    // ignore malformed search/hash
+  }
+
+  return result;
 }
 
 function mapErrorCodeToActivationStatus(errorCode?: string, status?: number): ActivateCodeStatus {
@@ -270,9 +402,13 @@ function mapErrorCodeToActivationStatus(errorCode?: string, status?: number): Ac
   if (normalized === 'INVALID_CODE' || status === 404) return 'invalid_code';
   if (normalized === 'EXPIRED' || status === 410) return 'expired';
   if (normalized === 'REVOKED' || normalized === 'NOT_ACTIVE' || status === 403) return 'revoked';
-  if (normalized === 'DEVICE_LIMIT' || normalized === 'DEVICE_MISMATCH') return 'device_limit';
+  if (normalized === 'DEVICE_LIMIT' || normalized === 'DEVICE_MISMATCH' || normalized === 'DEVICE_REMOVED') {
+    return 'device_limit';
+  }
   if (normalized === 'ALREADY_USED') return 'already_used';
-  if (normalized === 'TOO_MANY_ATTEMPTS' || status === 429) return 'rate_limited';
+  if (normalized === 'TOO_MANY_ATTEMPTS' || normalized === 'RATE_LIMITED' || status === 429) {
+    return 'rate_limited';
+  }
   if (normalized === 'INVALID_EMAIL') return 'invalid_email';
   if (normalized === 'NETWORK') return 'network_error';
   return 'error';
@@ -280,10 +416,146 @@ function mapErrorCodeToActivationStatus(errorCode?: string, status?: number): Ac
 
 function extractRetryAfterSeconds(message?: string): number | undefined {
   if (!message) return undefined;
-  const match = String(message).match(/(\d+)\s*s\b/i);
-  if (!match) return undefined;
-  const parsed = Number(match[1]);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+  const match = String(message).match(/(\d+)\s*(?:s\b|sec(?:ond)?s?\b)/i);
+  if (match) {
+    const parsed = Number(match[1]);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+  }
+  const minMatch = String(message).match(/(\d+)\s*minute\(?s?\)?/i);
+  if (minMatch) {
+    const parsedMins = Number(minMatch[1]);
+    return Number.isFinite(parsedMins) && parsedMins > 0 ? parsedMins * 60 : undefined;
+  }
+  return undefined;
+}
+
+function formatOptionalDate(iso?: string): string | undefined {
+  if (!iso) return undefined;
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? undefined : d.toLocaleDateString();
+}
+
+export function buildActivateCodeErrorDetails(input: {
+  activationStatus: ActivateCodeStatus;
+  status?: number;
+  retryAfterSeconds?: number;
+  deviceLimit?: number;
+  devicesCount?: number;
+  expiredAt?: string;
+  expiredAtFormatted?: string;
+  plan?: string;
+  planLabel?: string;
+}): ActivateCodeErrorDetails {
+  const expiredFormatted = input.expiredAtFormatted || formatOptionalDate(input.expiredAt);
+  const base = {
+    httpStatus: input.status,
+    retryAfterSeconds: input.retryAfterSeconds,
+    deviceLimit: input.deviceLimit,
+    devicesCount: input.devicesCount,
+    expiredAt: input.expiredAt,
+    expiredAtFormatted: expiredFormatted,
+    plan: input.plan,
+    planLabel: input.planLabel,
+  };
+
+  switch (input.activationStatus) {
+    case 'device_limit': {
+      const limitLabel = typeof input.deviceLimit === 'number' ? `${input.deviceLimit}-device` : 'device';
+      return {
+        ...base,
+        category: 'device_limit',
+        title: typeof input.deviceLimit === 'number' ? `${input.deviceLimit}-Device Limit Reached` : 'Device Limit Reached',
+        hint: `This pass reached its ${limitLabel} limit. Open Account & Devices on an already-linked device to remove an old slot, or message support.`,
+        recoverable: true,
+        suggestedAction: 'manage_devices',
+      };
+    }
+    case 'already_used':
+      return {
+        ...base,
+        category: 'ownership',
+        title: 'Activation Code Already Redeemed',
+        hint: 'If this code belongs to your account, enter the matching checkout email above or check Account & Devices.',
+        recoverable: true,
+        suggestedAction: 'contact_support',
+      };
+    case 'rate_limited':
+      return {
+        ...base,
+        category: 'rate_limited',
+        title: 'Too Many Failed Attempts',
+        hint: input.retryAfterSeconds
+          ? `Verification is temporarily paused for ${input.retryAfterSeconds}s to protect your pass code.`
+          : 'Please wait a moment before trying another activation code.',
+        recoverable: true,
+        suggestedAction: 'wait_cooldown',
+      };
+    case 'expired':
+      return {
+        ...base,
+        category: 'expired',
+        title: 'Activation Code Expired',
+        hint: expiredFormatted
+          ? `This ${input.planLabel ? `${input.planLabel} ` : ''}VIP pass expired on ${expiredFormatted}. Choose a new VIP Pass plan below to continue.`
+          : 'This pass has reached its expiration date. Choose a new VIP Pass plan below to continue ad-free streaming.',
+        recoverable: true,
+        suggestedAction: 'buy_vip',
+      };
+    case 'revoked':
+      return {
+        ...base,
+        category: 'revoked',
+        title: 'Activation Code Disabled',
+        hint: 'This code is currently disabled or revoked. Contact admin support with your payment order details.',
+        recoverable: false,
+        suggestedAction: 'contact_support',
+      };
+    case 'invalid_format':
+      return {
+        ...base,
+        category: 'validation',
+        title: 'Invalid Code Format',
+        hint: 'Use the full format sent to your email (e.g. MRS-1M-XXXX-XXXX-XXXX or your 10-12 digit legacy pass code).',
+        recoverable: true,
+        suggestedAction: 'check_code',
+      };
+    case 'invalid_code':
+      return {
+        ...base,
+        category: 'validation',
+        title: 'Activation Code Not Found',
+        hint: 'Double-check every character in your email (or spam folder), or purchase a new VIP Pass if you do not have one yet.',
+        recoverable: true,
+        suggestedAction: 'buy_vip',
+      };
+    case 'invalid_email':
+      return {
+        ...base,
+        category: 'validation',
+        title: 'Invalid Account Email',
+        hint: 'Enter a valid email address or leave the email box blank to activate without account linking.',
+        recoverable: true,
+        suggestedAction: 'check_email',
+      };
+    case 'network_error':
+      return {
+        ...base,
+        category: 'network',
+        title: 'Connection Unavailable',
+        hint: 'Unable to reach the verification server right now. Check your internet connection and try again.',
+        recoverable: true,
+        suggestedAction: 'retry',
+      };
+    default:
+      return {
+        ...base,
+        category: 'unknown',
+        title: 'Could Not Activate Code',
+        hint: 'Verify your code and try again, or contact support if your order was recently confirmed.',
+        recoverable: true,
+        suggestedAction: 'contact_support',
+      };
+  }
 }
 
 /**
@@ -296,11 +568,14 @@ export async function activateAdFreeCode(
 ): Promise<ActivateCodeResult> {
   const cleanCode = normalizeCodeForServer(codeRaw);
   if (!cleanCode || !isValidCodeFormat(cleanCode)) {
+    const activationStatus: ActivateCodeStatus = 'invalid_format';
     return {
       success: false,
-      activationStatus: 'invalid_format',
+      activationStatus,
       errorCode: 'INVALID_FORMAT',
+      friendlyCode: 'INVALID_FORMAT',
       message: 'Please enter a valid VIP activation code (e.g. MRS-1M-XXXX-XXXX-XXXX).',
+      errorDetails: buildActivateCodeErrorDetails({ activationStatus }),
     };
   }
 
@@ -381,24 +656,57 @@ export async function activateAdFreeCode(
       };
     }
 
+    const activationStatus: ActivateCodeStatus = 'error';
     return {
       success: false,
-      activationStatus: 'error',
+      activationStatus,
       errorCode: 'INVALID_RESPONSE',
       message: 'Server did not return a valid VIP entitlement.',
+      errorDetails: buildActivateCodeErrorDetails({ activationStatus }),
     };
   } catch (err: any) {
     const message = err?.message || 'Invalid, revoked, expired, or already redeemed activation code.';
     const errorCode = err?.code;
+    const friendlyCode = err?.friendlyCode;
     const status = err?.status;
+    const activationStatus = mapErrorCodeToActivationStatus(errorCode || friendlyCode, status);
+    const retryAfterSeconds =
+      typeof err?.retryAfterSeconds === 'number' && Number.isFinite(err.retryAfterSeconds)
+        ? err.retryAfterSeconds
+        : extractRetryAfterSeconds(message);
+    const expiredAt = typeof err?.expiredAt === 'string' && err.expiredAt ? err.expiredAt : undefined;
+    const expiredAtFormatted = formatOptionalDate(expiredAt);
+    const deviceLimit = typeof err?.deviceLimit === 'number' ? err.deviceLimit : undefined;
+    const devicesCount = typeof err?.devicesCount === 'number' ? err.devicesCount : undefined;
+    const plan = typeof err?.plan === 'string' && err.plan ? err.plan : undefined;
+    const planLabel = typeof err?.planLabel === 'string' && err.planLabel ? err.planLabel : undefined;
+
     return {
       success: false,
-      activationStatus: mapErrorCodeToActivationStatus(errorCode, status),
+      activationStatus,
       errorCode,
+      friendlyCode,
       status,
       fields: err?.fields || null,
-      retryAfterSeconds: extractRetryAfterSeconds(message),
+      retryAfterSeconds,
+      deviceLimit,
+      devicesCount,
+      expiredAt,
+      expiredAtFormatted,
+      plan,
+      planLabel,
       message,
+      errorDetails: buildActivateCodeErrorDetails({
+        activationStatus,
+        status,
+        retryAfterSeconds,
+        deviceLimit,
+        devicesCount,
+        expiredAt,
+        expiredAtFormatted,
+        plan,
+        planLabel,
+      }),
     };
   }
 }

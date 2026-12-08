@@ -116,7 +116,14 @@ export function getDeviceLabel(): string {
 export interface ApiError extends Error {
   status?: number;
   code?: string;
+  friendlyCode?: string;
   fields?: Record<string, string> | null;
+  retryAfterSeconds?: number;
+  deviceLimit?: number;
+  devicesCount?: number;
+  expiredAt?: string;
+  plan?: string;
+  planLabel?: string;
 }
 
 async function api(path: string, init?: RequestInit): Promise<any> {
@@ -130,10 +137,24 @@ async function api(path: string, init?: RequestInit): Promise<any> {
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const e = new Error(data?.error?.message || 'Request failed') as ApiError;
+    const errPayload = data?.error || {};
+    const e = new Error(errPayload.message || 'Request failed') as ApiError;
     e.status = res.status;
-    e.code = data?.error?.code;
-    e.fields = data?.error?.fields || null;
+    e.code = errPayload.code;
+    e.friendlyCode = errPayload.friendlyCode;
+    e.fields = errPayload.fields || null;
+    const retryHeader = res.headers?.get?.('retry-after') || res.headers?.get?.('ratelimit-reset');
+    const parsedHeaderRetry = retryHeader ? Number(retryHeader) : NaN;
+    if (typeof errPayload.retryAfterSeconds === 'number' && Number.isFinite(errPayload.retryAfterSeconds)) {
+      e.retryAfterSeconds = errPayload.retryAfterSeconds;
+    } else if (Number.isFinite(parsedHeaderRetry) && parsedHeaderRetry > 0) {
+      e.retryAfterSeconds = Math.ceil(parsedHeaderRetry);
+    }
+    if (typeof errPayload.deviceLimit === 'number') e.deviceLimit = errPayload.deviceLimit;
+    if (typeof errPayload.devicesCount === 'number') e.devicesCount = errPayload.devicesCount;
+    if (typeof errPayload.expiredAt === 'string' && errPayload.expiredAt) e.expiredAt = errPayload.expiredAt;
+    if (typeof errPayload.plan === 'string' && errPayload.plan) e.plan = errPayload.plan;
+    if (typeof errPayload.planLabel === 'string' && errPayload.planLabel) e.planLabel = errPayload.planLabel;
     throw e;
   }
   return data;
