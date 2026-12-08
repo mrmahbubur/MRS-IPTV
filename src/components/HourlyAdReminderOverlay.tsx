@@ -142,7 +142,7 @@ export const HourlyAdReminderOverlay: React.FC<HourlyAdReminderOverlayProps> = (
         if (docEl.getAttribute('data-mrs-player-active') === '1') return true;
         if (docEl.getAttribute('data-mrs-modal-open') === '1') return true;
         const v = (docEl.getAttribute('data-mrs-view') || '').toLowerCase();
-        if (['admin', 'checkout', 'activate', 'account', 'support', 'legal'].includes(v)) {
+        if (['checkout', 'activate', 'account', 'support', 'legal'].includes(v)) {
           return true;
         }
       } catch {}

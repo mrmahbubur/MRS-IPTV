@@ -13,6 +13,7 @@ import {
   regionFromTab, 
   claimAutoActivatedOrder,
   syncPendingOrderVip,
+  getLastOrderId,
   getPaymentMethods,
   getCheckoutChallenge,
   formatActivationCodeInput,
@@ -216,12 +217,27 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
         .catch(() => {});
       syncPendingOrderVip().then((res) => {
         if (res.claimed && res.entitlement) {
+          const claimedMonths = Number(String(res.order?.plan || '1m').replace('m', '')) || 1;
+          const claimSource = effectiveSource !== 'direct' ? effectiveSource : 'boot_sync';
+          trackVipOrderCompleted({
+            orderId: res.order?.orderId || getLastOrderId(),
+            plan: res.order?.plan || res.entitlement.plan,
+            months: claimedMonths,
+            channel: res.order?.channel,
+            verificationMethod: res.order?.verificationMethod || 'auto_activate',
+            autoActivated: true,
+            source: claimSource,
+          });
+          trackGaEvent('vip_code_activated', {
+            duration_months: claimedMonths,
+            source: claimSource,
+          });
           onStateChange({
             isActive: true,
             isAdFree: true,
             activatedAt: res.order?.autoActivatedAt || new Date().toISOString(),
             expiryDate: res.entitlement.expiresAt,
-            durationMonths: Number(String(res.order?.plan || '1m').replace('m', '')) || 1,
+            durationMonths: claimedMonths,
             code: 'VIP_PASS',
             deviceId: localStorage.getItem('mrs_device_id') || ''
           });
@@ -551,7 +567,7 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
       setIsRedeeming(false);
       setRedeemResult({
         success: false,
-        message: err?.message || 'Failed to verify pass code. Please check code or contact admin.'
+        message: err?.message || 'Failed to verify pass code. Please check code or contact support.'
       });
     }
   };

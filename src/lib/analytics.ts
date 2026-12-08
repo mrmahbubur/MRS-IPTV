@@ -18,6 +18,7 @@ export type ConversionFunnelSource =
   | 'referral_modal'
   | 'tv_gate'
   | 'android_tv_gate'
+  | 'boot_sync'
   | 'direct';
 
 const CONVERSION_FUNNEL_SOURCES: ReadonlySet<string> = new Set<ConversionFunnelSource>([
@@ -38,6 +39,7 @@ const CONVERSION_FUNNEL_SOURCES: ReadonlySet<string> = new Set<ConversionFunnelS
   'referral_modal',
   'tv_gate',
   'android_tv_gate',
+  'boot_sync',
   'direct',
 ]);
 
@@ -59,6 +61,7 @@ export function normalizeConversionSource(raw?: unknown): ConversionFunnelSource
   if (s === 'major_match_finished' || s === 'reward_prompt_major_match_finished') return 'post_match';
   if (s === 'reward_expired_notice' || s === 'first_time_vip_expiry_tip') return 'reward_expired';
   if (s === 'android_tv_gate_submit' || s === 'android-tv-gate') return 'android_tv_gate';
+  if (s === 'boot_auto_claim' || s === 'boot-sync') return 'boot_sync';
   return 'direct';
 }
 
@@ -190,6 +193,10 @@ export function trackVipOrderCompleted(params: VipOrderCompletedTrackingParams):
     }
     trackedCompletedOrderIds.add(cleanOrderId);
   }
+  const persistedSource = getLastConversionSource();
+  const normalizedSource = params.source
+    ? normalizeConversionSource(params.source)
+    : persistedSource;
   trackGaEvent('vip_order_completed', {
     ...(cleanOrderId ? { transaction_id: cleanOrderId } : {}),
     ...(params.plan ? { plan: params.plan } : {}),
@@ -198,7 +205,7 @@ export function trackVipOrderCompleted(params: VipOrderCompletedTrackingParams):
     ...(params.currency ? { currency: params.currency } : {}),
     ...(params.verificationMethod ? { verification_method: params.verificationMethod } : {}),
     ...(typeof params.autoActivated === 'boolean' ? { auto_activated: params.autoActivated } : {}),
-    ...(params.source ? { source: params.source } : {}),
+    source: normalizedSource,
   });
   return true;
 }
