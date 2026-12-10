@@ -23,6 +23,7 @@ import {
   claimOrderVip,
   checkActivationLockout,
   recordActivationAttempt,
+  formatApiError,
 } from './mrs-iptv-backend/src/redeem.js';
 import { ingestSms, ingestEmail, pollBinance, addLedger, addManualLedger, listLedger } from './mrs-iptv-backend/src/ledger.js';
 import { processOutbox, requeueEmail, getMailHealth, verifySmtpConnection } from './mrs-iptv-backend/src/mailer.js';
@@ -206,7 +207,7 @@ export function createPaymentRouter(options: { channelLookup?: (targetUrl: strin
 
   router.post('/orders/:id/claim', limiter(60_000, 60), (req: Request, res: Response) => {
     const r = claimOrderVip({ orderId: req.params.id, deviceId: req.body?.deviceId });
-    if (!r.ok) return res.status(r.status).json({ error: { code: r.code, message: r.message } });
+    if (!r.ok) return res.status(r.status).json({ error: formatApiError(r) });
     const { ok, ...rest } = r;
     res.json(rest);
   });
@@ -215,11 +216,19 @@ export function createPaymentRouter(options: { channelLookup?: (targetUrl: strin
     const lockKey = `${getTrustedClientIp(req)}:redeem`;
     const lock = checkActivationLockout(lockKey);
     if (lock.blocked) {
-      return res.status(429).json({ error: { code: 'TOO_MANY_ATTEMPTS', message: `Too many failed attempts. Try again in ${lock.retryAfterSeconds}s.` } });
+      res.set('Retry-After', String(lock.retryAfterSeconds));
+      return res.status(429).json({
+        error: {
+          code: 'TOO_MANY_ATTEMPTS',
+          friendlyCode: 'TOO_MANY_ATTEMPTS',
+          retryAfterSeconds: lock.retryAfterSeconds,
+          message: `Too many failed attempts. Try again in ${lock.retryAfterSeconds}s.`,
+        },
+      });
     }
     const r = redeem({ code: req.body?.code, deviceId: req.body?.deviceId });
     recordActivationAttempt(lockKey, r.ok);
-    if (!r.ok) return res.status(r.status).json({ error: { code: r.code, friendlyCode: r.friendlyCode, message: r.message } });
+    if (!r.ok) return res.status(r.status).json({ error: formatApiError(r) });
     const { ok, ...rest } = r;
     res.json(rest);
   });
@@ -228,7 +237,16 @@ export function createPaymentRouter(options: { channelLookup?: (targetUrl: strin
     const lockKey = `${getTrustedClientIp(req)}:${String(req.body?.email || '').toLowerCase()}`;
     const lock = checkActivationLockout(lockKey);
     if (lock.blocked) {
-      return res.status(429).json({ ok: false, error: { code: 'TOO_MANY_ATTEMPTS', message: `Too many failed attempts. Try again in ${lock.retryAfterSeconds}s.` } });
+      res.set('Retry-After', String(lock.retryAfterSeconds));
+      return res.status(429).json({
+        ok: false,
+        error: {
+          code: 'TOO_MANY_ATTEMPTS',
+          friendlyCode: 'TOO_MANY_ATTEMPTS',
+          retryAfterSeconds: lock.retryAfterSeconds,
+          message: `Too many failed code attempts. Try again in ${lock.retryAfterSeconds}s.`,
+        },
+      });
     }
     const r = activatePass({
       code: req.body?.code,
@@ -237,7 +255,7 @@ export function createPaymentRouter(options: { channelLookup?: (targetUrl: strin
       deviceLabel: req.body?.deviceLabel || req.get('user-agent')?.slice(0, 48),
     });
     recordActivationAttempt(lockKey, r.ok);
-    if (!r.ok) return res.status(r.status).json({ ok: false, error: { code: r.code, message: r.message } });
+    if (!r.ok) return res.status(r.status).json({ ok: false, error: formatApiError(r) });
     res.json({ ok: true, data: r, ...r });
   });
 
@@ -251,7 +269,7 @@ export function createPaymentRouter(options: { channelLookup?: (targetUrl: strin
         ok: false,
         data: { active: false },
         active: false,
-        error: { code: r.code, message: r.message },
+        error: formatApiError(r),
       });
     }
     const statusPlan =
@@ -271,7 +289,7 @@ export function createPaymentRouter(options: { channelLookup?: (targetUrl: strin
 
   router.post('/entitlement', limiter(60_000, 120), (req: Request, res: Response) => {
     const r = checkEntitlement({ token: req.body?.token || bearer(req), deviceId: req.body?.deviceId });
-    if (!r.ok) return res.status(r.status).json({ active: false, error: { code: r.code, message: r.message } });
+    if (!r.ok) return res.status(r.status).json({ active: false, error: formatApiError(r) });
     const { ok, ...rest } = r;
     res.json(rest);
   });

@@ -24,6 +24,7 @@ import {
   checkActivationLockout,
   recordActivationAttempt,
   cleanupExpiredRewardArtifacts,
+  formatApiError,
 } from './redeem.js';
 import { ingestSms, ingestEmail, pollBinance, addLedger, addManualLedger, listLedger } from './ledger.js';
 import { processOutbox, requeueEmail, getMailHealth, verifySmtpConnection } from './mailer.js';
@@ -292,7 +293,7 @@ export function createApp() {
 
   app.post('/api/orders/:id/claim', limiter(60_000, 60), (req, res) => {
     const r = claimOrderVip({ orderId: req.params.id, deviceId: req.body?.deviceId });
-    if (!r.ok) return res.status(r.status).json({ error: { code: r.code, message: r.message } });
+    if (!r.ok) return res.status(r.status).json({ error: formatApiError(r) });
     const { ok, ...rest } = r;
     res.json(rest);
   });
@@ -314,18 +315,7 @@ export function createApp() {
     const r = redeem({ code: req.body?.code, deviceId: req.body?.deviceId });
     recordActivationAttempt(lockKey, r.ok);
     if (!r.ok) {
-      return res.status(r.status).json({
-        error: {
-          code: r.code,
-          friendlyCode: r.friendlyCode,
-          message: r.message,
-          ...(r.deviceLimit !== undefined ? { deviceLimit: r.deviceLimit } : {}),
-          ...(r.devicesCount !== undefined ? { devicesCount: r.devicesCount } : {}),
-          ...(r.expiredAt !== undefined ? { expiredAt: r.expiredAt } : {}),
-          ...(r.plan !== undefined ? { plan: r.plan } : {}),
-          ...(r.planLabel !== undefined ? { planLabel: r.planLabel } : {}),
-        },
-      });
+      return res.status(r.status).json({ error: formatApiError(r) });
     }
     const { ok, ...rest } = r;
     res.json(rest);
@@ -356,16 +346,7 @@ export function createApp() {
     if (!r.ok) {
       return res.status(r.status).json({
         ok: false,
-        error: {
-          code: r.code,
-          friendlyCode: r.friendlyCode,
-          message: r.message,
-          ...(r.deviceLimit !== undefined ? { deviceLimit: r.deviceLimit } : {}),
-          ...(r.devicesCount !== undefined ? { devicesCount: r.devicesCount } : {}),
-          ...(r.expiredAt !== undefined ? { expiredAt: r.expiredAt } : {}),
-          ...(r.plan !== undefined ? { plan: r.plan } : {}),
-          ...(r.planLabel !== undefined ? { planLabel: r.planLabel } : {}),
-        },
+        error: formatApiError(r),
       });
     }
     res.json({ ok: true, data: r, ...r });
@@ -376,13 +357,13 @@ export function createApp() {
     const rawDeviceId = req.get('x-device-id') || (typeof req.query.deviceId === 'string' ? req.query.deviceId : '');
     const deviceId = String(rawDeviceId || '').trim();
     const r = getEntitlementStatus({ token, deviceId });
-    if (!r.ok) return res.status(r.status).json({ ok: false, active: false, error: { code: r.code, message: r.message } });
+    if (!r.ok) return res.status(r.status).json({ ok: false, active: false, error: formatApiError(r) });
     res.json({ ok: true, data: r, ...r });
   });
 
   app.post('/api/entitlement', limiter(60_000, 120), (req, res) => {
     const r = checkEntitlement({ token: req.body?.token || bearer(req), deviceId: req.body?.deviceId });
-    if (!r.ok) return res.status(r.status).json({ active: false, error: { code: r.code, message: r.message } });
+    if (!r.ok) return res.status(r.status).json({ active: false, error: formatApiError(r) });
     const { ok, ...rest } = r;
     res.json(rest);
   });

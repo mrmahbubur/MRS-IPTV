@@ -7976,4 +7976,287 @@ test('59. Detailed activation error mapping (device limits, expired codes, rate 
   }
 });
 
+test('60. Context-aware activation error metadata (SQLite + paymentRouter), hash/path deep-linking & VIP state transitions', async () => {
+  const { parseVipDeepLink } = await import('../src/lib/codes.ts');
+  const {
+    activateAdFreeCode,
+    stripVipDeepLinkFromUrl,
+    finalizeVipActivationReload,
+    refreshEntitlement,
+  } = await import('../src/lib/mrsVip.ts');
+
+  // 1. Extended deep-link parsing (hash-query, hash-subpath, inline hash, pathname + email)
+  const hashQueryTarget = parseVipDeepLink(
+    '',
+    '#vip-redeem?code=MRS-1M-AB23-CD45-EF67&email=vip%40example.com&months=1'
+  );
+  assert.deepEqual(hashQueryTarget, {
+    shouldOpen: true,
+    tab: 'redeem',
+    code: 'MRS-1M-AB23-CD45-EF67',
+    email: 'vip@example.com',
+    months: 1,
+  });
+
+  const hashSubpathTarget = parseVipDeepLink('', '#redeem/MRS-2M-CD34-EF56-GH78');
+  assert.deepEqual(hashSubpathTarget, {
+    shouldOpen: true,
+    tab: 'redeem',
+    code: 'MRS-2M-CD34-EF56-GH78',
+  });
+
+  const inlineHashTarget = parseVipDeepLink('', '#code=MRS-6M-XY12-ZA34-BC56');
+  assert.deepEqual(inlineHashTarget, {
+    shouldOpen: true,
+    tab: 'redeem',
+    code: 'MRS-6M-XY12-ZA34-BC56',
+  });
+
+  const pathnameTarget = parseVipDeepLink('?email=user%40mrs.tv', '', '/redeem/MRS-12M-KL12-MN34-PQ56');
+  assert.deepEqual(pathnameTarget, {
+    shouldOpen: true,
+    tab: 'redeem',
+    code: 'MRS-12M-KL12-MN34-PQ56',
+    email: 'user@mrs.tv',
+  });
+
+  // 2. Real SQLite + Express paymentRouter verification for context-aware error payloads
+  const now = new Date().toISOString();
+  const pastIso = new Date(Date.now() - 86_400_000).toISOString();
+  const validCode = 'MRS-2M-AB23-CD45-EF67';
+  const expiredCode = 'MRS-1M-EX23-PQ45-RD67';
+
+  run(
+    `INSERT OR REPLACE INTO codes(code, plan, status, issued_at, created_at) VALUES (?, ?, 'issued', ?, ?)`,
+    validCode,
+    '2m',
+    now,
+    now
+  );
+  run(
+    `INSERT OR REPLACE INTO codes(code, plan, status, issued_at, activated_at, expires_at, created_at) VALUES (?, ?, 'redeemed', ?, ?, ?, ?)`,
+    expiredCode,
+    '1m',
+    pastIso,
+    pastIso,
+    pastIso,
+    pastIso
+  );
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api', createPaymentRouter());
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address() as any;
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  const prevFetch = (globalThis as any).fetch;
+  const prevLs = (globalThis as any).localStorage;
+  const prevSs = (globalThis as any).sessionStorage;
+  const prevWin = (globalThis as any).window;
+  const lsMap = new Map<string, string>();
+  const ssMap = new Map<string, string>();
+
+  try {
+    // Activate valid 2m code on device A
+    const okActRes = await fetch(`${baseUrl}/api/activate`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        code: validCode,
+        email: 'member@mrstv.example',
+        deviceId: 'test_device_alpha_001',
+      }),
+    });
+    assert.equal(okActRes.status, 200);
+    const okActData: any = await okActRes.json();
+    assert.equal(okActData.ok, true);
+    assert.equal(okActData.plan, '2m');
+
+    // Wrong email on already-redeemed code receives ALREADY_USED with plan, planLabel, deviceLimit, devicesCount
+    const wrongEmailRes = await fetch(`${baseUrl}/api/activate`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        code: validCode,
+        email: 'other-person@mrstv.example',
+        deviceId: 'test_device_beta_002',
+      }),
+    });
+    assert.equal(wrongEmailRes.status, 409);
+    const wrongEmailData: any = await wrongEmailRes.json();
+    assert.equal(wrongEmailData.error.code, 'ALREADY_USED');
+    assert.equal(wrongEmailData.error.plan, '2m');
+    assert.equal(wrongEmailData.error.planLabel, '2 Months');
+    assert.equal(wrongEmailData.error.deviceLimit, 2);
+    assert.equal(wrongEmailData.error.devicesCount, 1);
+
+    // Same account linking device Beta occupies slot 2/2
+    const betaRes = await fetch(`${baseUrl}/api/activate`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        code: validCode,
+        email: 'member@mrstv.example',
+        deviceId: 'test_device_beta_002',
+      }),
+    });
+    assert.equal(betaRes.status, 200);
+
+    // Device Gamma exceeds the 2-device limit -> DEVICE_LIMIT with plan, planLabel, deviceLimit, devicesCount
+    const devLimitRes = await fetch(`${baseUrl}/api/activate`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        code: validCode,
+        email: 'member@mrstv.example',
+        deviceId: 'test_device_delta_004',
+      }),
+    });
+    assert.equal(devLimitRes.status, 409);
+    const devLimitData: any = await devLimitRes.json();
+    assert.equal(devLimitData.error.code, 'DEVICE_LIMIT');
+    assert.equal(devLimitData.error.plan, '2m');
+    assert.equal(devLimitData.error.planLabel, '2 Months');
+    assert.equal(devLimitData.error.deviceLimit, 2);
+    assert.equal(devLimitData.error.devicesCount, 2);
+
+    // Expired code returns 410 with expiredAt, plan, planLabel
+    const expRes = await fetch(`${baseUrl}/api/activate`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        code: expiredCode,
+        deviceId: 'test_device_gamma_003',
+      }),
+    });
+    assert.equal(expRes.status, 410);
+    const expData: any = await expRes.json();
+    assert.equal(expData.error.code, 'EXPIRED');
+    assert.equal(expData.error.expiredAt, pastIso);
+    assert.equal(expData.error.plan, '1m');
+    assert.equal(expData.error.planLabel, '1 Month');
+
+    // 3. Client URL cleanup & VIP transition helpers (in-place extension vs reload)
+    const replacedUrls: string[] = [];
+    const dispatchedEvents: string[] = [];
+    let reloadCount = 0;
+    let enterVipCalls: any[] = [];
+    let currentHref = 'https://mrstv.example/redeem/MRS-1M-AB23-CD45-EF67?code=MRS-1M-AB23-CD45-EF67&email=vip%40example.com#vip-redeem';
+
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => (lsMap.has(k) ? lsMap.get(k)! : null),
+      setItem: (k: string, v: string) => lsMap.set(k, String(v)),
+      removeItem: (k: string) => lsMap.delete(k),
+    };
+    (globalThis as any).sessionStorage = {
+      getItem: (k: string) => (ssMap.has(k) ? ssMap.get(k)! : null),
+      setItem: (k: string, v: string) => ssMap.set(k, String(v)),
+      removeItem: (k: string) => ssMap.delete(k),
+    };
+    (globalThis as any).window = {
+      location: {
+        get href() { return currentHref; },
+        reload: () => { reloadCount += 1; },
+      },
+      history: {
+        state: null,
+        replaceState: (_s: any, _t: string, nextUrl: string) => {
+          replacedUrls.push(nextUrl);
+          currentHref = `https://mrstv.example${nextUrl}`;
+        },
+      },
+      dispatchEvent: (ev: any) => {
+        dispatchedEvents.push(ev?.type || 'unknown');
+        return true;
+      },
+      MRS_ADS: {
+        enterVipMode: async (exp: string, opts: any) => {
+          enterVipCalls.push({ exp, opts });
+        },
+      },
+    };
+
+    stripVipDeepLinkFromUrl();
+    assert.equal(replacedUrls[0], '/');
+
+    const futureIso = new Date(Date.now() + 86_400_000 * 30).toISOString();
+    await finalizeVipActivationReload(futureIso, { noReload: true });
+    assert.equal(reloadCount, 0);
+    assert.ok(dispatchedEvents.includes('shahintv_adfree_updated'));
+    assert.equal(enterVipCalls[0]?.opts?.noReload, true);
+
+    await finalizeVipActivationReload(futureIso);
+    assert.equal(reloadCount, 1);
+
+    // refreshEntitlement clearing state cleanly and forwarding expiry metadata on 410
+    lsMap.set(
+      'mrs_vip_entitlement',
+      JSON.stringify({
+        plan: '1m',
+        planLabel: '1 Month',
+        expiresAt: futureIso,
+        token: okActData.token,
+      })
+    );
+    lsMap.set('mrs_device_id', 'test_device_alpha_001');
+    (globalThis as any).fetch = async () => ({
+      ok: false,
+      status: 410,
+      headers: new Headers(),
+      json: async () => ({
+        ok: false,
+        error: {
+          code: 'expired',
+          friendlyCode: 'EXPIRED',
+          message: 'VIP pass expired',
+          expiredAt: pastIso,
+          plan: '1m',
+          planLabel: '1 Month',
+          deviceLimit: 2,
+          devicesCount: 1,
+        },
+      }),
+    });
+    const refRes = await refreshEntitlement();
+    assert.equal(refRes.active, false);
+    assert.equal(refRes.reason, 'expired');
+    assert.equal(refRes.expiredAt, pastIso);
+    assert.equal(refRes.plan, '1m');
+    assert.equal(refRes.planLabel, '1 Month');
+    assert.equal(refRes.deviceLimit, 2);
+    assert.equal(refRes.devicesCount, 1);
+    assert.equal(lsMap.has('mrs_vip_entitlement'), false);
+
+    // 4. Verify PremiumModal, App, AccountSupportModal, and paymentRouter wiring
+    const routerSrc = fs.readFileSync(path.join(process.cwd(), 'server/paymentRouter.ts'), 'utf8');
+    const premiumSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/PremiumModal.tsx'), 'utf8');
+    const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
+    const accountSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/AccountSupportModal.tsx'), 'utf8');
+
+    assert.ok(routerSrc.includes('formatApiError'));
+    assert.ok(routerSrc.includes("res.set('Retry-After'"));
+    assert.ok(premiumSrc.includes('initialEmail?: string'));
+    assert.ok(premiumSrc.includes('onOpenAccountDevices?: () => void'));
+    assert.ok(premiumSrc.includes('Manage Linked Devices'));
+    assert.ok(premiumSrc.includes('noReload: true'));
+    assert.ok(appSrc.includes('stripVipDeepLinkFromUrl'));
+    assert.ok(appSrc.includes('window.location.pathname'));
+    assert.ok(appSrc.includes('initialEmail={premiumInitialEmail}'));
+    assert.ok(accountSrc.includes('refreshEntitlement'));
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (prevFetch === undefined) delete (globalThis as any).fetch;
+    else (globalThis as any).fetch = prevFetch;
+    if (prevLs === undefined) delete (globalThis as any).localStorage;
+    else (globalThis as any).localStorage = prevLs;
+    if (prevSs === undefined) delete (globalThis as any).sessionStorage;
+    else (globalThis as any).sessionStorage = prevSs;
+    if (prevWin === undefined) delete (globalThis as any).window;
+    else (globalThis as any).window = prevWin;
+  }
+});
+
+
 

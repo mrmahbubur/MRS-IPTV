@@ -216,6 +216,20 @@ const fail = (status, code, message, friendlyCode = null, meta = null) => ({
   ...(meta && typeof meta === 'object' ? meta : {}),
 });
 
+export function formatApiError(r) {
+  return {
+    code: r.code,
+    friendlyCode: r.friendlyCode || String(r.code || 'ERROR').toUpperCase(),
+    message: r.message,
+    ...(r.retryAfterSeconds !== undefined ? { retryAfterSeconds: r.retryAfterSeconds } : {}),
+    ...(r.deviceLimit !== undefined ? { deviceLimit: r.deviceLimit } : {}),
+    ...(r.devicesCount !== undefined ? { devicesCount: r.devicesCount } : {}),
+    ...(r.expiredAt !== undefined ? { expiredAt: r.expiredAt } : {}),
+    ...(r.plan !== undefined ? { plan: r.plan } : {}),
+    ...(r.planLabel !== undefined ? { planLabel: r.planLabel } : {}),
+  };
+}
+
 export function redeem({ code, deviceId }) {
   const c = normalizeCodeInput(code);
   const digitsOnly = String(code ?? '').replace(/[\s-]/g, '');
@@ -437,10 +451,12 @@ export function activatePass({ code, email, deviceId, deviceLabel = 'Web Browser
       if (ownerEmail) {
         const expectedUser = get('SELECT email FROM users WHERE id=?', ent.user_id);
         if (expectedUser?.email && expectedUser.email !== ownerEmail) {
+          const cntRow = get('SELECT COUNT(*) AS cnt FROM devices WHERE entitlement_id=?', ent.id);
           return fail(409, 'ALREADY_USED', 'This activation code has already been redeemed by another account.', 'ALREADY_USED', {
             plan: row.plan,
             planLabel: plan.label,
             deviceLimit: ent.device_limit || config.defaultDeviceLimit,
+            devicesCount: Number(cntRow?.cnt || 0),
           });
         }
       }
@@ -547,10 +563,17 @@ export function checkEntitlement({ token, deviceId }) {
         { expiryFields: ['dayEndAt'], requireExpiry: true }
       );
       if (dayEndEval.missingExpiry || dayEndEval.invalidExpiry) {
-        return fail(401, 'invalid_token', 'Invalid daily pass token', 'INVALID_CODE');
+        return fail(401, 'invalid_token', 'Invalid daily pass token', 'INVALID_CODE', {
+          plan: 'daily',
+          planLabel: 'Daily Free TV Pass',
+        });
       }
       if (dayEndEval.expired) {
-        return fail(410, 'expired', 'Your daily free TV pass has expired', 'EXPIRED');
+        return fail(410, 'expired', 'Your daily free TV pass has expired', 'EXPIRED', {
+          expiredAt: typeof p.dayEndAt === 'string' ? p.dayEndAt : null,
+          plan: 'daily',
+          planLabel: 'Daily Free TV Pass',
+        });
       }
     }
     const row = get('SELECT * FROM daily_passes WHERE device_hash=? AND day=?', p.dev, dayStr);
@@ -558,10 +581,17 @@ export function checkEntitlement({ token, deviceId }) {
       !row ||
       isDailyPassExpired({ pass_expires_at: row.pass_expires_at }, Date.now(), { requireExpiry: true })
     ) {
-      return fail(410, 'expired', 'Your daily free TV pass has expired', 'EXPIRED');
+      return fail(410, 'expired', 'Your daily free TV pass has expired', 'EXPIRED', {
+        expiredAt: row?.pass_expires_at ? new Date(Number(row.pass_expires_at)).toISOString() : (typeof p.dayEndAt === 'string' ? p.dayEndAt : null),
+        plan: 'daily',
+        planLabel: 'Daily Free TV Pass',
+      });
     }
     if (Number(row.ads_done || 0) <= 0 && Number(row.fail_grants_used || 0) <= 0) {
-      return fail(403, 'not_active', 'Daily free pass is not active', 'REVOKED');
+      return fail(403, 'not_active', 'Daily free pass is not active', 'REVOKED', {
+        plan: 'daily',
+        planLabel: 'Daily Free TV Pass',
+      });
     }
     const expiresIso = new Date(Number(row.pass_expires_at)).toISOString();
     return {
@@ -591,6 +621,7 @@ export function checkEntitlement({ token, deviceId }) {
     if (!Number.isFinite(grantId) || grantId <= 0) {
       return fail(401, 'invalid_token', 'Invalid reward token', 'INVALID_CODE');
     }
+    const resolvedPlan = p.plan === 'sponsor_reward' ? 'sponsor_reward' : 'reward1h';
     const grant = get('SELECT * FROM reward_grants WHERE id=? AND device_hash=?', grantId, p.dev);
     const grantEval = evaluatePassExpiration(grant, {
       expiryFields: ['expires_at'],
@@ -598,12 +629,20 @@ export function checkEntitlement({ token, deviceId }) {
       treatMissingAsExpired: false,
     });
     if (!grant || grantEval.revoked || (!grantEval.valid && !grantEval.expired)) {
-      return fail(403, 'not_active', 'Reward pass is no longer active', 'REVOKED');
+      return fail(403, 'not_active', 'Reward pass is no longer active', 'REVOKED', {
+        plan: resolvedPlan,
+        planLabel: '1-Hour Free VIP (Reward)',
+        deviceLimit: 1,
+      });
     }
     if (grantEval.expired) {
-      return fail(410, 'expired', 'Your 1-hour free VIP pass has expired', 'EXPIRED');
+      return fail(410, 'expired', 'Your 1-hour free VIP pass has expired', 'EXPIRED', {
+        expiredAt: grant.expires_at,
+        plan: resolvedPlan,
+        planLabel: '1-Hour Free VIP (Reward)',
+        deviceLimit: 1,
+      });
     }
-    const resolvedPlan = p.plan === 'sponsor_reward' ? 'sponsor_reward' : 'reward1h';
     return {
       ok: true,
       kind: 'reward',
@@ -627,15 +666,42 @@ export function checkEntitlement({ token, deviceId }) {
 
   // 2. Paid VIP Activation Code & Multi-Device Entitlements
   const row = get('SELECT * FROM codes WHERE id=?', p.cid);
-  if (!row || row.status !== 'redeemed') return fail(403, 'not_active', 'This pass is no longer active', 'REVOKED');
+  const rowPlan = row ? PLANS[row.plan] || PLANS['1m'] : null;
+  if (!row || row.status !== 'redeemed') {
+    return fail(403, 'not_active', 'This pass is no longer active', 'REVOKED', row ? {
+      plan: row.plan,
+      planLabel: rowPlan?.label,
+    } : null);
+  }
 
   if (p.eid) {
     const ent = get('SELECT * FROM entitlements WHERE id=? AND active=1', p.eid);
-    if (!ent) return fail(403, 'not_active', 'This subscription is no longer active', 'REVOKED');
+    if (!ent) {
+      return fail(403, 'not_active', 'This subscription is no longer active', 'REVOKED', {
+        plan: row.plan,
+        planLabel: rowPlan?.label,
+      });
+    }
+    const entLimit = ent.device_limit || config.defaultDeviceLimit;
     const entEval = evaluatePassExpiration(ent, { expiryFields: ['ends_at'], requireExpiry: false });
-    if (entEval.expired) return fail(410, 'expired', 'This pass has expired', 'EXPIRED');
+    if (entEval.expired) {
+      return fail(410, 'expired', 'This pass has expired', 'EXPIRED', {
+        expiredAt: ent.ends_at || row.expires_at,
+        plan: row.plan,
+        planLabel: rowPlan?.label,
+        deviceLimit: entLimit,
+      });
+    }
     const devRow = get('SELECT id FROM devices WHERE entitlement_id=? AND device_hash=?', ent.id, p.dev);
-    if (!devRow) return fail(403, 'device_removed', 'This device was removed from the account', 'DEVICE_LIMIT');
+    if (!devRow) {
+      const cntRow = get('SELECT COUNT(*) AS cnt FROM devices WHERE entitlement_id=?', ent.id);
+      return fail(403, 'device_removed', 'This device was removed from the account', 'DEVICE_LIMIT', {
+        deviceLimit: entLimit,
+        devicesCount: Number(cntRow?.cnt || 0),
+        plan: row.plan,
+        planLabel: rowPlan?.label,
+      });
+    }
     run('UPDATE devices SET last_seen=? WHERE id=?', nowIso(), devRow.id);
     const devices = all(
       'SELECT device_hash AS deviceHash, device_label AS label, last_seen AS lastSeen, created_at AS createdAt FROM devices WHERE entitlement_id=?',
@@ -651,9 +717,23 @@ export function checkEntitlement({ token, deviceId }) {
     };
   }
 
-  if (row.device_id !== deviceId) return fail(403, 'not_active', 'This pass is no longer active', 'DEVICE_LIMIT');
+  if (row.device_id !== deviceId) {
+    return fail(403, 'not_active', 'This pass is no longer active', 'DEVICE_LIMIT', {
+      deviceLimit: 1,
+      devicesCount: row.device_id ? 1 : 0,
+      plan: row.plan,
+      planLabel: rowPlan?.label,
+    });
+  }
   const codeEval = evaluatePassExpiration(row, { expiryFields: ['expires_at'], requireExpiry: false });
-  if (codeEval.expired) return fail(410, 'expired', 'This pass has expired', 'EXPIRED');
+  if (codeEval.expired) {
+    return fail(410, 'expired', 'This pass has expired', 'EXPIRED', {
+      expiredAt: row.expires_at,
+      plan: row.plan,
+      planLabel: rowPlan?.label,
+      deviceLimit: 1,
+    });
+  }
   return { ok: true, ...entitlement(row, deviceId) };
 }
 
@@ -772,10 +852,25 @@ export function claimOrderVip({ orderId, deviceId }) {
 
     const row = get('SELECT * FROM codes WHERE id=?', order.code_id);
     if (!row) return fail(404, 'not_found', 'VIP code record not found');
-    if (row.status === 'revoked') return fail(403, 'revoked', 'This code has been disabled. Contact support.');
-    if (row.status !== 'redeemed') return fail(409, 'not_active', 'Pass is not active yet.');
+    const rowPlan = PLANS[row.plan] || PLANS['1m'];
+    if (row.status === 'revoked') {
+      return fail(403, 'revoked', 'This code has been disabled. Contact support.', 'REVOKED', {
+        plan: row.plan,
+        planLabel: rowPlan?.label,
+      });
+    }
+    if (row.status !== 'redeemed') {
+      return fail(409, 'not_active', 'Pass is not active yet.', 'NOT_ACTIVE', {
+        plan: row.plan,
+        planLabel: rowPlan?.label,
+      });
+    }
     if (isTimestampExpired(row.expires_at)) {
-      return fail(410, 'expired', 'This pass has expired. Get a new VIP Pass to continue.');
+      return fail(410, 'expired', 'This pass has expired. Get a new VIP Pass to continue.', 'EXPIRED', {
+        expiredAt: row.expires_at,
+        plan: row.plan,
+        planLabel: rowPlan?.label,
+      });
     }
 
     if (!row.device_id) {
@@ -784,7 +879,12 @@ export function claimOrderVip({ orderId, deviceId }) {
       return { ok: true, autoActivated: true, ...entitlement({ ...row, device_id: deviceId }, deviceId) };
     }
     if (row.device_id !== deviceId) {
-      return fail(409, 'device_mismatch', 'This auto-activated VIP pass is already locked to another device.');
+      return fail(409, 'device_mismatch', 'This auto-activated VIP pass is already locked to another device.', 'DEVICE_LIMIT', {
+        deviceLimit: 1,
+        devicesCount: 1,
+        plan: row.plan,
+        planLabel: rowPlan?.label,
+      });
     }
     return { ok: true, autoActivated: true, ...entitlement(row, deviceId) };
   });

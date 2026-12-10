@@ -2,6 +2,7 @@ import {
   ENTITLEMENT_STORAGE_KEYS,
   cleanupRewardSessionArtifacts,
   clearVipCookieAndRuntimeFlag,
+  setVipCookieAndRuntimeFlag,
   evaluatePassExpiration,
   isRewardEntitlementRecord,
   isSponsorOrTempRewardRecord,
@@ -477,12 +478,78 @@ export interface EntitlementData {
   daysRemaining?: number;
   activatedAt?: string;
   expiresAt?: string;
+  expiredAt?: string;
   deviceLimit?: number;
+  devicesCount?: number;
   devices?: RegisteredDeviceInfo[];
   email?: string;
   token?: string;
   offline?: boolean;
   reason?: string;
+}
+
+export function broadcastVipStateChange(detail?: Record<string, any>): void {
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('shahintv_adfree_updated', { detail: detail ?? null }));
+    }
+  } catch {}
+}
+
+export function stripVipDeepLinkFromUrl(): void {
+  try {
+    if (typeof window === 'undefined' || !window.history?.replaceState) return;
+    const url = new URL(window.location.href);
+    let changed = false;
+    const modalParam = (url.searchParams.get('modal') || '').trim().toLowerCase();
+    if (modalParam === 'vip' || modalParam === 'premium') {
+      url.searchParams.delete('modal');
+      url.searchParams.delete('tab');
+      changed = true;
+    }
+    const hadVipLink =
+      url.searchParams.has('vip') ||
+      url.searchParams.has('vipTab') ||
+      url.searchParams.has('vip_tab') ||
+      url.searchParams.has('code') ||
+      url.searchParams.has('vipCode') ||
+      url.searchParams.has('passCode');
+    for (const key of ['vip', 'vipTab', 'vip_tab', 'code', 'vipCode', 'passCode', 'months']) {
+      if (url.searchParams.has(key)) {
+        url.searchParams.delete(key);
+        changed = true;
+      }
+    }
+    if (hadVipLink && url.searchParams.has('email')) {
+      url.searchParams.delete('email');
+      changed = true;
+    }
+    const lowerHash = (url.hash || '').trim().toLowerCase();
+    if (
+      lowerHash.startsWith('#vip') ||
+      lowerHash.startsWith('#redeem') ||
+      lowerHash === '#perks' ||
+      lowerHash.startsWith('#code=')
+    ) {
+      url.hash = '';
+      changed = true;
+    }
+    const lowerPath = (url.pathname || '').replace(/^\/+|\/+$/g, '').toLowerCase();
+    if (
+      lowerPath === 'redeem' ||
+      lowerPath.startsWith('redeem/') ||
+      lowerPath === 'vip' ||
+      lowerPath.startsWith('vip/')
+    ) {
+      url.pathname = '/';
+      changed = true;
+    }
+    if (changed) {
+      window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+    }
+  } catch {
+    // ignore URL cleanup errors
+  }
 }
 
 const save = (e: any) => {
@@ -505,6 +572,8 @@ const save = (e: any) => {
   if (e?.token && e?.expiresAt) {
     store.set(ADS_HINT_KEY, JSON.stringify({ expiresAt: e.expiresAt }));
     store.del('mrs_ads_expired_notice');
+    store.del(ENTITLEMENT_STORAGE_KEYS.expiredNoticePending);
+    setVipCookieAndRuntimeFlag(e.expiresAt);
   }
 };
 
@@ -699,17 +768,33 @@ export function isClientVipActive(): boolean {
   return detectClientVipState().isVip;
 }
 
-export async function finalizeVipActivationReload(expiresAt?: string): Promise<void> {
+export async function finalizeVipActivationReload(
+  expiresAt?: string,
+  options: { noReload?: boolean; tier?: 'vip' | 'reward' } = {}
+): Promise<void> {
   if (expiresAt) {
     store.set(ADS_HINT_KEY, JSON.stringify({ expiresAt }));
+    setVipCookieAndRuntimeFlag(expiresAt);
   }
   store.del('mrs_ads_expired_notice');
+  store.del(ENTITLEMENT_STORAGE_KEYS.expiredNoticePending);
+  stripVipDeepLinkFromUrl();
+
   try {
     const gate = typeof window !== 'undefined' ? (window as any).MRS_ADS : null;
     if (gate && typeof gate.enterVipMode === 'function') {
-      await gate.enterVipMode(expiresAt);
+      await gate.enterVipMode(expiresAt, {
+        noReload: Boolean(options?.noReload),
+        tier: options?.tier,
+      });
     }
   } catch {}
+
+  if (options?.noReload) {
+    broadcastVipStateChange();
+    return;
+  }
+
   try {
     if (typeof window !== 'undefined' && window.location && typeof window.location.reload === 'function') {
       window.location.reload();
@@ -717,7 +802,7 @@ export async function finalizeVipActivationReload(expiresAt?: string): Promise<v
   } catch {}
 }
 
-export function clearVipSession() {
+export function clearVipSession(options: { emitEvent?: boolean } = {}) {
   store.del(KEY);
   store.del(ADS_HINT_KEY);
   store.del(ENTITLEMENT_STORAGE_KEYS.adFree);
@@ -733,6 +818,16 @@ export function clearVipSession() {
       (window as any).MRS_ADS?.refresh?.();
     }
   } catch {}
+  if (options.emitEvent !== false) {
+    broadcastVipStateChange({
+      isActive: false,
+      isAdFree: false,
+      code: '',
+      activatedAt: '',
+      expiryDate: '',
+      durationMonths: 1,
+    });
+  }
 }
 
 export interface RedeemResponse {
@@ -845,8 +940,16 @@ export async function getVipStatus(): Promise<EntitlementData> {
     if (e.code === 'network' || !e.status || e.status >= 500) {
       return { ...cached, active: true, offline: true };
     }
-    store.del(KEY);
-    return { active: false, reason: e.code };
+    clearVipSession();
+    return {
+      active: false,
+      reason: e.code,
+      expiredAt: e.expiredAt,
+      plan: e.plan,
+      planLabel: e.planLabel,
+      deviceLimit: e.deviceLimit,
+      devicesCount: e.devicesCount,
+    };
   }
 }
 
@@ -884,8 +987,16 @@ export async function refreshEntitlement(): Promise<EntitlementData> {
     if (e.code === 'network' || !e.status || e.status >= 500) {
       return { ...cached, active: true, offline: true };
     }
-    store.del(KEY); // 401/403/410: revoked, expired or tied to another device
-    return { active: false, reason: e.code };
+    clearVipSession(); // 401/403/410: revoked, expired or tied to another device -> transition cleanly to free tier
+    return {
+      active: false,
+      reason: e.code,
+      expiredAt: e.expiredAt,
+      plan: e.plan,
+      planLabel: e.planLabel,
+      deviceLimit: e.deviceLimit,
+      devicesCount: e.devicesCount,
+    };
   }
 }
 

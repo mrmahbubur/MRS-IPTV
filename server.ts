@@ -6477,9 +6477,12 @@ M R S IPTV Team
       // 1. Anti-Brute-Force & Credential Stuffing Defense
       const lockStatus = checkBruteForceLock(req);
       if (lockStatus.locked) {
+        res.setHeader('Retry-After', String(lockStatus.remainingSec));
         return res.status(429).json({
           success: false,
           locked: true,
+          code: 'TOO_MANY_ATTEMPTS',
+          retryAfterSeconds: lockStatus.remainingSec,
           message: `Too many failed activation attempts. For security, code entry is locked for ${Math.ceil(lockStatus.remainingSec / 60)} minute(s).`
         });
       }
@@ -6487,7 +6490,7 @@ M R S IPTV Team
       const { code, deviceId } = req.body;
       if (!code || !deviceId) {
         recordFailedCodeAttempt(req);
-        return res.status(400).json({ success: false, message: "Code and device ID are required." });
+        return res.status(400).json({ success: false, code: 'INVALID_FORMAT', message: "Code and device ID are required." });
       }
 
       const cleanCode = String(code).trim().replace(/[^0-9]/g, '');
@@ -6522,7 +6525,14 @@ M R S IPTV Team
         recordFailedCodeAttempt(req);
         return res.status(sqlResult.status || 400).json({
           success: false,
-          message: sqlResult.message
+          code: sqlResult.code,
+          friendlyCode: sqlResult.friendlyCode,
+          message: sqlResult.message,
+          ...(sqlResult.deviceLimit !== undefined ? { deviceLimit: sqlResult.deviceLimit } : {}),
+          ...(sqlResult.devicesCount !== undefined ? { devicesCount: sqlResult.devicesCount } : {}),
+          ...(sqlResult.expiredAt !== undefined ? { expiredAt: sqlResult.expiredAt } : {}),
+          ...(sqlResult.plan !== undefined ? { plan: sqlResult.plan } : {}),
+          ...(sqlResult.planLabel !== undefined ? { planLabel: sqlResult.planLabel } : {}),
         });
       }
 
@@ -6532,6 +6542,7 @@ M R S IPTV Team
         recordFailedCodeAttempt(req);
         return res.status(400).json({
           success: false,
+          code: 'INVALID_CODE',
           message: "Invalid activation code. The code you entered does not match any official pass code."
         });
       }
@@ -6542,6 +6553,10 @@ M R S IPTV Team
         recordFailedCodeAttempt(req);
         return res.status(403).json({
           success: false,
+          code: 'EXPIRED',
+          expiredAt: blacklisted.expiredAt,
+          plan: `${durationMonths}m`,
+          planLabel: `${durationMonths} Month${durationMonths > 1 ? 's' : ''}`,
           message: `This VIP activation code expired on ${new Date(blacklisted.expiredAt).toLocaleDateString()} and is permanently blacklisted. It cannot be used again.`
         });
       }
@@ -6556,6 +6571,11 @@ M R S IPTV Team
           logSecurityEvent(clientIp, 'TAMPER_DETECTED', 'HIGH', `Unauthorized multi-device sharing attempt for VIP pass ${cleanCode}. Bound to ${existing.deviceId}, attempted by ${deviceId}`, '/api/activate-code');
           return res.status(403).json({
             success: false,
+            code: 'DEVICE_LIMIT',
+            deviceLimit: 1,
+            devicesCount: 1,
+            plan: `${existing.durationMonths || durationMonths}m`,
+            planLabel: `${existing.durationMonths || durationMonths} Month${(existing.durationMonths || durationMonths) > 1 ? 's' : ''}`,
             message: "This activation code is already locked to another device. Each code can only be used by 1 user on 1 device."
           });
         }
@@ -6577,6 +6597,10 @@ M R S IPTV Team
 
           return res.status(403).json({
             success: false,
+            code: 'EXPIRED',
+            expiredAt: existing.expiryDate,
+            plan: `${existing.durationMonths || durationMonths}m`,
+            planLabel: `${existing.durationMonths || durationMonths} Month${(existing.durationMonths || durationMonths) > 1 ? 's' : ''}`,
             message: `This VIP activation code expired on ${new Date(existing.expiryDate).toLocaleDateString()} and is now blacklisted. It cannot be used again.`
           });
         }

@@ -29,6 +29,7 @@ import {
   getCachedEntitlement,
   formatActivationCodeInput,
   finalizeVipActivationReload,
+  broadcastVipStateChange,
   CheckoutChallenge,
   PaymentMethodConfig,
   OrderResponse 
@@ -57,7 +58,9 @@ interface PremiumModalProps {
   initialMonths?: 1 | 2 | 6 | 12;
   initialTab?: PremiumModalTab;
   initialCode?: string;
+  initialEmail?: string;
   onTabChange?: (tab: PremiumModalTab) => void;
+  onOpenAccountDevices?: () => void;
   upgradeContext?: 'reward_expired' | 'plan_expired' | 'renewal_reminder' | 'default';
   upgradeSource?: ConversionFunnelSource;
 }
@@ -106,7 +109,9 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
   initialMonths,
   initialTab,
   initialCode,
+  initialEmail,
   onTabChange,
+  onOpenAccountDevices,
   upgradeContext = 'default',
   upgradeSource,
 }) => {
@@ -175,6 +180,9 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
     if (initialCode && initialCode.trim()) {
       setInputCode(formatActivationCodeInput(initialCode));
     }
+    if (initialEmail && initialEmail.trim()) {
+      setRedeemEmail(initialEmail.trim());
+    }
     if (initialTab) {
       setActiveTab(initialTab);
       if (initialMonths) {
@@ -186,7 +194,7 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
       setSelectedMonths(initialMonths);
       setActiveTab('packages');
     }
-  }, [isOpen, initialMonths, initialTab, initialCode]);
+  }, [isOpen, initialMonths, initialTab, initialCode, initialEmail]);
 
   useEffect(() => {
     if (cooldownSecondsLeft <= 0) return;
@@ -749,11 +757,19 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
           duration_months: res.durationMonths || res.state.durationMonths || detectedCodeDuration || selectedMonths,
           source: effectiveSource,
         });
+        broadcastVipStateChange(res.state);
         onStateChange(res.state);
         setRedeemReloadPending(true);
         const expiryToFinalize = res.expiresAt || res.state.expiryDate;
+        const isInPlaceExtension = Boolean(res.extended && isVipActive);
         redeemReloadTimerRef.current = window.setTimeout(() => {
-          finalizeVipActivationReload(expiryToFinalize);
+          if (isInPlaceExtension) {
+            finalizeVipActivationReload(expiryToFinalize, { noReload: true });
+            setRedeemReloadPending(false);
+            onClose();
+          } else {
+            finalizeVipActivationReload(expiryToFinalize);
+          }
         }, 900);
       } else {
         if (res.fields?.email || res.activationStatus === 'invalid_email' || res.errorCode === 'INVALID_EMAIL') {
@@ -788,12 +804,22 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
         friendlyCode: err?.friendlyCode,
         status: err?.status,
         retryAfterSeconds,
+        deviceLimit: typeof err?.deviceLimit === 'number' ? err.deviceLimit : undefined,
+        devicesCount: typeof err?.devicesCount === 'number' ? err.devicesCount : undefined,
+        expiredAt: typeof err?.expiredAt === 'string' ? err.expiredAt : undefined,
+        plan: typeof err?.plan === 'string' ? err.plan : undefined,
+        planLabel: typeof err?.planLabel === 'string' ? err.planLabel : undefined,
         fields: err?.fields || null,
         message: err?.message || 'Failed to verify pass code. Please check code or contact support.',
         errorDetails: buildActivateCodeErrorDetails({
           activationStatus,
           status: err?.status,
           retryAfterSeconds,
+          deviceLimit: typeof err?.deviceLimit === 'number' ? err.deviceLimit : undefined,
+          devicesCount: typeof err?.devicesCount === 'number' ? err.devicesCount : undefined,
+          expiredAt: typeof err?.expiredAt === 'string' ? err.expiredAt : undefined,
+          plan: typeof err?.plan === 'string' ? err.plan : undefined,
+          planLabel: typeof err?.planLabel === 'string' ? err.planLabel : undefined,
         }),
       });
     }
@@ -2010,7 +2036,9 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                               {redeemReloadPending && (
                                 <span className="inline-flex items-center gap-1 text-[#00D9FF] font-bold">
                                   <Loader2 className="w-3 h-3 animate-spin" />
-                                  Unlocking ad-free VIP mode...
+                                  {redeemResult.extended && isVipActive
+                                    ? 'Applying extended VIP plan...'
+                                    : 'Unlocking ad-free VIP mode...'}
                                 </span>
                               )}
                             </div>
@@ -2020,6 +2048,17 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
 
                       {!redeemResult.success && (errMeta?.showPackagesCta || errMeta?.showSupportCta || errMeta?.suggestedAction === 'retry') && (
                         <div className="pt-1 pl-6 flex flex-wrap gap-2">
+                          {errMeta.suggestedAction === 'manage_devices' && onOpenAccountDevices && (
+                            <button
+                              type="button"
+                              onClick={onOpenAccountDevices}
+                              className="min-h-[34px] px-3 py-1 rounded-lg bg-[#00D9FF]/20 hover:bg-[#00D9FF]/30 border border-[#00D9FF]/45 text-[#7CEEFF] text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                            >
+                              <ShieldCheck className="w-3 h-3 shrink-0" />
+                              <span>Manage Linked Devices</span>
+                              <ArrowRight className="w-3 h-3 shrink-0" />
+                            </button>
+                          )}
                           {errMeta.showPackagesCta && (
                             <button
                               type="button"
@@ -2073,7 +2112,9 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                   )}
                   <span>
                     {redeemReloadPending
-                      ? 'VIP Unlocked! Applying Ad-Free Mode...'
+                      ? redeemResult?.extended && isVipActive
+                        ? 'Applying Extended VIP Plan...'
+                        : 'VIP Unlocked! Applying Ad-Free Mode...'
                       : cooldownSecondsLeft > 0
                         ? `Try Again in ${cooldownSecondsLeft}s`
                         : isRedeeming

@@ -57,8 +57,26 @@ async function api(path, init) {
   catch { const e = new Error('Cannot reach the server. Check your internet connection and try again.'); e.code = 'network'; throw e; }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const e = new Error(data?.error?.message || 'Request failed');
-    e.status = res.status; e.code = data?.error?.code; e.fields = data?.error?.fields || null;
+    const errPayload = data?.error || {};
+    const e = new Error(errPayload.message || 'Request failed');
+    e.status = res.status;
+    e.code = errPayload.code;
+    e.friendlyCode = errPayload.friendlyCode;
+    e.fields = errPayload.fields || null;
+    const retryHeader = res.headers && typeof res.headers.get === 'function'
+      ? (res.headers.get('retry-after') || res.headers.get('ratelimit-reset'))
+      : null;
+    const parsedHeaderRetry = retryHeader ? Number(retryHeader) : NaN;
+    if (typeof errPayload.retryAfterSeconds === 'number' && Number.isFinite(errPayload.retryAfterSeconds)) {
+      e.retryAfterSeconds = errPayload.retryAfterSeconds;
+    } else if (Number.isFinite(parsedHeaderRetry) && parsedHeaderRetry > 0) {
+      e.retryAfterSeconds = Math.ceil(parsedHeaderRetry);
+    }
+    if (typeof errPayload.deviceLimit === 'number') e.deviceLimit = errPayload.deviceLimit;
+    if (typeof errPayload.devicesCount === 'number') e.devicesCount = errPayload.devicesCount;
+    if (typeof errPayload.expiredAt === 'string' && errPayload.expiredAt) e.expiredAt = errPayload.expiredAt;
+    if (typeof errPayload.plan === 'string' && errPayload.plan) e.plan = errPayload.plan;
+    if (typeof errPayload.planLabel === 'string' && errPayload.planLabel) e.planLabel = errPayload.planLabel;
     throw e;
   }
   return data;

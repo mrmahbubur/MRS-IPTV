@@ -33,7 +33,8 @@ import {
   getLastOrderId,
   refreshEntitlement, 
   syncPendingOrderVip,
-  getCachedEntitlement 
+  getCachedEntitlement,
+  stripVipDeepLinkFromUrl,
 } from './lib/mrsVip';
 import {
   cleanupExpiredOrRevokedRewardArtifacts,
@@ -593,6 +594,7 @@ export default function App() {
   const [premiumInitialMonths, setPremiumInitialMonths] = useState<1 | 2 | 6 | 12>(1);
   const [premiumInitialTab, setPremiumInitialTab] = useState<PremiumModalTab>('packages');
   const [premiumInitialCode, setPremiumInitialCode] = useState('');
+  const [premiumInitialEmail, setPremiumInitialEmail] = useState('');
   const [premiumUpgradeContext, setPremiumUpgradeContext] = useState<
     'reward_expired' | 'plan_expired' | 'renewal_reminder' | 'default'
   >('default');
@@ -628,12 +630,14 @@ export default function App() {
       context: 'reward_expired' | 'plan_expired' | 'renewal_reminder' | 'default' = 'default',
       source: ConversionFunnelSource = 'direct',
       tab: PremiumModalTab = 'packages',
-      code?: string
+      code?: string,
+      email?: string
     ) => {
       const normalizedSource = setLastConversionSource(source);
       setPremiumInitialMonths(months);
       setPremiumInitialTab(tab);
       setPremiumInitialCode(typeof code === 'string' ? code : '');
+      setPremiumInitialEmail(typeof email === 'string' ? email : '');
       setPremiumUpgradeContext(context);
       setPremiumUpgradeSource(normalizedSource);
       trackGaEvent('vip_modal_opened', {
@@ -650,47 +654,27 @@ export default function App() {
   const handleClosePremiumModal = useCallback(() => {
     setIsPremiumModalOpen(false);
     setPremiumInitialCode('');
-    try {
-      if (typeof window === 'undefined' || !window.history?.replaceState) return;
-      const url = new URL(window.location.href);
-      let changed = false;
-      const modalParam = (url.searchParams.get('modal') || '').trim().toLowerCase();
-      if (modalParam === 'vip' || modalParam === 'premium') {
-        url.searchParams.delete('modal');
-        url.searchParams.delete('tab');
-        changed = true;
-      }
-      for (const key of ['vip', 'vipTab', 'vip_tab', 'code', 'vipCode', 'passCode', 'months']) {
-        if (url.searchParams.has(key)) {
-          url.searchParams.delete(key);
-          changed = true;
-        }
-      }
-      const lowerHash = (url.hash || '').trim().toLowerCase();
-      if (lowerHash.startsWith('#vip') || lowerHash === '#redeem' || lowerHash === '#redeem-vip' || lowerHash === '#perks') {
-        url.hash = '';
-        changed = true;
-      }
-      if (changed) {
-        window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
-      }
-    } catch {
-      // ignore URL cleanup errors
-    }
+    setPremiumInitialEmail('');
+    stripVipDeepLinkFromUrl();
   }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
     const syncFromUrl = () => {
-      const target = parseVipDeepLink(window.location.search, window.location.hash);
+      const target = parseVipDeepLink(
+        window.location.search,
+        window.location.hash,
+        window.location.pathname
+      );
       if (!target.shouldOpen) return;
       openVipModal(
         target.months || 1,
         'default',
         'direct',
         target.tab,
-        target.code
+        target.code,
+        target.email
       );
     };
 
@@ -699,6 +683,7 @@ export default function App() {
         tab?: PremiumModalTab;
         months?: 1 | 2 | 6 | 12;
         code?: string;
+        email?: string;
         context?: 'reward_expired' | 'plan_expired' | 'renewal_reminder' | 'default';
         source?: ConversionFunnelSource;
       }>)?.detail;
@@ -709,7 +694,8 @@ export default function App() {
         detail?.context || 'default',
         detail?.source || 'direct',
         resolvedTab,
-        detail?.code
+        detail?.code,
+        detail?.email
       );
     };
 
@@ -1737,6 +1723,12 @@ export default function App() {
         initialMonths={premiumInitialMonths}
         initialTab={premiumInitialTab}
         initialCode={premiumInitialCode}
+        initialEmail={premiumInitialEmail}
+        onOpenAccountDevices={() => {
+          handleClosePremiumModal();
+          setAccountInitialTab('account');
+          setIsAccountModalOpen(true);
+        }}
         onTabChange={(nextTab) => {
           setPremiumInitialTab(nextTab);
           try {
@@ -1857,7 +1849,12 @@ export default function App() {
         onClose={() => setIsAccountModalOpen(false)}
         initialTab={accountInitialTab}
         adFreeState={adFreeState}
-        onStateChange={(newState) => setAdFreeState(newState)}
+        onStateChange={(newState) => {
+          setAdFreeState(newState);
+          if (!newState.isActive) {
+            loadChannels(true).catch(() => {});
+          }
+        }}
         onOpenPremiumModal={(tab) => openVipModal(1, 'default', 'account_modal', tab || 'packages')}
         onOpenLegalModal={handleOpenLegalModal}
         favoritesCount={favorites.length}

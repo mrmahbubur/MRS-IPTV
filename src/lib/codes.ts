@@ -308,22 +308,29 @@ export interface VipDeepLinkTarget {
   tab: 'packages' | 'redeem' | 'perks';
   months?: 1 | 2 | 6 | 12;
   code?: string;
+  email?: string;
 }
 
 /**
- * Parses URL query parameters & hash fragments for deep-linking directly into
- * a specific PremiumModal tab (?vipTab=redeem, ?vip=perks, ?code=MRS-..., #vip-redeem, etc.).
+ * Parses URL query parameters, hash fragments, and path routes for deep-linking directly into
+ * a specific PremiumModal tab or pre-filled redemption code (?vipTab=redeem, ?code=MRS-..., #vip-redeem/MRS-..., /redeem/MRS-...).
  */
-export function parseVipDeepLink(search = '', hash = ''): VipDeepLinkTarget {
+export function parseVipDeepLink(search = '', hash = '', pathname = ''): VipDeepLinkTarget {
   const result: VipDeepLinkTarget = {
     shouldOpen: false,
     tab: 'packages',
   };
 
   try {
+    const rawHash = String(hash || '').trim();
+    const [hashBaseRaw, hashQueryRaw = ''] = rawHash.split('?');
+    const cleanHash = hashBaseRaw.toLowerCase();
+    const hashParams = new URLSearchParams(hashQueryRaw);
     const cleanSearch = String(search || '').replace(/^\?/, '');
-    const params = new URLSearchParams(cleanSearch);
-    const cleanHash = String(hash || '').trim().toLowerCase();
+    const searchParams = new URLSearchParams(cleanSearch);
+
+    const getParam = (name: string): string | null =>
+      searchParams.get(name) ?? hashParams.get(name);
 
     const validTabs = new Set(['packages', 'redeem', 'perks']);
     const normalizeTab = (val: string | null): 'packages' | 'redeem' | 'perks' | null => {
@@ -335,22 +342,27 @@ export function parseVipDeepLink(search = '', hash = ''): VipDeepLinkTarget {
       return validTabs.has(v) ? (v as 'packages' | 'redeem' | 'perks') : null;
     };
 
-    const rawCode = params.get('code') || params.get('vipCode') || params.get('passCode');
+    const rawCode = getParam('code') || getParam('vipCode') || getParam('passCode');
     if (rawCode && rawCode.trim()) {
       result.code = rawCode.trim();
       result.shouldOpen = true;
       result.tab = 'redeem';
     }
 
-    const rawMonths = Number(params.get('months') || params.get('plan'));
+    const rawEmail = getParam('email');
+    if (rawEmail && rawEmail.trim() && rawEmail.includes('@')) {
+      result.email = rawEmail.trim();
+    }
+
+    const rawMonths = Number(getParam('months') || getParam('plan'));
     if (rawMonths === 1 || rawMonths === 2 || rawMonths === 6 || rawMonths === 12) {
       result.months = rawMonths;
     }
 
-    const rawVipTab = normalizeTab(params.get('vipTab') || params.get('vip_tab'));
-    const rawVipFlag = params.get('vip');
-    const rawModal = (params.get('modal') || '').trim().toLowerCase();
-    const rawTab = normalizeTab(params.get('tab'));
+    const rawVipTab = normalizeTab(getParam('vipTab') || getParam('vip_tab'));
+    const rawVipFlag = getParam('vip');
+    const rawModal = (getParam('modal') || '').trim().toLowerCase();
+    const rawTab = normalizeTab(getParam('tab'));
 
     if (rawVipTab) {
       result.shouldOpen = true;
@@ -370,27 +382,74 @@ export function parseVipDeepLink(search = '', hash = ''): VipDeepLinkTarget {
       result.shouldOpen = true;
     }
 
-    if (cleanHash === '#vip' || cleanHash === '#vip-packages' || cleanHash === '#vip/packages') {
-      result.shouldOpen = true;
-      if (!rawVipTab && !result.code) result.tab = 'packages';
-    } else if (
-      cleanHash === '#vip-redeem' ||
-      cleanHash === '#vip/redeem' ||
-      cleanHash === '#redeem-vip' ||
-      cleanHash === '#redeem'
-    ) {
-      result.shouldOpen = true;
-      result.tab = 'redeem';
-    } else if (
-      cleanHash === '#vip-perks' ||
-      cleanHash === '#vip/perks' ||
-      cleanHash === '#perks'
-    ) {
-      result.shouldOpen = true;
-      result.tab = 'perks';
+    // Extract path-based segments from either hash (#vip-redeem/CODE, #redeem/CODE) or pathname (/redeem/CODE)
+    const inspectRoute = (routeStr: string, originalCaseStr: string) => {
+      if (!routeStr) return;
+      if (
+        routeStr === 'vip' ||
+        routeStr === 'vip-packages' ||
+        routeStr === 'vip/packages'
+      ) {
+        result.shouldOpen = true;
+        if (!rawVipTab && !result.code) result.tab = 'packages';
+        return;
+      }
+      if (
+        routeStr === 'vip-perks' ||
+        routeStr === 'vip/perks' ||
+        routeStr === 'perks'
+      ) {
+        result.shouldOpen = true;
+        result.tab = 'perks';
+        return;
+      }
+      if (
+        routeStr === 'vip-redeem' ||
+        routeStr === 'vip/redeem' ||
+        routeStr === 'redeem-vip' ||
+        routeStr === 'redeem'
+      ) {
+        result.shouldOpen = true;
+        result.tab = 'redeem';
+        return;
+      }
+      const codeSubMatch = originalCaseStr.match(/^(?:vip[-/])?redeem\/([^/?#]+)/i);
+      if (codeSubMatch && codeSubMatch[1]) {
+        result.shouldOpen = true;
+        result.tab = 'redeem';
+        if (!result.code) {
+          try {
+            result.code = decodeURIComponent(codeSubMatch[1]).trim();
+          } catch {
+            result.code = codeSubMatch[1].trim();
+          }
+        }
+      }
+    };
+
+    if (cleanHash.startsWith('#')) {
+      const strippedLower = cleanHash.slice(1).replace(/^\/+|\/+$/g, '');
+      const strippedOriginal = hashBaseRaw.slice(1).replace(/^\/+|\/+$/g, '');
+      if (strippedLower.startsWith('code=')) {
+        const inlineCode = strippedOriginal.slice(5).trim();
+        if (inlineCode) {
+          result.shouldOpen = true;
+          result.tab = 'redeem';
+          result.code = result.code || inlineCode;
+        }
+      } else {
+        inspectRoute(strippedLower, strippedOriginal);
+      }
+    }
+
+    if (pathname) {
+      const rawPath = String(pathname || '').trim().replace(/^\/+|\/+$/g, '');
+      if (rawPath) {
+        inspectRoute(rawPath.toLowerCase(), rawPath);
+      }
     }
   } catch {
-    // ignore malformed search/hash
+    // ignore malformed search/hash/pathname
   }
 
   return result;

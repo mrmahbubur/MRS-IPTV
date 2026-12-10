@@ -25,6 +25,7 @@ import {
   EntitlementData,
   getPaymentMethods,
   getVipStatus,
+  refreshEntitlement,
   removeDevice,
   submitSupportContact,
 } from '../lib/mrsVip';
@@ -119,10 +120,30 @@ export const AccountSupportModal: React.FC<AccountSupportModalProps> = ({
     statusData?.daysRemaining ?? (remainingSeconds > 0 ? Math.ceil(remainingSeconds / 86400) : 0);
 
   const handleRemoveDevice = async (deviceHash: string) => {
+    const removedCurrent = Boolean(
+      statusData?.devices?.find((d) => d.deviceHash === deviceHash)?.isCurrent
+    );
     setRemovingHash(deviceHash);
     setDeviceBanner(null);
     try {
       await removeDevice(deviceHash);
+      if (removedCurrent) {
+        const fresh = await refreshEntitlement();
+        if (!fresh.active) {
+          onStateChange({
+            isActive: false,
+            isAdFree: false,
+            code: '',
+            deviceId: adFreeState.deviceId,
+            activatedAt: '',
+            expiryDate: '',
+            durationMonths: 1,
+          });
+          setStatusData(fresh);
+          setDeviceBanner('This device was unlinked from your VIP pass.');
+          return;
+        }
+      }
       setDeviceBanner('Device slot removed cleanly.');
       await loadAccountStatus();
     } catch (e: any) {
@@ -136,6 +157,7 @@ export const AccountSupportModal: React.FC<AccountSupportModalProps> = ({
     clearVipSession();
     onStateChange({
       isActive: false,
+      isAdFree: false,
       code: '',
       deviceId: adFreeState.deviceId,
       activatedAt: '',
