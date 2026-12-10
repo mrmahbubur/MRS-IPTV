@@ -10,7 +10,7 @@ import { randomBytes } from 'node:crypto';
 import { config, PLANS, CHANNELS } from './config.js';
 import { get, all, run, tx, nowIso, audit, Abort } from './db.js';
 import { allocateCode, addMonths } from './codes.js';
-import { queueActivationEmail, queueAutoActivatedEmail, queueRejectionEmail, processOutbox } from './mailer.js';
+import { queueActivationEmail, queueAutoActivatedEmail, queueRejectionEmail, queueExpiryReminderEmails, processOutbox } from './mailer.js';
 import { last10, normalizeEmail, normalizeTrxInput } from './validators.js';
 import { isTimestampExpired, parseTimestampMs } from '../../../src/lib/timestampHelper.js';
 
@@ -646,7 +646,14 @@ export function triggerDelayedActivations() {
     }
   }
 
-  if (activatedCount > 0) {
+  let remindersQueued = 0;
+  try {
+    remindersQueued = queueExpiryReminderEmails(24);
+  } catch (err) {
+    console.error('[ExpiryReminder] Error queuing renewal reminders:', err?.message || err);
+  }
+
+  if (activatedCount > 0 || remindersQueued > 0) {
     processOutbox().catch(() => {});
   }
 

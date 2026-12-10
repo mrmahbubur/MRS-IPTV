@@ -720,7 +720,79 @@ export default function App() {
   });
   const confirmedPlaybackStartRef = useRef<{ channelId: string; startedAt: number } | null>(null);
   const promptedMatchIdsRef = useRef<Set<string>>(new Set());
+  const rewardSwitchPromptShownRef = useRef<boolean>(false);
+  const [switchUpgradeOffer, setSwitchUpgradeOffer] = useState<{
+    channelName: string;
+    isSports: boolean;
+    cooldownMinutes: number;
+  } | null>(null);
   const [isReferralModalOpen, setIsReferralModalOpen] = useState(false);
+
+  // Honor public window.MRS_ADS.showGate() and showReward() events cleanly at natural moments
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onOpenDailyGate = (ev: Event) => {
+      if (!isFreeMode || selectedChannel) return;
+      if (
+        document.documentElement.dataset.mrsModalOpen === '1' ||
+        isAccountModalOpen ||
+        isLegalModalOpen ||
+        isPremiumModalOpen
+      ) {
+        return;
+      }
+      const currentAdState = getStoredAdFreeState();
+      if (currentAdState.isActive || currentAdState.isAdFree) return;
+      const gateCheck = evaluateDailyGateNeed(dailyStatus);
+      if (!gateCheck.needed) return;
+      const detail = (ev as CustomEvent)?.detail;
+      const triggerVal =
+        detail?.trigger === 'app_open' ||
+        detail?.trigger === 'channel_switch' ||
+        detail?.trigger === 'viewing_timer'
+          ? detail.trigger
+          : gateCheck.trigger;
+      setDailyGateTargetChannel(null);
+      setDailyGateTrigger(triggerVal);
+      setDailyGateAdNumber(gateCheck.adNumber);
+      setDailyGateAdsRequired(gateCheck.adsRequired);
+      setPendingPlayAction(null);
+      setIsDailyGateOpen(true);
+    };
+
+    const onOpenRewardPrompt = () => {
+      if (!isFreeMode) return;
+      const currentAdState = getStoredAdFreeState();
+      if (currentAdState.isActive || currentAdState.isAdFree) return;
+      setRewardPromptState({
+        isOpen: true,
+        reason: 'vip_channel',
+        channel: null,
+      });
+    };
+
+    window.addEventListener('mrs_open_daily_gate', onOpenDailyGate);
+    window.addEventListener('mrs_open_reward_prompt', onOpenRewardPrompt);
+    return () => {
+      window.removeEventListener('mrs_open_daily_gate', onOpenDailyGate);
+      window.removeEventListener('mrs_open_reward_prompt', onOpenRewardPrompt);
+    };
+  }, [dailyStatus, isFreeMode, selectedChannel, isAccountModalOpen, isLegalModalOpen, isPremiumModalOpen]);
+
+  useEffect(() => {
+    if (rewardExpiredNotice === null || adFreeState.isActive) {
+      rewardSwitchPromptShownRef.current = false;
+      setSwitchUpgradeOffer(null);
+    }
+  }, [rewardExpiredNotice, adFreeState.isActive]);
+
+  useEffect(() => {
+    if (!switchUpgradeOffer) return;
+    const t = window.setTimeout(() => {
+      setSwitchUpgradeOffer(null);
+    }, 15000);
+    return () => window.clearTimeout(t);
+  }, [switchUpgradeOffer]);
 
   // --- Autonomous Referral Engine & Live Heartbeat Loop ---
   useEffect(() => {
@@ -1072,6 +1144,7 @@ export default function App() {
   const handleSelectChannel = useCallback((channel: Channel, contextChannels?: Channel[]) => {
     const currentAdState = getStoredAdFreeState();
     const isVipActive = Boolean(currentAdState.isActive || currentAdState.isAdFree);
+    const wasAlreadyPlaying = Boolean(selectedChannel);
     if (isVipChannel(channel) && isFreeMode && !isVipActive) {
       trackGaEvent('vip_channel_locked_tap', {
         channel_id: channel.id,
@@ -1124,8 +1197,39 @@ export default function App() {
       });
       setIsAppPip(false);
       setSelectedChannel(targetToPlay);
+
+      // Zero-interruption conversion offer cleanly on natural channel switch after 1-hour rewarded pass ends
+      if (
+        isFreeMode &&
+        !isVipActive &&
+        wasAlreadyPlaying &&
+        rewardExpiredNotice !== null &&
+        !rewardSwitchPromptShownRef.current
+      ) {
+        rewardSwitchPromptShownRef.current = true;
+        const teaser = getSportsMatchTeaser(targetToPlay);
+        const isSports = Boolean(
+          teaser.isLiveSports ||
+            /sport|cricket|football|soccer|ipl|world cup|f1/i.test(
+              `${targetToPlay.category || ''} ${targetToPlay.name || ''}`
+            )
+        );
+        setSwitchUpgradeOffer({
+          channelName: targetToPlay.name,
+          isSports,
+          cooldownMinutes: rewardExpiredNotice,
+        });
+      }
     });
-  }, [sortedChannels, triggerChannelAdCheckAndExecute, addToWatchHistory, isFreeMode, findMatchingChannel]);
+  }, [
+    selectedChannel,
+    sortedChannels,
+    triggerChannelAdCheckAndExecute,
+    addToWatchHistory,
+    isFreeMode,
+    rewardExpiredNotice,
+    findMatchingChannel,
+  ]);
 
 
   const handleNext = useCallback(() => {
@@ -1388,6 +1492,44 @@ export default function App() {
                 aria-label="Dismiss VIP expiry tip"
                 onClick={() => setFirstTimeVipExpiryTip(false)}
                 className="w-9 h-9 flex items-center justify-center rounded-lg text-white/60 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4 shrink-0" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {switchUpgradeOffer && isFreeMode && !adFreeState.isActive && !adFreeState.isAdFree && (
+          <div
+            data-reward-switch-offer="1"
+            role="status"
+            className="fixed bottom-24 sm:bottom-8 left-4 right-4 sm:right-auto sm:max-w-md z-[124] p-3.5 rounded-xl bg-[rgba(12,18,40,0.95)] border border-amber-400/45 shadow-[0_18px_45px_rgba(0,0,0,0.9)] backdrop-blur-xl flex items-center justify-between gap-3 text-white"
+          >
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-amber-300 truncate">
+                Free VIP Hour Ended · Switched to {switchUpgradeOffer.channelName}
+              </p>
+              <p className="text-[11px] text-white/85 leading-snug mt-0.5">
+                Watch {switchUpgradeOffer.isSports ? 'the rest of the match' : 'the rest of the day'} uninterrupted — 6M VIP saves 50 TK.
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setSwitchUpgradeOffer(null);
+                  dismissRewardExpiredNotice();
+                  openVipModal(6, 'reward_expired', 'reward_expired');
+                }}
+                className="mrs-free-upsell min-h-[36px] px-3 py-1.5 rounded-lg btn-premium-gold text-xs font-extrabold cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                Go VIP · Save 50 TK
+              </button>
+              <button
+                type="button"
+                aria-label="Dismiss channel switch VIP offer"
+                onClick={() => setSwitchUpgradeOffer(null)}
+                className="w-8 h-8 flex items-center justify-center rounded-lg text-white/60 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4 shrink-0" />
               </button>
@@ -1855,7 +1997,9 @@ export default function App() {
             loadChannels(true).catch(() => {});
           }
         }}
-        onOpenPremiumModal={(tab) => openVipModal(1, 'default', 'account_modal', tab || 'packages')}
+        onOpenPremiumModal={(tab, months) =>
+          openVipModal(months || 1, 'default', 'account_modal', tab || 'packages')
+        }
         onOpenLegalModal={handleOpenLegalModal}
         favoritesCount={favorites.length}
         watchHistoryCount={watchHistory.length}

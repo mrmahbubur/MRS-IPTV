@@ -181,7 +181,9 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
       setInputCode(formatActivationCodeInput(initialCode));
     }
     if (initialEmail && initialEmail.trim()) {
-      setRedeemEmail(initialEmail.trim());
+      const cleanInitialEmail = initialEmail.trim();
+      setRedeemEmail(cleanInitialEmail);
+      setEmail((prev) => prev || cleanInitialEmail);
     }
     if (initialTab) {
       setActiveTab(initialTab);
@@ -1939,7 +1941,15 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                     cooldownSecondsLeft > 0
                       ? cooldownSecondsLeft
                       : redeemResult.retryAfterSeconds;
-                  const supportWaHref = `https://wa.me/${supportMeta.whatsapp.replace(/[^\d]/g, '') || '8801810853282'}`;
+                  const waDigits = supportMeta.whatsapp.replace(/[^\d]/g, '') || '8801810853282';
+                  const waContextLines = [
+                    'Hello M R S IPTV Support, I need help with VIP pass redemption.',
+                    inputCode.trim() ? `Code: ${inputCode.trim()}` : '',
+                    redeemEmail.trim() ? `Email: ${redeemEmail.trim()}` : '',
+                    errMeta?.planLabel ? `Plan: ${errMeta.planLabel}` : '',
+                    errMeta?.category ? `Issue: ${errMeta.title}` : '',
+                  ].filter(Boolean);
+                  const supportWaHref = `https://wa.me/${waDigits}?text=${encodeURIComponent(waContextLines.join('\n'))}`;
                   return (
                     <div
                       role={redeemResult.success ? 'status' : 'alert'}
@@ -2056,6 +2066,24 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                             >
                               <ShieldCheck className="w-3 h-3 shrink-0" />
                               <span>Manage Linked Devices</span>
+                              <ArrowRight className="w-3 h-3 shrink-0" />
+                            </button>
+                          )}
+                          {errMeta.suggestedAction === 'manage_devices' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedMonths(6);
+                                if (redeemEmail.trim() && !email.trim()) {
+                                  setEmail(redeemEmail.trim());
+                                }
+                                setRedeemResult(null);
+                                handleSelectTab('packages');
+                              }}
+                              className="min-h-[34px] px-3 py-1 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                            >
+                              <Crown className="w-3 h-3 shrink-0" />
+                              <span>Upgrade 6M VIP · Save 50 TK</span>
                               <ArrowRight className="w-3 h-3 shrink-0" />
                             </button>
                           )}

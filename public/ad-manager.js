@@ -174,6 +174,8 @@
     try {
       var ua = (win.navigator && win.navigator.userAgent) || '';
       if (/wv\)/i.test(ua) || /\bAndroid\b.*\bVersion\/[\d.]+\b/i.test(ua)) return true;
+      if (/(iPhone|iPod|iPad)/i.test(ua) && /AppleWebKit/i.test(ua) && !/(?:Safari|CriOS|FxiOS|EdgiOS|OPiOS)\//i.test(ua)) return true;
+      if (win.webkit && win.webkit.messageHandlers) return true;
       if (win.ReactNativeWebView || win.AndroidInterface || win.__MRS_NATIVE_WEBVIEW) return true;
     } catch (e) {}
     return false;
@@ -1214,7 +1216,9 @@
 
   function schedulePushPrePrompt() {
     if (!isFreeState() || !hasAdConsent() || !serverFormatConfig.formats.push) return;
-    if (areExtraFormatsSuppressed() || !isMonetagRegularAllowed()) return;
+    var activeTier = getUserTier();
+    if (activeTier === 'pending' || activeTier === 'vip' || activeTier === 'reward' || activeTier === 'daily') return;
+    if (!isMonetagRegularAllowed()) return;
     if (isNativeWebView() || !('Notification' in win)) return;
     if (win.Notification.permission !== 'default') return;
 
@@ -1260,11 +1264,8 @@
 
     var pushDelayMs = typeof caps.pushDelayMs === 'number' && caps.pushDelayMs > 0 ? caps.pushDelayMs : 60000;
     var pushMinVisits = typeof caps.pushMinVisits === 'number' && caps.pushMinVisits >= 1 ? caps.pushMinVisits : 2;
-    if (visits >= pushMinVisits) {
-      pushTimer = setTimeout(showPrePrompt, Math.min(3500, pushDelayMs));
-    } else {
-      pushTimer = setTimeout(showPrePrompt, pushDelayMs);
-    }
+    if (visits < pushMinVisits) return;
+    pushTimer = setTimeout(showPrePrompt, Math.min(3500, pushDelayMs));
   }
 
   function monitorEmptyDynamicSlots() {

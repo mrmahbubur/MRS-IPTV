@@ -261,28 +261,43 @@ export function createPaymentRouter(options: { channelLookup?: (targetUrl: strin
 
   router.get('/status', limiter(60_000, 120), (req: Request, res: Response) => {
     const token = bearer(req) || (typeof req.query.token === 'string' ? req.query.token : '');
+    const dailyToken =
+      (req.get('x-daily-token') as string) ||
+      (typeof req.query.dailyToken === 'string' ? req.query.dailyToken : '');
     const rawDeviceId = req.get('x-device-id') || (typeof req.query.deviceId === 'string' ? req.query.deviceId : '');
     const deviceId = String(rawDeviceId || '').trim();
-    const r = getEntitlementStatus({ token, deviceId }) as any;
+    let r = getEntitlementStatus({ token, deviceId }) as any;
+    if (!r.ok && dailyToken) {
+      const dailyRes = getEntitlementStatus({ token: dailyToken, deviceId }) as any;
+      if (dailyRes?.ok && (dailyRes.kind === 'daily' || dailyRes.tier === 'daily')) {
+        r = dailyRes;
+      }
+    }
     if (!r.ok) {
       return res.status(r.status).json({
         ok: false,
-        data: { active: false },
+        tier: 'none',
+        expiresAt: null,
+        data: { active: false, tier: 'none', expiresAt: null },
         active: false,
         error: formatApiError(r),
       });
     }
-    const statusPlan =
-      r.kind === 'reward' ||
-      r.kind === 'sponsor_reward' ||
-      r.plan === 'reward1h' ||
-      r.plan === 'sponsor_reward'
-        ? 'reward1h'
-        : 'vip';
+    const isDaily = r.kind === 'daily' || r.tier === 'daily' || r.plan === 'daily';
+    const isReward =
+      !isDaily &&
+      (r.kind === 'reward' ||
+        r.kind === 'sponsor_reward' ||
+        r.plan === 'reward1h' ||
+        r.plan === 'sponsor_reward');
+    const resolvedTier = isDaily ? 'daily' : isReward ? 'reward' : 'vip';
+    const statusPlan = isDaily ? 'daily' : isReward ? 'reward1h' : 'vip';
     const payload = {
       ...r,
+      tier: resolvedTier,
       plan: statusPlan,
       planCode: r.planCode || r.plan,
+      expiresAt: r.expiresAt || null,
     };
     res.json({ ok: true, data: payload, ...payload, error: null });
   });

@@ -2,7 +2,7 @@ import nodemailer from 'nodemailer';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config, PLANS, CHANNELS } from './config.js';
-import { get, all, run, nowIso, audit } from './db.js';
+import { get, all, run, tx, nowIso, audit } from './db.js';
 
 export const sentMail = []; // only filled in `json` transport mode (tests / dry runs)
 
@@ -39,9 +39,59 @@ const fmtDate = (d) => new Date(d).toUTCString().replace(/ GMT$/, ' UTC');
 const spaced = (code) => (String(code).includes('-') ? String(code) : String(code).replace(/(\d{5})(?=\d)/g, '$1 '));
 const fmtAmount = (minor, cur) => `${cur === 'BDT' ? '' : '$'}${(Number(minor || 0) / 100).toFixed(2).replace(/\.00$/, '')}${cur === 'BDT' ? ' TK' : ''}`;
 
+export function buildVipRedeemDeepLink({
+  siteUrl = config.brand.siteUrl,
+  code = '',
+  email = '',
+  tab = 'redeem',
+  months,
+} = {}) {
+  const base = String(siteUrl || 'https://mrstv.app').replace(/\/+$/, '');
+  const params = new URLSearchParams();
+  params.set('vipTab', tab || 'redeem');
+  if (code && String(code).trim()) {
+    params.set('code', String(code).trim());
+  }
+  if (email && String(email).trim()) {
+    params.set('email', String(email).trim());
+  }
+  if (months && [1, 2, 6, 12].includes(Number(months))) {
+    params.set('months', String(Number(months)));
+  }
+  return `${base}/?${params.toString()}`;
+}
+
+export function buildVipSupportWhatsAppLink({
+  whatsapp = config.brand.supportWhatsApp,
+  orderId = '',
+  planLabel = '',
+  code = '',
+  email = '',
+} = {}) {
+  const digits = String(whatsapp || '+8801810853282').replace(/[^\d]/g, '') || '8801810853282';
+  const parts = ['Hello M R S IPTV Support, I need assistance with my VIP Pass.'];
+  if (planLabel) parts.push(`Plan: ${planLabel}`);
+  if (orderId) parts.push(`Order Ref: ${orderId}`);
+  if (email) parts.push(`Email: ${email}`);
+  if (code) parts.push(`Code: ${code}`);
+  return `https://wa.me/${digits}?text=${encodeURIComponent(parts.join('\n'))}`;
+}
+
 export function renderActivationEmail({ order, code }) {
   const plan = PLANS[order.plan];
   const { name, siteUrl, supportWhatsApp } = config.brand;
+  const quickRedeemUrl = buildVipRedeemDeepLink({
+    siteUrl,
+    code,
+    email: order.email || '',
+    tab: 'redeem',
+  });
+  const waSupportUrl = buildVipSupportWhatsAppLink({
+    whatsapp: supportWhatsApp,
+    orderId: order.public_id,
+    planLabel: plan?.label || order.plan,
+    email: order.email || '',
+  });
   const clock = config.expiryFrom === 'issue'
     ? 'Your plan clock has started today. / আপনার প্ল্যানের মেয়াদ আজ থেকেই শুরু হয়েছে।'
     : `Your ${plan.label.toLowerCase()} starts counting only when you activate the code. / কোডটি অ্যাক্টিভেট করার পর থেকেই ${plan.label} মেয়াদ শুরু হবে।`;
@@ -54,16 +104,17 @@ export function renderActivationEmail({ order, code }) {
     `Plan:            VIP Pass – ${plan.label}`,
     `Activation code: ${code}`,
     `Order reference: ${order.public_id}`,
+    `1-Click Activate / Extend: ${quickRedeemUrl}`,
     ``,
     `How to activate (কীভাবে অ্যাক্টিভেট করবেন):`,
-    `1. Open ${siteUrl}`,
+    `1. Tap the 1-click link above (code & email pre-filled) or open ${siteUrl}`,
     `2. Tap the VIP Pass crown → "Redeem / Activate Code"`,
     `3. Enter or paste the code above and tap "ACTIVATE PASS NOW"`,
     ``,
     clock,
     `Keep your activation code private — do not share it publicly.`,
     ``,
-    `Need help? WhatsApp ${supportWhatsApp} and quote your order reference (${order.public_id}).`,
+    `Need help? WhatsApp ${supportWhatsApp} (${waSupportUrl}) and quote your order reference (${order.public_id}).`,
     `– ${name} (TV NETWORK)`,
   ].join('\n');
 
@@ -80,18 +131,21 @@ export function renderActivationEmail({ order, code }) {
   <div style="color:#94a3b8;font-size:11px;text-transform:uppercase;letter-spacing:1px">Activation code / অ্যাক্টিভেশন কোড</div>
   <div style="font-family:Consolas,Menlo,monospace;font-size:26px;font-weight:800;letter-spacing:2px;background:#0B0D12;border:1px dashed #F5B301;border-radius:10px;padding:14px 16px;margin:8px 0 6px;text-align:center;color:#F5B301">${esc(spaced(code))}</div>
   <div style="color:#94a3b8;font-size:12px;text-align:center">Exact code / আসল কোড: <b style="color:#ffffff">${esc(code)}</b></div>
+  <div style="text-align:center;margin:16px 0 4px">
+    <a href="${esc(quickRedeemUrl)}" style="display:inline-block;background:#F5B301;color:#0B0D12;font-weight:800;font-size:13px;text-decoration:none;padding:12px 22px;border-radius:10px">Activate / Extend in 1 Click →</a>
+  </div>
 </td></tr>
 <tr><td style="padding:10px 28px 6px;font-size:14px;line-height:1.6;color:#cbd5e1">
   <b style="color:#ffffff">How to activate / অ্যাক্টিভেট করার ৩টি ধাপ:</b>
   <ol style="margin:6px 0 12px 18px;padding:0">
-    <li>Open <a href="${esc(siteUrl)}" style="color:#38bdf8">${esc(siteUrl.replace(/^https?:\/\//, ''))}</a></li>
+    <li>Tap the 1-Click link above or open <a href="${esc(siteUrl)}" style="color:#38bdf8">${esc(siteUrl.replace(/^https?:\/\//, ''))}</a></li>
     <li>Open VIP Pass → <b>Redeem / Activate Code</b></li>
     <li>Paste your code and tap <b>ACTIVATE PASS NOW</b></li>
   </ol>
   <div style="color:#94a3b8;font-size:12px">${esc(clock)}</div>
 </td></tr>
 <tr><td style="padding:16px 28px 24px;font-size:12px;color:#94a3b8;border-top:1px solid #262d3d">
-  Order Ref: <span style="font-family:Consolas,monospace;color:#f8fafc">${esc(order.public_id)}</span> · WhatsApp Support: ${esc(supportWhatsApp)}
+  Order Ref: <span style="font-family:Consolas,monospace;color:#f8fafc">${esc(order.public_id)}</span> · <a href="${esc(waSupportUrl)}" style="color:#34d399;text-decoration:none">WhatsApp Support (${esc(supportWhatsApp)})</a>
 </td></tr>
 </table></td></tr></table></body></html>`;
   return { subject, text, html };
@@ -164,6 +218,18 @@ export function renderAutoActivatedEmail({ order, code, expiresAt }) {
   const plan = PLANS[order.plan];
   const { name, siteUrl, supportWhatsApp } = config.brand;
   const expiryFormatted = fmtDate(expiresAt);
+  const quickRedeemUrl = buildVipRedeemDeepLink({
+    siteUrl,
+    code,
+    email: order.email || '',
+    tab: 'redeem',
+  });
+  const waSupportUrl = buildVipSupportWhatsAppLink({
+    whatsapp: supportWhatsApp,
+    orderId: order.public_id,
+    planLabel: plan?.label || order.plan,
+    email: order.email || '',
+  });
   const subject = `Your ${name} VIP Pass is Now Automatically Active! (${plan.label})`;
 
   const text = [
@@ -175,13 +241,14 @@ export function renderAutoActivatedEmail({ order, code, expiresAt }) {
     `Activation code: ${code}`,
     `Order reference: ${order.public_id}`,
     `Valid Until:     ${expiryFormatted}`,
+    `Quick Link (pre-filled): ${quickRedeemUrl}`,
     ``,
     `How to start streaming:`,
-    `1. Open ${siteUrl}`,
+    `1. Open ${quickRedeemUrl}`,
     `2. Enjoy 8,200+ live HD sports, news, and entertainment streams immediately!`,
     `3. If prompted on a new device, your active code is: ${code}`,
     ``,
-    `Need help? WhatsApp ${supportWhatsApp} quoting your order reference.`,
+    `Need help? WhatsApp ${supportWhatsApp} (${waSupportUrl}) quoting your order reference.`,
     `– ${name}`,
   ].join('\n');
 
@@ -195,15 +262,77 @@ export function renderAutoActivatedEmail({ order, code, expiresAt }) {
 <div style="font-size:16px;margin-bottom:14px">VIP Pass – ${esc(plan.label)} (Active until ${esc(expiryFormatted)})</div>
 <div style="color:#8fa3d1;font-size:12px;text-transform:uppercase;letter-spacing:1px">Your Activated VIP Code</div>
 <div style="font-family:Consolas,Menlo,monospace;font-size:26px;letter-spacing:2px;background:#050816;border:1px dashed #10b981;border-radius:8px;padding:14px 16px;margin:6px 0 4px;text-align:center;color:#10b981">${esc(spaced(code))}</div>
-<div style="color:#8fa3d1;font-size:12px;text-align:center">Code: <b style="color:#e6ecff">${esc(code)}</b></div></td></tr>
+<div style="color:#8fa3d1;font-size:12px;text-align:center">Code: <b style="color:#e6ecff">${esc(code)}</b></div>
+<div style="text-align:center;margin:14px 0 4px">
+  <a href="${esc(quickRedeemUrl)}" style="display:inline-block;background:#10b981;color:#050816;font-weight:800;font-size:13px;text-decoration:none;padding:11px 20px;border-radius:8px">Link Another Device in 1 Click →</a>
+</div></td></tr>
 <tr><td style="padding:8px 28px 4px;font-size:14px;line-height:1.6">
 <b>Start Streaming Now</b><ol style="margin:6px 0 10px 18px;padding:0">
-<li>Open <a href="${esc(siteUrl)}" style="color:#38bdf8">${esc(siteUrl.replace(/^https?:\/\//, ''))}</a></li>
+<li>Open <a href="${esc(quickRedeemUrl)}" style="color:#38bdf8">${esc(siteUrl.replace(/^https?:\/\//, ''))}</a></li>
 <li>Your VIP pass is automatically recognized on your active device!</li>
 <li>Enjoy buffer-free 8,200+ premium live channels and sports.</li></ol>
 <div style="color:#8fa3d1">Your subscription is active until ${esc(expiryFormatted)}.</div></td></tr>
 <tr><td style="padding:16px 28px 24px;font-size:12px;color:#8fa3d1;border-top:1px solid #1b2a4d">
-Order reference <span style="font-family:Consolas,monospace">${esc(order.public_id)}</span> · Need help? WhatsApp ${esc(supportWhatsApp)}</td></tr>
+Order reference <span style="font-family:Consolas,monospace">${esc(order.public_id)}</span> · <a href="${esc(waSupportUrl)}" style="color:#34d399;text-decoration:none">WhatsApp ${esc(supportWhatsApp)}</a></td></tr>
+</table></td></tr></table></body></html>`;
+  return { subject, text, html };
+}
+
+export function renderExpiryReminderEmail({ entitlement, email, code = '' }) {
+  const plan = PLANS[entitlement.plan] || PLANS['1m'];
+  const renewMonths = plan?.months || 1;
+  const { name, siteUrl, supportWhatsApp } = config.brand;
+  const expiryFormatted = fmtDate(entitlement.ends_at);
+  const renewUrl = buildVipRedeemDeepLink({
+    siteUrl,
+    tab: 'packages',
+    months: renewMonths >= 6 ? renewMonths : 6,
+    email,
+  });
+  const quickRedeemUrl = buildVipRedeemDeepLink({
+    siteUrl,
+    tab: 'redeem',
+    code: code || '',
+    email,
+  });
+  const waSupportUrl = buildVipSupportWhatsAppLink({
+    whatsapp: supportWhatsApp,
+    planLabel: plan?.label || entitlement.plan,
+    email,
+    code: code || '',
+  });
+  const subject = `Your ${name} VIP Pass expires soon (${plan.label}) — 1-Click Renewal`;
+
+  const text = [
+    `Hello,`,
+    `Your ${name} VIP Pass (${plan.label}) expires on ${expiryFormatted}.`,
+    ``,
+    `Keep zero ads and stack extra months directly onto your active pass with 1 click (your email is pre-filled):`,
+    `Renew / Save up to 100 TK (6M/12M): ${renewUrl}`,
+    `Already bought a renewal code? Stack it cleanly here: ${quickRedeemUrl}`,
+    ``,
+    `Need quick help renewing via WhatsApp? ${waSupportUrl}`,
+    `– ${name} (TV NETWORK)`,
+  ].join('\n');
+
+  const html = `<!doctype html><html><body style="margin:0;background:#050816;padding:24px;font-family:Segoe UI,Roboto,Arial,sans-serif;color:#e6ecff">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center">
+<table role="presentation" width="560" cellpadding="0" cellspacing="0" style="max-width:560px;background:#0b1226;border:1px solid #F5B301;border-radius:12px">
+<tr><td style="padding:24px 28px 8px">
+  <div style="font-size:20px;font-weight:800;letter-spacing:1px">${esc(name)} <span style="color:#F5B301">VIP RENEWAL REMINDER</span></div>
+  <div style="color:#8fa3d1;font-size:13px;margin-top:4px">Your ${esc(plan.label)} VIP Pass expires on ${esc(expiryFormatted)}</div>
+</td></tr>
+<tr><td style="padding:14px 28px;font-size:14px;line-height:1.6;color:#cbd5e1">
+  <p style="margin:0 0 12px">Renew or extend in 1 click — your account email (<b style="color:#ffffff">${esc(email)}</b>) is pre-filled automatically so extra months stack cleanly onto your current pass.</p>
+  <p style="margin:0 0 16px;color:#34d399;font-size:13px;font-weight:600">Save 50 TK on 6 Months · Save 100 TK on 12 Months over monthly renewals.</p>
+  <div style="text-align:center;margin:16px 0">
+    <a href="${esc(renewUrl)}" style="display:inline-block;background:#F5B301;color:#050816;font-weight:800;font-size:13px;text-decoration:none;padding:12px 22px;border-radius:10px;margin:0 6px 8px">Renew VIP · 1-Click Checkout →</a>
+    <a href="${esc(quickRedeemUrl)}" style="display:inline-block;background:#1e293b;color:#38bdf8;border:1px solid #38bdf8;font-weight:700;font-size:12px;text-decoration:none;padding:11px 16px;border-radius:10px;margin:0 6px 8px">Redeem Renewal Code</a>
+  </div>
+</td></tr>
+<tr><td style="padding:14px 28px 22px;font-size:12px;color:#8fa3d1;border-top:1px solid #1b2a4d">
+  Need help? <a href="${esc(waSupportUrl)}" style="color:#34d399;text-decoration:none">WhatsApp Support (${esc(supportWhatsApp)})</a> · <a href="${esc(siteUrl)}" style="color:#38bdf8;text-decoration:none">${esc(siteUrl.replace(/^https?:\/\//, ''))}</a>
+</td></tr>
 </table></td></tr></table></body></html>`;
   return { subject, text, html };
 }
@@ -370,6 +499,70 @@ export function queueAutoActivatedEmail(order, code, expiresAt) {
   run(`INSERT INTO email_outbox(order_id, to_email, mail_kind, attachment_path, subject, text_body, html_body, status, next_attempt_at, created_at)
        VALUES (?,?,'auto_activated',NULL,?,?,?, 'queued', ?, ?)`, order.id, order.email, subject, text, html, nowIso(), nowIso());
   run("UPDATE orders SET email_status='queued' WHERE id=?", order.id);
+}
+
+/**
+ * Queues a one-time expiry reminder email (within 24h by default) with a pre-filled 1-click renewal URL.
+ */
+export function queueExpiryReminderEmails(windowHours = 24) {
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
+  const cutoff = new Date(nowMs + Math.max(1, Number(windowHours || 24)) * 3600_000).toISOString();
+  const expiring = all(
+    `SELECT e.*, u.email AS user_email, c.code AS code_text
+     FROM entitlements e
+     JOIN users u ON u.id = e.user_id
+     LEFT JOIN codes c ON c.id = e.code_id
+     WHERE e.active = 1
+       AND e.ends_at > ?
+       AND e.ends_at <= ?`,
+    now,
+    cutoff
+  );
+
+  let queuedCount = 0;
+  for (const row of expiring) {
+    const recipient = String(row.user_email || '').trim();
+    if (!recipient || !recipient.includes('@')) continue;
+
+    const alreadyQueued = get(
+      `SELECT id FROM audit_log
+       WHERE action='expiry_reminder_queued'
+         AND detail LIKE ?
+         AND detail LIKE ?
+       LIMIT 1`,
+      `%"entitlementId":${Number(row.id)}%`,
+      `%"endsAt":"${String(row.ends_at)}"%`
+    );
+    if (alreadyQueued) continue;
+
+    const { subject, text, html } = renderExpiryReminderEmail({
+      entitlement: row,
+      email: recipient,
+      code: row.code_text || '',
+    });
+
+    tx(() => {
+      run(
+        `INSERT INTO email_outbox(order_id, to_email, mail_kind, attachment_path, subject, text_body, html_body, status, next_attempt_at, created_at)
+         VALUES (?,?, 'expiry_reminder', NULL, ?, ?, ?, 'queued', ?, ?)`,
+        row.order_id || 0,
+        recipient,
+        subject,
+        text,
+        html,
+        nowIso(),
+        nowIso()
+      );
+      audit('system', 'expiry_reminder_queued', row.order_id || null, {
+        entitlementId: Number(row.id),
+        endsAt: row.ends_at,
+        plan: row.plan,
+      });
+    });
+    queuedCount++;
+  }
+  return queuedCount;
 }
 
 let chain = Promise.resolve();

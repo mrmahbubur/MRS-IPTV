@@ -37,7 +37,7 @@ interface AccountSupportModalProps {
   initialTab?: 'account' | 'support';
   adFreeState: AdFreeState;
   onStateChange: (state: AdFreeState) => void;
-  onOpenPremiumModal: (tab?: 'packages' | 'redeem' | 'perks') => void;
+  onOpenPremiumModal: (tab?: 'packages' | 'redeem' | 'perks', months?: 1 | 2 | 6 | 12) => void;
   onOpenLegalModal: (tab?: 'terms' | 'dmca' | 'vip' | 'refund' | 'privacy' | 'security' | 'about') => void;
   favoritesCount: number;
   watchHistoryCount: number;
@@ -191,7 +191,13 @@ export const AccountSupportModal: React.FC<AccountSupportModalProps> = ({
     }
   };
 
-  const waHref = `https://wa.me/${supportLinks.whatsapp.replace(/[^\d]/g, '') || '8801810853282'}`;
+  const waDigits = supportLinks.whatsapp.replace(/[^\d]/g, '') || '8801810853282';
+  const waSummaryParts = [
+    'Hello M R S IPTV Support, I need help with my account.',
+    statusData?.planLabel ? `Plan: ${statusData.planLabel}` : '',
+    statusData?.email ? `Email: ${statusData.email}` : '',
+  ].filter(Boolean);
+  const waHref = `https://wa.me/${waDigits}?text=${encodeURIComponent(waSummaryParts.join('\n'))}`;
 
   return (
     <div className="fixed inset-0 z-[130] flex items-center justify-center p-3 sm:p-4 bg-black/85 backdrop-blur-md overflow-y-auto">
@@ -401,6 +407,30 @@ export const AccountSupportModal: React.FC<AccountSupportModalProps> = ({
                       ? 'Active on this device. Redeem with your email to manage multi-device slots.'
                       : 'No VIP entitlement linked to this browser yet.'}
                   </p>
+                )}
+
+                {isVip && statusData?.devices && statusData.devices.length >= (statusData.deviceLimit ?? 2) && (
+                  <div
+                    data-device-limit-upsell="1"
+                    className="p-3 rounded-xl bg-amber-400/10 border border-amber-400/35 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-bold text-amber-200">All Device Slots Filled</p>
+                      <p className="text-[11px] text-[#C9D1E0] mt-0.5 leading-snug">
+                        Remove an unused screen above or extend to a longer plan (6M saves 50 TK · 12M saves 100 TK).
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenPremiumModal('packages', 6);
+                      }}
+                      className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#F5B301] text-[#0B0D12] font-black text-[11px] uppercase tracking-wider cursor-pointer shrink-0 whitespace-nowrap"
+                    >
+                      Extend 6M · Save 50 TK
+                    </button>
+                  </div>
                 )}
 
                 {isVip && (

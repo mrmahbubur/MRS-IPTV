@@ -354,11 +354,43 @@ export function createApp() {
 
   app.get('/api/status', limiter(60_000, 120), (req, res) => {
     const token = bearer(req) || (typeof req.query.token === 'string' ? req.query.token : '');
+    const dailyToken = req.get('x-daily-token') || (typeof req.query.dailyToken === 'string' ? req.query.dailyToken : '');
     const rawDeviceId = req.get('x-device-id') || (typeof req.query.deviceId === 'string' ? req.query.deviceId : '');
     const deviceId = String(rawDeviceId || '').trim();
-    const r = getEntitlementStatus({ token, deviceId });
-    if (!r.ok) return res.status(r.status).json({ ok: false, active: false, error: formatApiError(r) });
-    res.json({ ok: true, data: r, ...r });
+    let r = getEntitlementStatus({ token, deviceId });
+    if (!r.ok && dailyToken) {
+      const dailyRes = getEntitlementStatus({ token: dailyToken, deviceId });
+      if (dailyRes?.ok && (dailyRes.kind === 'daily' || dailyRes.tier === 'daily')) {
+        r = dailyRes;
+      }
+    }
+    if (!r.ok) {
+      return res.status(r.status).json({
+        ok: false,
+        tier: 'none',
+        expiresAt: null,
+        data: { active: false, tier: 'none', expiresAt: null },
+        active: false,
+        error: formatApiError(r),
+      });
+    }
+    const isDaily = r.kind === 'daily' || r.tier === 'daily' || r.plan === 'daily';
+    const isReward =
+      !isDaily &&
+      (r.kind === 'reward' ||
+        r.kind === 'sponsor_reward' ||
+        r.plan === 'reward1h' ||
+        r.plan === 'sponsor_reward');
+    const resolvedTier = isDaily ? 'daily' : isReward ? 'reward' : 'vip';
+    const statusPlan = isDaily ? 'daily' : isReward ? 'reward1h' : 'vip';
+    const payload = {
+      ...r,
+      tier: resolvedTier,
+      plan: statusPlan,
+      planCode: r.planCode || r.plan,
+      expiresAt: r.expiresAt || null,
+    };
+    res.json({ ok: true, data: payload, ...payload, error: null });
   });
 
   app.post('/api/entitlement', limiter(60_000, 120), (req, res) => {
