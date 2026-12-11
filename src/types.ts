@@ -24,6 +24,7 @@ export interface Channel {
   liveVerified?: boolean;
   latencyMs?: number | null;
   kind?: string | null;
+  bestProfile?: string | null;
   audioLanguage?: string;
   favorite?: boolean;
   countries?: string[];

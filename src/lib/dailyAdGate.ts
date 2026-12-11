@@ -30,6 +30,10 @@ export interface DailyPassState {
   tier: 'vip' | 'reward' | 'daily' | 'none';
   adsDone: number;
   adsRequired: number;
+  baseAdsRequired?: number;
+  peakMatchWindowActive?: boolean;
+  dropOffAutoGuardActive?: boolean;
+  optimizerReason?: string | null;
   expiresAt: string | null;
   nextGateAt: string | null;
   day?: string;
@@ -181,6 +185,10 @@ export async function syncDailyStatus(): Promise<DailyPassState> {
       tier: snap.tier || (dayRolledOver ? 'none' : prev.tier),
       adsDone: Number(snap.adsDone ?? 0),
       adsRequired: Math.min(2, Math.max(1, Number(snap.adsRequired ?? 1))),
+      baseAdsRequired: snap.baseAdsRequired ? Math.min(2, Math.max(1, Number(snap.baseAdsRequired))) : undefined,
+      peakMatchWindowActive: Boolean(snap.peakMatchWindowActive),
+      dropOffAutoGuardActive: Boolean(snap.dropOffAutoGuardActive),
+      optimizerReason: typeof snap.optimizerReason === 'string' ? snap.optimizerReason : null,
       expiresAt: snap.expiresAt ?? null,
       nextGateAt: snap.nextGateAt ?? null,
       day: snap.day,

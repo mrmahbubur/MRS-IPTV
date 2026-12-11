@@ -606,6 +606,67 @@ async function startServer() {
     return a.length === b.length && timingSafeEqual(a, b);
   }
 
+  function rewriteM3uPlaylist(
+    text: string,
+    targetUrl: string,
+    baseUrlForSegments: string,
+    requestedMode: string,
+    customReferer: string,
+    rawSearch: string = ''
+  ): string {
+    const refererForChildSegments =
+      customReferer || (baseUrlForSegments.includes('skym3u') ? 'https://www.skym3u.dev/' : baseUrlForSegments);
+    const lines = text.split('\n');
+    const childExpUnix = Math.floor(Date.now() / 1000) + 6 * 3600;
+    const buildSignedChildProxyUrl = (absoluteUrl: string) => {
+      const childSig = signProxyChildUrl(absoluteUrl, childExpUnix);
+      let proxyLink = `/api/proxy?url=${encodeURIComponent(absoluteUrl)}`;
+      if (requestedMode && requestedMode !== 'auto') {
+        proxyLink += `&mode=${encodeURIComponent(requestedMode)}&profile=${encodeURIComponent(requestedMode)}`;
+      }
+      proxyLink += `&referer=${encodeURIComponent(refererForChildSegments)}&pt=${childSig}&pe=${childExpUnix}`;
+      return proxyLink;
+    };
+
+    const rewrittenLines = lines.map((line) => {
+      const trimmed = line.trim();
+      if (trimmed && !trimmed.startsWith('#')) {
+        try {
+          let absoluteUrl = new URL(trimmed, baseUrlForSegments).toString();
+          if (rawSearch && !trimmed.includes('?') && baseUrlForSegments === targetUrl) {
+            const sep = absoluteUrl.includes('?') ? '&' : '?';
+            absoluteUrl += `${sep}${rawSearch.substring(1)}`;
+          }
+          return buildSignedChildProxyUrl(absoluteUrl);
+        } catch {
+          return line;
+        }
+      }
+      if (
+        trimmed.startsWith('#EXT-X-KEY:') ||
+        trimmed.startsWith('#EXT-X-MAP:') ||
+        trimmed.startsWith('#EXT-X-MEDIA:') ||
+        trimmed.startsWith('#EXT-X-STREAM-INF:')
+      ) {
+        return trimmed.replace(/URI="([^"]+)"/g, (match, p1) => {
+          try {
+            let absoluteUrl = new URL(p1, baseUrlForSegments).toString();
+            if (rawSearch && !p1.includes('?')) {
+              const sep = absoluteUrl.includes('?') ? '&' : '?';
+              absoluteUrl += `${sep}${rawSearch.substring(1)}`;
+            }
+            return `URI="${buildSignedChildProxyUrl(absoluteUrl)}"`;
+          } catch {
+            return match;
+          }
+        });
+      }
+      return line;
+    });
+
+    return rewrittenLines.join('\n');
+  }
+
   app.get("/api/proxy", async (req, res) => {
     try {
       if (Array.isArray(req.query.url) || (req.query.url !== undefined && typeof req.query.url !== 'string')) {
@@ -823,58 +884,8 @@ async function startServer() {
       if (isM3u) {
         const text = await response.text();
         const baseUrlForSegments = response.url || targetUrl;
-        const refererForChildSegments = customReferer || (baseUrlForSegments.includes('skym3u') ? 'https://www.skym3u.dev/' : baseUrlForSegments);
-        const lines = text.split("\n");
-        const childExpUnix = Math.floor(Date.now() / 1000) + 6 * 3600;
-        const buildSignedChildProxyUrl = (absoluteUrl: string) => {
-          const childSig = signProxyChildUrl(absoluteUrl, childExpUnix);
-          let proxyLink = `/api/proxy?url=${encodeURIComponent(absoluteUrl)}`;
-          if (requestedMode && requestedMode !== "auto") {
-            proxyLink += `&mode=${encodeURIComponent(requestedMode)}&profile=${encodeURIComponent(requestedMode)}`;
-          }
-          proxyLink += `&referer=${encodeURIComponent(refererForChildSegments)}&pt=${childSig}&pe=${childExpUnix}`;
-          return proxyLink;
-        };
-
-        const rewrittenLines = lines.map((line) => {
-          const trimmed = line.trim();
-          if (trimmed && !trimmed.startsWith("#")) {
-            try {
-              let absoluteUrl = new URL(trimmed, baseUrlForSegments).toString();
-              // Preserve token auth parameters from parent playlist if relative segment lacks parameters
-              if (rawSearch && !trimmed.includes('?') && baseUrlForSegments === targetUrl) {
-                const sep = absoluteUrl.includes('?') ? '&' : '?';
-                absoluteUrl += `${sep}${rawSearch.substring(1)}`;
-              }
-              return buildSignedChildProxyUrl(absoluteUrl);
-            } catch (e) {
-              return line;
-            }
-          }
-          if (
-            trimmed.startsWith("#EXT-X-KEY:") ||
-            trimmed.startsWith("#EXT-X-MAP:") ||
-            trimmed.startsWith("#EXT-X-MEDIA:") ||
-            trimmed.startsWith("#EXT-X-STREAM-INF:")
-          ) {
-            return trimmed.replace(/URI="([^"]+)"/g, (match, p1) => {
-              try {
-                let absoluteUrl = new URL(p1, baseUrlForSegments).toString();
-                if (rawSearch && !p1.includes('?')) {
-                  const sep = absoluteUrl.includes('?') ? '&' : '?';
-                  absoluteUrl += `${sep}${rawSearch.substring(1)}`;
-                }
-                return `URI="${buildSignedChildProxyUrl(absoluteUrl)}"`;
-              } catch (e) {
-                return match;
-              }
-            });
-          }
-          return line;
-        });
-
         contentTypeToUse = "application/vnd.apple.mpegurl";
-        dataToCache = rewrittenLines.join("\n");
+        dataToCache = rewriteM3uPlaylist(text, targetUrl, baseUrlForSegments, requestedMode, customReferer, rawSearch);
 
         res.setHeader("Content-Type", contentTypeToUse);
         res.setHeader("X-Cache", "MISS");
@@ -1009,6 +1020,75 @@ async function startServer() {
     }
   });
 
+  // SSRF-guarded, cached XMLTV EPG fetcher (keeps /api/proxy open-relay gate strict)
+  const epgXmlCache = new Map<string, { xml: string; expiresAt: number }>();
+  app.get("/api/epg", async (req, res) => {
+    try {
+      if (Array.isArray(req.query.url) || typeof req.query.url !== "string") {
+        return res.status(400).json({ error: "Invalid or missing url parameter" });
+      }
+      const targetUrl = req.query.url.trim();
+      if (!targetUrl || hasMaliciousUrlChars(targetUrl) || (!targetUrl.startsWith("http://") && !targetUrl.startsWith("https://"))) {
+        return res.status(400).json({ error: "Invalid EPG URL" });
+      }
+
+      const ssrfCheck = await validateSsrfTargetAsync(targetUrl);
+      if (ssrfCheck.blocked) {
+        logSecurityEvent(getTrustedClientIp(req), "SSRF_ATTEMPT", "HIGH", ssrfCheck.reason || "Blocked EPG SSRF target", "/api/epg");
+        return res.status(403).json({ error: "Forbidden EPG target" });
+      }
+
+      const cached = epgXmlCache.get(targetUrl);
+      if (cached && !isTimestampExpired(cached.expiresAt)) {
+        res.setHeader("Content-Type", "application/xml; charset=utf-8");
+        res.setHeader("X-Cache", "HIT");
+        return res.send(cached.xml);
+      }
+
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5000);
+      let epgRes: Response;
+      try {
+        epgRes = await safeFetchWithSsrfGuard(targetUrl, {
+          method: "GET",
+          headers: {
+            "User-Agent": PROXY_USER_AGENTS.vlc,
+            "Accept": "application/xml, text/xml, */*"
+          },
+          signal: controller.signal
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
+
+      if (!epgRes.ok) {
+        return res.status(502).json({ error: `Upstream EPG returned status ${epgRes.status}` });
+      }
+
+      const xml = await epgRes.text();
+      if (Buffer.byteLength(xml, "utf8") > 5 * 1024 * 1024) {
+        return res.status(413).json({ error: "EPG payload too large" });
+      }
+      if (!xml.includes("<tv") && !xml.includes("<programme")) {
+        return res.status(422).json({ error: "Upstream response is not valid XMLTV data" });
+      }
+
+      if (epgXmlCache.size >= 32) {
+        const oldestKey = epgXmlCache.keys().next().value;
+        if (oldestKey) epgXmlCache.delete(oldestKey);
+      }
+      epgXmlCache.set(targetUrl, { xml, expiresAt: Date.now() + 15 * 60 * 1000 });
+      res.setHeader("Content-Type", "application/xml; charset=utf-8");
+      res.setHeader("X-Cache", "MISS");
+      return res.send(xml);
+    } catch (e: any) {
+      if (e?.name === "AbortError") {
+        return res.status(504).json({ error: "EPG request timed out" });
+      }
+      return res.status(502).json({ error: "Failed to fetch EPG guide" });
+    }
+  });
+
   // Dynamic AI-Autonomous License Endpoint (Self-Renewing Annual Cycle)
   app.get("/api/license", (req, res) => {
     const currentYear = new Date().getFullYear();
@@ -1111,21 +1191,22 @@ async function startServer() {
 
   // Source Code & Architecture Metadata Endpoint
   app.get("/api/source-code", (req, res) => {
+    const publicBaseUrl = getPublicSiteAddress(req);
     const sourceMetadata = {
       project: "M R S IPTV",
       architecture: "Full-Stack React 18 + Vite + Express + Google GenAI + HLS Video.js",
       repositoryAccess: "Google AI Studio Cloud Project (App ID: ff57123c-8fc0-4ab3-962e-feb7e6b7d775)",
       exportOption: "Exportable to GitHub and ZIP via AI Studio Settings Menu",
-      sharedAppUrl: "https://shahin-iptv.ai.studio",
-      devAppUrl: "https://shahin-iptv.ai.studio",
-      licenseUrl: "https://shahin-iptv.ai.studio/api/license",
-      noticeUrl: "https://shahin-iptv.ai.studio/api/notice",
+      sharedAppUrl: publicBaseUrl,
+      devAppUrl: publicBaseUrl,
+      licenseUrl: `${publicBaseUrl}/api/license`,
+      noticeUrl: `${publicBaseUrl}/api/notice`,
       techStack: [
         "React 18 + TypeScript",
         "Tailwind CSS v4",
         "HLS.js & Video.js Multi-Engine Player",
         "Express.js Multi-Profile Stream Proxy (VLC/Smarters/SmartTV/Chrome)",
-        "@google/genai Gemini 3.6 Flash Autonomous Doctor",
+        "@google/genai Autonomous Stream Doctor",
         "Firebase Firestore Authentication & Data Store",
         "Android TV Spatial Remote Controller Support"
       ]
@@ -2524,6 +2605,10 @@ async function startServer() {
         if (seenLiveRawUrls.has(row.url)) continue;
         seenLiveRawUrls.add(row.url);
         const proxied = '/api/proxy?url=' + encodeURIComponent(row.url);
+        const dbChannelNorm = String(row.name || '').toLowerCase();
+        const dbActiveViewers = Array.from(activeVisitorSessions.values()).filter(
+          (s) => s.currentChannel && s.currentChannel.toLowerCase() === dbChannelNorm
+        ).length;
         aggregated.push({
           id: `live_${row.id}`,
           name: row.name,
@@ -2533,7 +2618,7 @@ async function startServer() {
           embedUrl: '',
           status: 'live',
           liveVerified: true,
-          viewersCount: 1500,
+          viewersCount: dbActiveViewers,
           currentProgram: 'Live Broadcast',
           nextProgram: 'Upcoming Program',
           provider: 'M R S IPTV Verified Live',
@@ -3071,13 +3156,31 @@ async function startServer() {
       bruteForceLocksActive: secSnapshot.bruteForceLocksActive || 0
     };
 
-    // Real 24/7 10-Link Ad Monetization Telemetry (zero hardcoded inflated counts)
+    // Real SQLite & runtime Monetag activity telemetry (authoritative revenue lives in Monetag dashboard)
+    let sqlViews = 0;
+    let sqlClicks = 0;
+    let sqlGateShown = 0;
+    let sqlGateCompleted = 0;
+    let sqlDailyPasses = 0;
+    let sqlRewardGrants = 0;
+    try {
+      sqlViews = Number(dbGet("SELECT COUNT(*) n FROM ad_events WHERE event_type='view'")?.n || 0);
+      sqlClicks = Number(dbGet("SELECT COUNT(*) n FROM ad_events WHERE event_type='click'")?.n || 0);
+      sqlGateShown = Number(dbGet("SELECT COUNT(*) n FROM ad_funnel_events WHERE event='gate_shown'")?.n || 0);
+      sqlGateCompleted = Number(dbGet("SELECT COUNT(*) n FROM ad_funnel_events WHERE event IN ('ad_completed','daily_pass_unlocked','reward_claimed')")?.n || 0);
+      sqlDailyPasses = Number(dbGet("SELECT COUNT(*) n FROM daily_passes WHERE pass_expires_at IS NOT NULL")?.n || 0);
+      sqlRewardGrants = Number(dbGet("SELECT COUNT(*) n FROM reward_grants")?.n || 0);
+    } catch {}
     const monetizationStats = {
-      allTimeSponsorImpressions: serverAdStatsStore.totalImpressions || 0,
-      allTimeSponsorClicks: Math.max(serverAdStatsStore.totalClicks || 0, backendAdsState.totalClicks || 0),
+      allTimeSponsorImpressions: Math.max(serverAdStatsStore.totalImpressions || 0, sqlViews),
+      allTimeSponsorClicks: Math.max(serverAdStatsStore.totalClicks || 0, backendAdsState.totalClicks || 0, sqlClicks),
       activeAdLinksCount: BACKEND_STORED_AD_LINKS.length,
-      totalClicks: Math.max(serverAdStatsStore.totalClicks || 0, backendAdsState.totalClicks || 0),
-      estimatedRevenueUsd: `$${(serverAdStatsStore.estimatedRevenueUsd || 0).toFixed(4)} USD`,
+      totalClicks: Math.max(serverAdStatsStore.totalClicks || 0, backendAdsState.totalClicks || 0, sqlClicks),
+      dailyPassesUnlocked: sqlDailyPasses,
+      rewardHoursGranted: sqlRewardGrants,
+      funnelGateShown: sqlGateShown,
+      funnelGateCompleted: sqlGateCompleted,
+      estimatedRevenueUsd: 'Monetag Dashboard (Authoritative)',
       vipAdFreeComplianceRate: '100% (Zero Ads to VIP Users)'
     };
 
@@ -3194,7 +3297,7 @@ async function startServer() {
     premiumCodesChecked: 0,
     expiredCodesCleaned: 0,
     singleDeviceVerified: 0,
-    speedOptimizationsCount: 4,
+    speedOptimizationsCount: 0,
     logDetails: 'System initialized and scheduled for daily maintenance.'
   };
 
@@ -4395,18 +4498,56 @@ async function startServer() {
         try {
           const ctrl = new AbortController();
           const to = setTimeout(() => ctrl.abort(), 2000);
-          const pRes = await safeFetchWithSsrfGuard(targetUrl, {
-            method: 'HEAD',
-            headers: { 'User-Agent': PROXY_USER_AGENTS.vlc },
-            signal: ctrl.signal
-          });
-          clearTimeout(to);
-          if (pRes.ok) {
+          let pRes: Response | null = null;
+          try {
+            pRes = await safeFetchWithSsrfGuard(targetUrl, {
+              method: 'HEAD',
+              headers: { 'User-Agent': PROXY_USER_AGENTS.vlc },
+              signal: ctrl.signal
+            });
+          } finally {
+            clearTimeout(to);
+          }
+          if (pRes && (pRes.ok || pRes.status === 206)) {
             activeWorkingCount++;
-          } else if (Array.isArray(ch.mirrors) && ch.mirrors.length > 1) {
-            autoSwappedCount++;
+            return;
           }
         } catch {}
+
+        // Real backup mirror probing & hot-swap promotion
+        if (Array.isArray(ch.mirrors) && ch.mirrors.length > 1) {
+          for (const mirrorCandidate of ch.mirrors.slice(1, 4)) {
+            const rawMirror = unwrapStreamUrl(mirrorCandidate);
+            if (!rawMirror || rawMirror === targetUrl || !rawMirror.startsWith('http')) continue;
+            const mirrorSsrf = await validateSsrfTargetAsync(rawMirror);
+            if (mirrorSsrf.blocked) continue;
+            const mCtrl = new AbortController();
+            const mTo = setTimeout(() => mCtrl.abort(), 2000);
+            try {
+              const mT0 = Date.now();
+              const mRes = await safeFetchWithSsrfGuard(rawMirror, {
+                method: 'HEAD',
+                headers: { 'User-Agent': PROXY_USER_AGENTS.vlc },
+                signal: mCtrl.signal
+              });
+              clearTimeout(mTo);
+              if (mRes.ok || mRes.status === 206) {
+                const promotedProxy = mirrorCandidate.startsWith('/api/proxy')
+                  ? mirrorCandidate
+                  : '/api/proxy?url=' + encodeURIComponent(rawMirror);
+                ch.m3u8Url = promotedProxy;
+                ch.streamUrl = rawMirror;
+                ch.latencyMs = Date.now() - mT0;
+                ch.mirrors = [promotedProxy, ...ch.mirrors.filter((m: string) => m !== mirrorCandidate)];
+                autoSwappedCount++;
+                activeWorkingCount++;
+                break;
+              }
+            } catch {
+              clearTimeout(mTo);
+            }
+          }
+        }
       }));
 
       const durationMs = Date.now() - startTime;
@@ -4655,7 +4796,10 @@ async function startServer() {
     if (fs.existsSync(adStatsFile)) {
       const parsed = JSON.parse(fs.readFileSync(adStatsFile, 'utf8'));
       if (parsed && typeof parsed.totalImpressions === 'number') {
-        serverAdStatsStore = parsed;
+        serverAdStatsStore = {
+          ...parsed,
+          estimatedRevenueUsd: 0,
+        };
       }
     }
   } catch {}
@@ -4673,9 +4817,8 @@ async function startServer() {
       if (isRequestVip(req)) {
         return res.json({ success: true, ignored: 'vip' });
       }
-      const { eventType, zoneId = 'unknown', network = 'Monetag Direct', url = '', estimatedCpmUsd = 3.5 } = req.body || {};
+      const { eventType, zoneId = 'unknown', network = 'Monetag Direct', url = '' } = req.body || {};
       const nowIso = new Date().toISOString();
-      const cpm = Number(estimatedCpmUsd) || 3.5;
 
       if (!serverAdStatsStore.zones[zoneId]) {
         serverAdStatsStore.zones[zoneId] = {
@@ -4689,33 +4832,51 @@ async function startServer() {
         };
       }
 
-      const impVal = (cpm / 1000) * 0.25;
-      const clkVal = (cpm / 1000) * 4.5;
-
       if (eventType === 'click') {
         serverAdStatsStore.totalClicks += 1;
         serverAdStatsStore.zones[zoneId].clicks += 1;
-        serverAdStatsStore.estimatedRevenueUsd = Number((serverAdStatsStore.estimatedRevenueUsd + clkVal).toFixed(5));
-        serverAdStatsStore.zones[zoneId].revenueUsd = Number((serverAdStatsStore.zones[zoneId].revenueUsd + clkVal).toFixed(5));
       } else {
         serverAdStatsStore.totalImpressions += 1;
         serverAdStatsStore.zones[zoneId].impressions += 1;
-        serverAdStatsStore.estimatedRevenueUsd = Number((serverAdStatsStore.estimatedRevenueUsd + impVal).toFixed(5));
-        serverAdStatsStore.zones[zoneId].revenueUsd = Number((serverAdStatsStore.zones[zoneId].revenueUsd + impVal).toFixed(5));
       }
+      serverAdStatsStore.estimatedRevenueUsd = 0;
+      serverAdStatsStore.zones[zoneId].revenueUsd = 0;
 
       serverAdStatsStore.lastUpdated = nowIso;
       serverAdStatsStore.zones[zoneId].lastTriggered = nowIso;
       saveServerAdStats();
 
-      res.json({ success: true, stats: serverAdStatsStore });
+      res.json({ success: true, revenueSource: 'Monetag Dashboard', stats: serverAdStatsStore });
     } catch (e: any) {
       res.status(500).json({ error: e?.message || 'Failed to record ad event' });
     }
   });
 
   app.get('/api/ads/stats', (_req, res) => {
-    res.json(serverAdStatsStore);
+    let monetagDb = {
+      views: 0,
+      clicks: 0,
+      gateShown: 0,
+      gateCompleted: 0,
+      dailyPassesUnlocked: 0,
+      rewardGrantsIssued: 0,
+    };
+    try {
+      monetagDb = {
+        views: Number(dbGet("SELECT COUNT(*) n FROM ad_events WHERE event_type='view'")?.n || 0),
+        clicks: Number(dbGet("SELECT COUNT(*) n FROM ad_events WHERE event_type='click'")?.n || 0),
+        gateShown: Number(dbGet("SELECT COUNT(*) n FROM ad_funnel_events WHERE event='gate_shown'")?.n || 0),
+        gateCompleted: Number(dbGet("SELECT COUNT(*) n FROM ad_funnel_events WHERE event IN ('ad_completed','daily_pass_unlocked','reward_claimed')")?.n || 0),
+        dailyPassesUnlocked: Number(dbGet("SELECT COUNT(*) n FROM daily_passes WHERE pass_expires_at IS NOT NULL")?.n || 0),
+        rewardGrantsIssued: Number(dbGet("SELECT COUNT(*) n FROM reward_grants")?.n || 0),
+      };
+    } catch {}
+    res.json({
+      ...serverAdStatsStore,
+      estimatedRevenueUsd: 0,
+      revenueSource: 'Monetag Dashboard',
+      monetagDb,
+    });
   });
 
   app.get('/api/system/dynamic-config', (_req, res) => {
@@ -5502,7 +5663,7 @@ Do you grant permission to include these channels in the official M R S IPTV cat
 
   async function runCamelliaAutoDevelopment(triggerSource = "Autonomous 24/7 Background Cycle"): Promise<CamelliaAutoDevEntry> {
     const startTime = Date.now();
-    const runId = `autodev_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+    const runId = `autodev_${Date.now()}_${randomBytes(3).toString('hex')}`;
     console.log(`[Camellia Auto-Development] Starting autonomous cycle ${runId} (Trigger: ${triggerSource})...`);
 
     const initialChannelsCount = cachedAllChannelsStore.length;
@@ -5512,46 +5673,128 @@ Do you grant permission to include these channels in the official M R S IPTV cat
 
     const optimizationsApplied: string[] = [];
 
-    // Phase 1: Benchmark and tune proxy mode profiles with actual HTTP HEAD timing
-    let selectedMode = "vlc";
+    // Phase 1: Real parallel multi-profile proxy benchmarking across sample live channels
+    let selectedMode = camelliaAutoDevStatus.optimalProxyMode || "vlc";
     let measuredLatencyMs = initialLatency;
     try {
-      const sampleChannel = cachedAllChannelsStore.find(c => c.m3u8Url && (c.category === 'Sports' || c.category === 'News')) || cachedAllChannelsStore[0];
-      if (sampleChannel && sampleChannel.m3u8Url) {
-        const testUrl = sampleChannel.m3u8Url.startsWith('/api/proxy')
-          ? decodeURIComponent(sampleChannel.m3u8Url.split('url=')[1]?.split('&')[0] || '')
-          : sampleChannel.m3u8Url;
+      const candidatePool = cachedAllChannelsStore
+        .filter((c) => c.m3u8Url && (c.category === 'Sports' || c.category === 'News' || c.liveVerified))
+        .slice(0, 3);
+      if (candidatePool.length === 0 && cachedAllChannelsStore[0]) {
+        candidatePool.push(cachedAllChannelsStore[0]);
+      }
 
-        if (testUrl && testUrl.startsWith('http') && !(await validateSsrfTargetAsync(testUrl)).blocked) {
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 3000);
-          const t0 = Date.now();
-          await safeFetchWithSsrfGuard(testUrl, {
-            method: 'HEAD',
-            headers: { 'User-Agent': PROXY_USER_AGENTS.vlc },
-            signal: controller.signal
-          }).catch(() => {});
-          clearTimeout(timer);
-          measuredLatencyMs = Date.now() - t0;
+      const benchmarkProfiles: Array<'vlc' | 'chrome' | 'smarters' | 'smarttv'> = ['vlc', 'chrome', 'smarters', 'smarttv'];
+      const profileLatencies: Record<string, number[]> = { vlc: [], chrome: [], smarters: [], smarttv: [] };
+
+      for (const sampleChannel of candidatePool) {
+        const testUrl = unwrapStreamUrl(sampleChannel.m3u8Url || sampleChannel.streamUrl || '');
+        if (!testUrl || !testUrl.startsWith('http')) continue;
+        if ((await validateSsrfTargetAsync(testUrl)).blocked) continue;
+
+        await Promise.allSettled(
+          benchmarkProfiles.map(async (profile) => {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 2500);
+            const t0 = Date.now();
+            try {
+              const res = await safeFetchWithSsrfGuard(testUrl, {
+                method: 'HEAD',
+                headers: { 'User-Agent': PROXY_USER_AGENTS[profile], 'Accept': '*/*' },
+                signal: controller.signal
+              });
+              clearTimeout(timer);
+              if (res.ok || res.status === 206) {
+                profileLatencies[profile].push(Date.now() - t0);
+              }
+            } catch {
+              clearTimeout(timer);
+            }
+          })
+        );
+      }
+
+      let bestProfile = selectedMode;
+      let bestAvgLatency = Number.POSITIVE_INFINITY;
+      for (const profile of benchmarkProfiles) {
+        const samples = profileLatencies[profile];
+        if (samples.length > 0) {
+          const avg = Math.round(samples.reduce((sum, v) => sum + v, 0) / samples.length);
+          if (avg < bestAvgLatency) {
+            bestAvgLatency = avg;
+            bestProfile = profile;
+          }
         }
       }
-      optimizationsApplied.push(`Probed multi-profile proxy routing (${selectedMode.toUpperCase()} mode, measured response: ${measuredLatencyMs}ms).`);
+
+      if (Number.isFinite(bestAvgLatency)) {
+        selectedMode = bestProfile;
+        measuredLatencyMs = bestAvgLatency;
+        if (selectedMode === 'vlc' || selectedMode === 'chrome' || selectedMode === 'smarters') {
+          dynamicRemoteConfigStore.proxyDefaults.recommendedProfile = selectedMode;
+        }
+        dynamicRemoteConfigStore.proxyDefaults.lowLatencyTargetMs = measuredLatencyMs;
+        dynamicRemoteConfigStore.camelliaAutoDevStatus.lastAutoTune = new Date().toISOString();
+        saveDynamicRemoteConfig();
+      }
+      optimizationsApplied.push(
+        Number.isFinite(bestAvgLatency)
+          ? `Benchmarked ${benchmarkProfiles.length} proxy profiles; selected ${selectedMode.toUpperCase()} (${measuredLatencyMs}ms avg).`
+          : `Multi-profile proxy fallback configured (${selectedMode.toUpperCase()} active).`
+      );
     } catch {
       optimizationsApplied.push("Multi-profile proxy fallback configured with auto-recovery.");
     }
 
-    // Phase 2: Predictive stream cache pre-warming check for priority channels
+    // Phase 2: Real HLS manifest cache pre-warming into proxyCache under /api/proxy key
     try {
-      const popularChannels = cachedAllChannelsStore.slice(0, 15);
+      const popularChannels = cachedAllChannelsStore.slice(0, 10);
       let warmedCount = 0;
       for (const ch of popularChannels) {
-        if (!ch.m3u8Url) continue;
-        const cacheKey = `auto__${ch.m3u8Url}`;
-        if (!proxyCache.has(cacheKey)) {
-          warmedCount++;
+        if (warmedCount >= 5) break;
+        const rawUrl = unwrapStreamUrl(ch.m3u8Url || ch.streamUrl || '');
+        if (!rawUrl || !rawUrl.startsWith('http') || !rawUrl.toLowerCase().includes('.m3u8')) continue;
+        const cacheKey = `${selectedMode}__${rawUrl}`;
+        const existing = proxyCache.get(cacheKey);
+        if (existing && !isTimestampExpired(existing.expiresAt)) continue;
+        if ((await validateSsrfTargetAsync(rawUrl)).blocked) continue;
+
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 3000);
+        try {
+          const res = await safeFetchWithSsrfGuard(rawUrl, {
+            method: 'GET',
+            headers: {
+              'User-Agent': PROXY_USER_AGENTS[selectedMode] || PROXY_USER_AGENTS.vlc,
+              'Accept': '*/*'
+            },
+            signal: ctrl.signal
+          });
+          clearTimeout(timer);
+          if (res.ok) {
+            const manifestText = await res.text();
+            if (Buffer.byteLength(manifestText, 'utf8') <= 1024 * 1024 && manifestText.includes('#EXTM3U')) {
+              const rewritten = rewriteM3uPlaylist(
+                manifestText,
+                rawUrl,
+                res.url || rawUrl,
+                selectedMode,
+                '',
+                ''
+              );
+              proxyCache.set(cacheKey, {
+                data: rewritten,
+                contentType: 'application/vnd.apple.mpegurl',
+                expiresAt: Date.now() + 30 * 1000
+              });
+              warmedCount++;
+            }
+          }
+        } catch {
+          clearTimeout(timer);
         }
       }
-      optimizationsApplied.push(`Checked ${popularChannels.length} priority match & news feeds (${warmedCount} cold entries identified).`);
+      optimizationsApplied.push(`Pre-warmed ${warmedCount} live HLS playlists into proxyCache (${selectedMode.toUpperCase()} profile).`);
     } catch {}
 
     // Phase 3: Memory & stale cache compaction
@@ -6706,7 +6949,7 @@ M R S IPTV Team
     const newExpiry = new Date((Number.isFinite(baseMs) ? baseMs : nowMs) + 7 * 24 * 60 * 60 * 1000);
 
     const newReward: ReferralRewardRecord = {
-      id: `RWD_1WK_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      id: `RWD_1WK_${Date.now()}_${randomBytes(3).toString('hex')}`,
       referrerCode,
       referrerDeviceId,
       rewardType: '1_WEEK_VIP',
@@ -7038,7 +7281,7 @@ M R S IPTV Team
         const suffix = hash.toString(36).toUpperCase().padStart(6, '0').slice(-6);
         finalCode = `MRS-IPTV-${suffix}`;
       } else {
-        const rand = Math.floor(100000 + Math.random() * 900000).toString(36).toUpperCase();
+        const rand = randomBytes(4).toString('hex').toUpperCase().slice(0, 6);
         finalCode = `MRS-IPTV-${rand}`;
       }
 

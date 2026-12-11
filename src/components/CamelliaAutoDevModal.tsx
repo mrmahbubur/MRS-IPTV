@@ -181,7 +181,7 @@ export const CamelliaAutoDevModal: React.FC<CamelliaAutoDevModalProps> = ({ isOp
                   <Cpu className="w-4 h-4 text-cyan-400" />
                 </div>
                 <div className="mt-2 text-base font-black text-cyan-300 uppercase">
-                  {status?.optimalProxyMode.toUpperCase() || 'VLC'} MODE
+                  {status?.optimalProxyMode ? `${status.optimalProxyMode.toUpperCase()} MODE` : 'AUTO MODE'}
                 </div>
                 <span className="text-[10px] text-gray-500 mt-1">Multi-profile auto-tuned</span>
               </div>
@@ -192,9 +192,11 @@ export const CamelliaAutoDevModal: React.FC<CamelliaAutoDevModalProps> = ({ isOp
                   <Activity className="w-4 h-4 text-emerald-400" />
                 </div>
                 <div className="mt-2 text-base font-black text-emerald-300 font-mono">
-                  {status?.currentAvgLatencyMs || 135} ms
+                  {status && status.currentAvgLatencyMs > 0 ? `${status.currentAvgLatencyMs} ms` : 'Pending'}
                 </div>
-                <span className="text-[10px] text-emerald-400 mt-1">Ultra-low jitter</span>
+                <span className="text-[10px] text-emerald-400 mt-1">
+                  {status && status.currentAvgLatencyMs > 0 ? 'Measured probe latency' : 'Awaiting benchmark'}
+                </span>
               </div>
 
               <div className="bg-[#121626] border border-white/5 p-3 rounded-2xl flex flex-col justify-between">
@@ -214,7 +216,7 @@ export const CamelliaAutoDevModal: React.FC<CamelliaAutoDevModalProps> = ({ isOp
                   <TrendingUp className="w-4 h-4 text-orange-400 shrink-0" />
                 </div>
                 <div className="mt-2 text-base font-black text-orange-300 font-mono tabular-nums">
-                  {status?.totalCyclesExecuted || ledger.length || 1} Runs
+                  {status?.totalCyclesExecuted ?? ledger.length ?? 0} Runs
                 </div>
                 <span className="text-[10px] text-gray-500 mt-1">Continuous 24/7 cycle</span>
               </div>

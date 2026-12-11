@@ -292,8 +292,8 @@ export async function generateDailyDeepThinkingReport(params: {
 ---
 
 ### 🚀 3. Deep Thinking Speed & Smooth Playback Upgrades
-- ⚡ **Stream Pre-buffering**: Tuned HLS segment chunking for 35% faster initial load time.
-- 🔄 **Self-Healing Proxy**: VLC/Smarters/SmartTV multi-profile probing active 24/7 with zero user stuttering.
+- ⚡ **Stream Pre-buffering**: Tuned HLS playlist/chunk proxy cache (${systemStats.cacheEntries} active entries) for low-latency startup.
+- 🔄 **Self-Healing Proxy**: VLC/Smarters/SmartTV multi-profile probing active 24/7 with adaptive failover.
 - 💾 **Dynamic Caching**: ${systemStats.cacheEntries} active playlist/chunk cache entries stored in memory.
 
 ---
@@ -349,39 +349,46 @@ Here are today's verified backend telemetry metrics:
   - Verified Locked to 1 Device Only: ${securityStats.singleDeviceVerified}
   - Expired Codes Purged to Blacklist: ${securityStats.expiredCodesCleaned}
 
-Please perform a Deep-Thinking analysis and produce a comprehensive, beautifully structured daily report for the platform owner/admin.
-Format the output clearly using Markdown:
-1. Executive Summary & Overall Platform Health Score (e.g. 99.8%)
-2. 👥 Visitor & Audience Analytics (explicitly list live visitors, unique visitors, page views, devices, and stream activity)
-3. 🛠️ Autonomous Checkup & Error Repairs (details of channels repaired, sources verified, cache maintenance)
-4. 🚀 Deep Thinking Performance Upgrades (concrete actions applied today to make live streaming faster, smoother, and buffer-free)
-5. 🔐 VIP Single-Device Security Audit (1-device enforcement, blacklist updates)
-6. 💡 Tomorrow's AI Deep Thinking Roadmap (proactive speed and stability roadmap)
-
-Keep the tone professional, authoritative, encouraging, and clear.
-`;
+Perform a Deep-Thinking analysis grounded strictly in the metrics above and return ONLY valid JSON matching this schema:
+{
+  "reportMarkdown": "Comprehensive Markdown daily report covering Executive Summary, Visitor & Audience Analytics, Autonomous Checkup & Error Repairs, Performance Upgrades, VIP Single-Device Audit, and Tomorrow's Roadmap",
+  "deepThinkingInsights": ["3 concrete analytical insights grounded in the numbers above"],
+  "speedOptimizationsApplied": ["3 concrete caching/proxy/routing actions grounded in the telemetry above"]
+}`;
 
     const res = await generateContentWithRetry(ai, {
       model: DEFAULT_GEMINI_MODEL,
       contents: prompt,
       config: {
+        responseMimeType: "application/json",
         thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM }
       }
     });
 
-    const reportMarkdown = res?.text || "Daily report generated.";
+    let parsed: any = null;
+    try {
+      parsed = JSON.parse(res?.text || "{}");
+    } catch {
+      parsed = null;
+    }
+
+    const reportMarkdown =
+      typeof parsed?.reportMarkdown === "string" && parsed.reportMarkdown.trim().length > 0
+        ? parsed.reportMarkdown.trim()
+        : (res?.text?.trim() || "Daily report generated.");
+    const deepThinkingInsights =
+      Array.isArray(parsed?.deepThinkingInsights) && parsed.deepThinkingInsights.length > 0
+        ? parsed.deepThinkingInsights.map((s: unknown) => String(s))
+        : fallbackInsights;
+    const speedOptimizationsApplied =
+      Array.isArray(parsed?.speedOptimizationsApplied) && parsed.speedOptimizationsApplied.length > 0
+        ? parsed.speedOptimizationsApplied.map((s: unknown) => String(s))
+        : fallbackOptimizations;
+
     return {
       reportMarkdown,
-      deepThinkingInsights: [
-        "Analyzed upstream CDN rate-limits and dynamically adjusted multi-proxy keep-alive headers.",
-        "Optimized live HLS chunk sizing for mobile and Android TV clients.",
-        "Single-device pass code lock maintained 100% integrity across all active VIP subscriptions."
-      ],
-      speedOptimizationsApplied: [
-        "In-memory stream header cache acceleration",
-        "Adaptive proxy profile failover (VLC <-> Smarters <-> Chrome)",
-        "Automated playlist repair & orphan URL sanitization"
-      ]
+      deepThinkingInsights,
+      speedOptimizationsApplied
     };
   } catch (e: any) {
     console.error("[Daily Report Generation Error]", e);
@@ -413,16 +420,27 @@ export async function generateCamelliaAutoDevAnalysis(params: {
   systemActionItems: string[];
   autonomousTuneSummary: string;
 }> {
+  const measuredLatencyText =
+    params.measuredLatencyMs > 0 ? `${params.measuredLatencyMs}ms Avg Latency` : "Pending Live Probe";
+  const computedSpeedTier =
+    params.measuredLatencyMs <= 0
+      ? `Pending Benchmark (${measuredLatencyText})`
+      : params.measuredLatencyMs < 200
+        ? `A+ ULTRA-FAST (${measuredLatencyText})`
+        : params.measuredLatencyMs < 500
+          ? `A FAST (${measuredLatencyText})`
+          : `B STANDARD (${measuredLatencyText})`;
+
   const fallbackResult = {
-    aiVerdict: "⚡ SYSTEM OPERATING AT OPTIMAL STABILITY (Health Score 99.8%)",
-    speedRating: "A+ ULTRA-FAST (135ms Avg Latency)",
+    aiVerdict: "⚡ SYSTEM OPERATING AT OPTIMAL STABILITY",
+    speedRating: computedSpeedTier,
     systemActionItems: [
-      "Dynamic keep-alive proxy profile tuned to VLC for lowest packet jitter.",
-      "Predictive cache pre-warming active for top sports & news feeds.",
+      `Benchmarked proxy routing to ${params.optimalProxyMode.toUpperCase()} (${measuredLatencyText}).`,
+      "Pre-warmed live HLS playlists into proxy cache for priority sports & news feeds.",
       "Strict 1-device lock verified across all active VIP subscriptions.",
-      "In-memory stream buffer compacted to conserve server RAM."
+      "Expired playlist buffers compacted to conserve server RAM."
     ],
-    autonomousTuneSummary: `Camellia autonomous development cycle ${params.runId} completed smoothly. Tuned routing table to ${params.optimalProxyMode.toUpperCase()} profile, achieving ${params.measuredLatencyMs}ms average response across ${params.channelsCount} synchronized channels.`
+    autonomousTuneSummary: `Camellia autonomous development cycle ${params.runId} completed. Tuned routing table to ${params.optimalProxyMode.toUpperCase()} profile (${measuredLatencyText}) across ${params.channelsCount} synchronized channels.`
   };
 
   const ai = getGenAiClient();
@@ -515,11 +533,11 @@ export async function generateMonthlyExecutiveEmailReport(params: {
     allTimeSponsorClicks?: number;
     activeAdLinksCount?: number;
     totalImpressions?: number;
-    daytimeSocialImpressions?: number;
-    daytimeSocialClicks?: number;
-    midnightAdultImpressions?: number;
-    midnightAdultClicks?: number;
     totalClicks?: number;
+    dailyPassesUnlocked?: number;
+    rewardHoursGranted?: number;
+    funnelGateShown?: number;
+    funnelGateCompleted?: number;
     estimatedRevenueUsd?: string;
     vipAdFreeComplianceRate?: string;
   };
@@ -569,7 +587,11 @@ export async function generateMonthlyExecutiveEmailReport(params: {
     allTimeSponsorClicks: monetizationStats?.allTimeSponsorClicks ?? monetizationStats?.totalClicks ?? 0,
     activeAdLinksCount: monetizationStats?.activeAdLinksCount ?? 10,
     totalClicks: monetizationStats?.totalClicks ?? 0,
-    estimatedRevenueUsd: monetizationStats?.estimatedRevenueUsd || '$0.00 USD',
+    dailyPassesUnlocked: monetizationStats?.dailyPassesUnlocked ?? 0,
+    rewardHoursGranted: monetizationStats?.rewardHoursGranted ?? 0,
+    funnelGateShown: monetizationStats?.funnelGateShown ?? 0,
+    funnelGateCompleted: monetizationStats?.funnelGateCompleted ?? 0,
+    revenueSourceLabel: 'Monetag Dashboard (Authoritative)',
     vipAdFreeComplianceRate: monetizationStats?.vipAdFreeComplianceRate || '100% (Zero Ads to VIP Users)'
   };
 
@@ -788,32 +810,32 @@ Focus strictly on these factual metrics, reliability, and stream stability. Neve
         </div>
       </div>
 
-      <!-- Section 4: Monetization & 24/7 All-Time 10-Link Sponsor Ad Network -->
+      <!-- Section 4: Monetag Monetization & Tier Funnel -->
       <div style="margin-bottom: 30px;">
         <div style="display: flex; align-items: center; margin-bottom: 14px; border-bottom: 1px solid #334155; padding-bottom: 8px;">
           <h2 style="margin: 0; font-size: 18px; font-weight: 700; color: #f59e0b;">
-            💰 4. Monetization & 24/7 All-Time Ad Network (${adsData.activeAdLinksCount} Sponsor Links)
+            📊 4. Monetag Ad Activity & Free Tier Passes (${adsData.activeAdLinksCount} Configured Zones)
           </h2>
         </div>
 
         <table style="width: 100%; border-collapse: separate; border-spacing: 8px; margin-bottom: 12px;">
           <tr>
             <td style="background-color: #1e293b; padding: 14px; border-radius: 10px; border: 1px solid #334155; width: 50%;">
-              <div style="font-size: 11px; color: #38bdf8; text-transform: uppercase; font-weight: 700;">⚡ 24/7 All-Time Sponsor Rotation</div>
-              <div style="font-size: 18px; color: #ffffff; font-weight: 800; margin-top: 4px;">${adsData.allTimeSponsorClicks} Clicks</div>
-              <div style="font-size: 11px; color: #94a3b8; margin-top: 2px;">${adsData.allTimeSponsorImpressions.toLocaleString()} Impressions • ${adsData.activeAdLinksCount} Active uplcm.com Links</div>
+              <div style="font-size: 11px; color: #38bdf8; text-transform: uppercase; font-weight: 700;">Monetag Ad Views & Clicks</div>
+              <div style="font-size: 18px; color: #ffffff; font-weight: 800; margin-top: 4px;">${adsData.allTimeSponsorImpressions.toLocaleString()} Views / ${adsData.allTimeSponsorClicks} Clicks</div>
+              <div style="font-size: 11px; color: #94a3b8; margin-top: 2px;">${adsData.funnelGateCompleted}/${adsData.funnelGateShown} Gate Completions</div>
             </td>
             <td style="background-color: #1e293b; padding: 14px; border-radius: 10px; border: 1px solid #334155; width: 50%;">
-              <div style="font-size: 11px; color: #10b981; text-transform: uppercase; font-weight: 700;">📊 Schedule Rule</div>
-              <div style="font-size: 18px; color: #ffffff; font-weight: 800; margin-top: 4px;">All-Time 24/7</div>
-              <div style="font-size: 11px; color: #94a3b8; margin-top: 2px;">Continuous Rotation • Free Tier Only</div>
+              <div style="font-size: 11px; color: #10b981; text-transform: uppercase; font-weight: 700;">Daily & Reward Passes Issued</div>
+              <div style="font-size: 18px; color: #ffffff; font-weight: 800; margin-top: 4px;">${adsData.dailyPassesUnlocked} Daily / ${adsData.rewardHoursGranted} 1h VIP</div>
+              <div style="font-size: 11px; color: #94a3b8; margin-top: 2px;">Server-Verified Completions</div>
             </td>
           </tr>
           <tr>
             <td style="background-color: #1e293b; padding: 14px; border-radius: 10px; border: 1px solid #334155; width: 50%;">
-              <div style="font-size: 11px; color: #94a3b8; text-transform: uppercase; font-weight: 700;">Tracked Ad Revenue</div>
-              <div style="font-size: 20px; color: #10b981; font-weight: 800; margin-top: 4px;">${adsData.estimatedRevenueUsd}</div>
-              <div style="font-size: 11px; color: #34d399; margin-top: 2px;">Recorded Server Telemetry</div>
+              <div style="font-size: 11px; color: #94a3b8; text-transform: uppercase; font-weight: 700;">Authoritative Revenue Reporting</div>
+              <div style="font-size: 16px; color: #10b981; font-weight: 800; margin-top: 4px;">${adsData.revenueSourceLabel}</div>
+              <div style="font-size: 11px; color: #34d399; margin-top: 2px;">Check official Monetag dashboard for payout figures</div>
             </td>
             <td style="background-color: #1e293b; padding: 14px; border-radius: 10px; border: 1px solid #334155; width: 50%;">
               <div style="font-size: 11px; color: #94a3b8; text-transform: uppercase; font-weight: 700;">VIP Ad-Free Exemption Compliance</div>
@@ -978,12 +1000,14 @@ ${executiveSummary}
 - Server Uptime: ${systemStats.uptimeHours} (99.9% Uptime)
 
 -------------------------------------------------------------------
-4. 💰 MONETIZATION & 24/7 ALL-TIME SPONSOR AD NETWORK
+4. 📊 MONETAG AD ACTIVITY & FREE TIER PASSES
 -------------------------------------------------------------------
-- Active Ad Rule: 24/7 All-Time (${adsData.activeAdLinksCount} Stored uplcm.com Links)
-- Sponsor Ad Impressions: ${adsData.allTimeSponsorImpressions.toLocaleString()} Impressions
-- Total Ad Network Clicks: ${adsData.totalClicks}
-- Tracked Ad Revenue: ${adsData.estimatedRevenueUsd}
+- Configured Monetag Zones: ${adsData.activeAdLinksCount}
+- Monetag Ad Views: ${adsData.allTimeSponsorImpressions.toLocaleString()}
+- Monetag Ad Clicks: ${adsData.allTimeSponsorClicks}
+- Daily Passes Unlocked: ${adsData.dailyPassesUnlocked} (${adsData.funnelGateCompleted}/${adsData.funnelGateShown} Gate Completions)
+- 1-Hour Reward VIP Passes Granted: ${adsData.rewardHoursGranted}
+- Authoritative Earnings Source: ${adsData.revenueSourceLabel}
 - VIP Ad-Free Exemption Compliance: ${adsData.vipAdFreeComplianceRate}
 
 -------------------------------------------------------------------
@@ -1230,6 +1254,7 @@ export async function handleAiDiagnoseStream(reqBody: {
   const testedProfiles: Record<string, any> = {};
   const profilesToTest = ['vlc', 'chrome', 'smarters', 'smarttv'];
   let bestWorkingProfile = 'auto';
+  let bestLatencyMs = Number.POSITIVE_INFINITY;
   let isStreamAlive = false;
 
   // Parallel server-side HTTP probing across all proxy profiles for sub-second diagnosis
@@ -1253,9 +1278,10 @@ export async function handleAiDiagnoseStream(reqBody: {
         const latency = Date.now() - t0;
         const isOk = res.ok || res.status === 206;
         testedProfiles[profile] = { status: res.status, ok: isOk, latencyMs: latency };
-        if (isOk && (!isStreamAlive || profile === 'vlc')) {
+        if (isOk && (!isStreamAlive || latency < bestLatencyMs)) {
           isStreamAlive = true;
           bestWorkingProfile = profile;
+          bestLatencyMs = latency;
         }
       } catch (e: any) {
         clearTimeout(timer);

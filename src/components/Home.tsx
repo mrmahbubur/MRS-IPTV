@@ -16,7 +16,7 @@ import { getStoredAdFreeState } from '../lib/codes';
 import { useBroadcastTheme } from '../lib/themeSystem';
 import { LegalPolicyModal } from './LegalPolicyModal';
 import { useAdGate } from '../lib/useAdGate';
-import { isVipChannel, getSportsMatchTeaser, isMajorMatchChannel } from '../lib/channelVip';
+import { isVipChannel, getSportsMatchTeaser, isMajorMatchChannel, getPreKickoffMatchHighlight } from '../lib/channelVip';
 import { WatchAdVipButton } from './WatchAdVipButton';
 import type { ConversionFunnelSource } from '../lib/analytics';
 
@@ -1543,6 +1543,40 @@ export const Home: React.FC<HomeProps> = ({
                   <ChevronRight strokeWidth={1.75} className={`w-4 h-4 shrink-0 ${theme.accentTextClass}`} />
                 </button>
               </div>
+
+              {isFreeMode &&
+                !adFreeState?.isActive &&
+                !adFreeState?.isAdFree &&
+                (userTier === 'none' || userTier === 'daily') &&
+                (adConfig.monetag?.rewardedEnabled || adConfig.rewards?.anyRewardedAvailable) &&
+                (() => {
+                  const kickoffHighlight = getPreKickoffMatchHighlight(countryFilteredChannels);
+                  if (!kickoffHighlight) return null;
+                  return (
+                    <div
+                      data-pre-kickoff-vip="1"
+                      className="mrs-free-upsell rounded-xl bg-amber-500/10 border border-amber-400/30 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs"
+                    >
+                      <div className="min-w-0 flex items-center gap-2.5">
+                        <span className="px-2 py-0.5 rounded bg-amber-400/20 border border-amber-400/40 text-amber-200 font-mono text-[10px] font-bold shrink-0">
+                          {kickoffHighlight.teaserBadge}
+                        </span>
+                        <p className="text-[#E2E8F0] truncate">
+                          <strong className="text-white font-bold">{kickoffHighlight.matchTitle}:</strong>{' '}
+                          <span className="text-amber-200">Watch 1 short ad for 60 min ad-free match viewing.</span>
+                        </p>
+                      </div>
+                      <div className="shrink-0">
+                        <WatchAdVipButton
+                          variant="header"
+                          trackingSource="pre_kickoff_match"
+                          adFreeState={adFreeState || getStoredAdFreeState()}
+                          onRewardedGranted={onRewardedGranted}
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {liveMatchesSchedule.map((entry) => (

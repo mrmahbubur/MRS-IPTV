@@ -49,6 +49,12 @@ export interface NetworkGateConfig {
 
 export interface DailyAdPolicy {
   requiredAdsPerDay: number;
+  effectiveRequiredAdsPerDay?: number;
+  peakMatchWindowActive?: boolean;
+  dropOffAutoGuardActive?: boolean;
+  optimizerReason?: string | null;
+  peakMatchAutoOneAd?: boolean;
+  autoDropOffProtect?: boolean;
   dayTimezone: string;
   dayStartHour: number;
   minWatchMs: number;
@@ -93,6 +99,12 @@ const DEFAULT_AD_CONFIG: AdFormatConfig = {
   testMode: false,
   daily: {
     requiredAdsPerDay: 1,
+    effectiveRequiredAdsPerDay: 1,
+    peakMatchWindowActive: false,
+    dropOffAutoGuardActive: false,
+    optimizerReason: null,
+    peakMatchAutoOneAd: false,
+    autoDropOffProtect: true,
     dayTimezone: 'Asia/Dhaka',
     dayStartHour: 4,
     minWatchMs: 10000,
@@ -275,11 +287,30 @@ export function getAdRuntimeConfig(): AdFormatConfig {
     testMode,
     daily: {
       requiredAdsPerDay: clampRuntimeInt(
-        serverCfg.daily?.requiredAdsPerDay ?? staticCfg.daily?.requiredAdsPerDay,
+        serverCfg.daily?.effectiveRequiredAdsPerDay ??
+          serverCfg.daily?.requiredAdsPerDay ??
+          staticCfg.daily?.requiredAdsPerDay,
         1,
         2,
         DEFAULT_AD_CONFIG.daily.requiredAdsPerDay
       ),
+      effectiveRequiredAdsPerDay: clampRuntimeInt(
+        serverCfg.daily?.effectiveRequiredAdsPerDay ??
+          serverCfg.daily?.requiredAdsPerDay ??
+          staticCfg.daily?.requiredAdsPerDay,
+        1,
+        2,
+        DEFAULT_AD_CONFIG.daily.requiredAdsPerDay
+      ),
+      peakMatchWindowActive: Boolean(serverCfg.daily?.peakMatchWindowActive),
+      dropOffAutoGuardActive: Boolean(serverCfg.daily?.dropOffAutoGuardActive),
+      optimizerReason:
+        typeof serverCfg.daily?.optimizerReason === 'string' ? serverCfg.daily.optimizerReason : null,
+      peakMatchAutoOneAd: Boolean(serverCfg.daily?.peakMatchAutoOneAd),
+      autoDropOffProtect:
+        typeof serverCfg.daily?.autoDropOffProtect === 'boolean'
+          ? serverCfg.daily.autoDropOffProtect
+          : true,
       dayTimezone: 'Asia/Dhaka',
       dayStartHour: clampRuntimeInt(
         serverCfg.daily?.dayStartHour ?? staticCfg.daily?.dayStartHour,

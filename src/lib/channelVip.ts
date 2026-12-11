@@ -128,3 +128,97 @@ export function getSportsMatchTeaser(
     eventStage: eventStage || null,
   };
 }
+
+export interface PreKickoffMatchHighlight {
+  channel: Channel;
+  matchTitle: string;
+  statusLabel: 'Live now' | 'Up next';
+  isLiveNow: boolean;
+  teaserBadge: string;
+  nextHeadline: string | null;
+}
+
+/**
+ * Picks the highest-signal live or pre-kickoff cricket/football match channel
+ * for surfacing the optional 1-hour ad-free VIP reward highlight to free viewers.
+ */
+export function getPreKickoffMatchHighlight(
+  channels: Channel[] | null | undefined
+): PreKickoffMatchHighlight | null {
+  if (!Array.isArray(channels) || channels.length === 0) return null;
+
+  let best: { score: number; entry: PreKickoffMatchHighlight } | null = null;
+  for (const ch of channels) {
+    if (!ch || !isMajorMatchChannel(ch)) continue;
+    const teaser = getSportsMatchTeaser(ch);
+    const hasSnippet = Boolean(
+      ch.matchSnippet?.teams || ch.matchSnippet?.score || ch.matchSnippet?.eventStage
+    );
+    const currentProg = typeof ch.currentProgram === 'string' ? ch.currentProgram.trim() : '';
+    const nextProg = typeof ch.nextProgram === 'string' ? ch.nextProgram.trim() : '';
+    const combinedText = `${ch.name || ''} ${currentProg} ${nextProg}`;
+    const isPreKickoff = /\b(up next|kick\s?-?off|starting soon|pre-?show|toss|preview)\b/i.test(
+      `${nextProg} ${currentProg}`
+    );
+    const isCricketOrFootball = /\b(cricket|ipl|bpl|psl|t20|odi|test|world cup|football|soccer|champions league|premier league|la liga|vs\.?|t sports|star sports|willow|sony sports)\b/i.test(
+      combinedText
+    );
+    const isLiveNow = Boolean(ch.matchSnippet?.score || currentProg) && !isPreKickoff;
+    let score = 0;
+    if (hasSnippet) score += 40;
+    if (isCricketOrFootball) score += 25;
+    if (currentProg) score += 15;
+    if (nextProg) score += 10;
+    if (isPreKickoff) score += 12;
+
+    const matchTitle =
+      teaser.matchTitle ||
+      currentProg ||
+      nextProg ||
+      ch.name;
+    const entry: PreKickoffMatchHighlight = {
+      channel: ch,
+      matchTitle,
+      statusLabel: isLiveNow ? 'Live now' : 'Up next',
+      isLiveNow,
+      teaserBadge: teaser.statusBadge || (isLiveNow ? 'LIVE MATCH' : 'KICKOFF SOON'),
+      nextHeadline: nextProg || null,
+    };
+    if (!best || score > best.score) {
+      best = { score, entry };
+    }
+  }
+  return best?.entry || null;
+}
+
+const REWARD_SESSION_SWITCHES_KEY = 'mrs_reward_session_switches';
+
+export function getRewardChannelSwitchCount(): number {
+  if (typeof window === 'undefined') return 0;
+  try {
+    const raw = window.localStorage.getItem(REWARD_SESSION_SWITCHES_KEY);
+    const parsed = raw ? Number.parseInt(raw, 10) : 0;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function recordRewardChannelSwitch(): number {
+  if (typeof window === 'undefined') return 0;
+  try {
+    const next = Math.min(999, getRewardChannelSwitchCount() + 1);
+    window.localStorage.setItem(REWARD_SESSION_SWITCHES_KEY, String(next));
+    return next;
+  } catch {
+    return 0;
+  }
+}
+
+export function clearRewardChannelSwitchCount(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(REWARD_SESSION_SWITCHES_KEY);
+  } catch {}
+}
+

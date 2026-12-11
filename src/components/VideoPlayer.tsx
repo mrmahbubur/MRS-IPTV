@@ -872,9 +872,13 @@ export default function VideoPlayer({
     if (!chosenUrl) return '';
 
     const rawTarget = extractRawStreamUrl(chosenUrl);
-    const activeProfile = proxyMode === 'auto' ? 'chrome' : proxyMode;
+    const channelBestProfile = typeof channel.bestProfile === 'string' &&
+      ['vlc', 'smarters', 'chrome', 'smarttv', 'ios'].includes(channel.bestProfile)
+      ? channel.bestProfile
+      : null;
+    const activeProfile = proxyMode === 'auto' ? (channelBestProfile || 'chrome') : proxyMode;
     return `/api/proxy?url=${encodeURIComponent(rawTarget)}&profile=${activeProfile}&_t=${retryKey}`;
-  }, [candidateUrls, activeMirrorIdx, channel.m3u8Url, proxyMode, retryKey]);
+  }, [candidateUrls, activeMirrorIdx, channel.m3u8Url, channel.bestProfile, proxyMode, retryKey]);
 
   const handleStreamError = useCallback(async (errMessage?: string) => {
     // 1. Auto-failover to backup mirror line from same channel name if available
@@ -910,7 +914,7 @@ export default function VideoPlayer({
               m3u8Url: rawUrl,
               streamUrl: rawUrl,
               category: channel.category,
-              lastError: 'Stream playback stalled or returned network error'
+              lastError: errMessage || 'Stream playback stalled or returned network error'
             })
           });
           if (res.ok) {

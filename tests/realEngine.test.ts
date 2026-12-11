@@ -1,0 +1,227 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const {
+  generateCamelliaAutoDevAnalysis,
+  generateMonthlyExecutiveEmailReport,
+  handleAiDiagnoseStream,
+} = await import('../server/ai.ts');
+
+test('1. generateCamelliaAutoDevAnalysis reflects real measuredLatencyMs and optimalProxyMode', async () => {
+  const savedKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = '';
+  try {
+    const pendingRes = await generateCamelliaAutoDevAnalysis({
+      runId: 'run_pending',
+      trigger: 'test',
+      channelsCount: 100,
+      sourcesCount: 2,
+      activeVisitors: 3,
+      optimalProxyMode: 'chrome',
+      measuredLatencyMs: 0,
+      cacheEfficiency: '100%',
+      singleDeviceIntegrity: '100%',
+    });
+    assert.match(pendingRes.speedRating, /Pending Benchmark/i);
+    assert.ok(!pendingRes.speedRating.includes('135ms'));
+
+    const fastRes = await generateCamelliaAutoDevAnalysis({
+      runId: 'run_fast',
+      trigger: 'test',
+      channelsCount: 100,
+      sourcesCount: 2,
+      activeVisitors: 3,
+      optimalProxyMode: 'smarters',
+      measuredLatencyMs: 310,
+      cacheEfficiency: '100%',
+      singleDeviceIntegrity: '100%',
+    });
+    assert.match(fastRes.speedRating, /A FAST \(310ms Avg Latency\)/);
+    assert.match(fastRes.autonomousTuneSummary, /SMARTERS/);
+  } finally {
+    if (savedKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = savedKey;
+  }
+});
+
+test('2. generateMonthlyExecutiveEmailReport omits fabricated USD figures and uses Monetag Dashboard authority', async () => {
+  const savedKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = '';
+  try {
+    const report = await generateMonthlyExecutiveEmailReport({
+      monthName: 'December',
+      year: 2026,
+      systemStats: {
+        totalChannels: 420,
+        totalSources: 5,
+        uptimeHours: '12.5 hours',
+        channelsRepaired: 4,
+        errorsFixed: 2,
+        cacheEntries: 18,
+        proxyFailoversResolved: 9,
+      },
+      visitorStats: {
+        liveActiveVisitors: 7,
+        totalUniqueVisitors: 54,
+        totalPageViews: 190,
+        totalStreamSessions: 83,
+        deviceDistribution: { 'Smart TV': 2, Mobile: 4, Desktop: 1, Tablet: 0 },
+        popularChannels: [{ channel: 'T Sports', count: 14 }],
+      },
+      premiumStats: {
+        totalActiveVipUsers: 3,
+        newVipSubscribersThisMonth: 1,
+        expiredCleanedCount: 0,
+        singleDeviceIntegrityRate: '100% Locked (1-Device Strict)',
+        referralVipRewardsCount: 0,
+        totalRevenueEstimated: '৳ 150 BDT',
+        activePackagesBreakdown: { '1-Month': 3 },
+      },
+      monetizationStats: {
+        allTimeSponsorImpressions: 42,
+        allTimeSponsorClicks: 6,
+        activeAdLinksCount: 10,
+        totalClicks: 6,
+        dailyPassesUnlocked: 19,
+        rewardHoursGranted: 5,
+        funnelGateShown: 24,
+        funnelGateCompleted: 21,
+      },
+    });
+
+    assert.ok(report.htmlContent.includes('Monetag Dashboard (Authoritative)'));
+    assert.ok(report.textContent.includes('Monetag Dashboard (Authoritative)'));
+    assert.ok(report.textContent.includes('19'));
+    assert.ok(report.textContent.includes('5'));
+    assert.ok(!report.textContent.includes('Tracked Ad Revenue'));
+  } finally {
+    if (savedKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = savedKey;
+  }
+});
+
+test('3. handleAiDiagnoseStream enforces SSRF guard on private stream URLs and lowest-latency logic exists', async () => {
+  await assert.rejects(
+    () =>
+      handleAiDiagnoseStream({
+        channelName: 'Internal Probe',
+        m3u8Url: 'http://127.0.0.1:8080/live.m3u8',
+        PROXY_USER_AGENTS: { vlc: 'VLC/3.0', chrome: 'Chrome', smarters: 'Smarters', smarttv: 'SmartTV' },
+      }),
+    /Forbidden|localhost|private/i
+  );
+
+  const aiSource = fs.readFileSync(path.join(process.cwd(), 'server', 'ai.ts'), 'utf8');
+  assert.ok(aiSource.includes('latency < bestLatencyMs'), 'handleAiDiagnoseStream must select the lowest latency profile');
+});
+
+test('4. Client EPG and AdSystem code paths use /api/epg and zero fabricated local CPM USD math', () => {
+  const epgSource = fs.readFileSync(path.join(process.cwd(), 'src', 'lib', 'epg.ts'), 'utf8');
+  assert.ok(epgSource.includes("'/api/epg?url='"), 'epg.ts must request /api/epg instead of blocked /api/proxy');
+  assert.ok(!epgSource.includes("'/api/proxy?url='"));
+
+  const adSystemSource = fs.readFileSync(path.join(process.cwd(), 'src', 'lib', 'adSystem.ts'), 'utf8');
+  assert.ok(!adSystemSource.includes('impressionValue'), 'adSystem.ts must not calculate fake CPM USD impression revenue');
+  assert.ok(!adSystemSource.includes('clickValue'), 'adSystem.ts must not calculate fake CPM USD click revenue');
+});
+
+test('5. resolveEffectiveDailyPolicy enforces 1-ad cap during Dhaka peak match hours and >25% drop-off guard', async () => {
+  const { resolveEffectiveDailyPolicy, isDhakaPeakMatchWindow, getAdSettings } = await import(
+    '../server/adsRouter.ts'
+  );
+  const baseSettings = getAdSettings();
+
+  // 20:00 Asia/Dhaka = 14:00 UTC -> peak match hours active
+  const peakUtcMs = Date.UTC(2026, 11, 10, 14, 0, 0);
+  // 10:00 Asia/Dhaka = 04:00 UTC -> off-peak hours
+  const offPeakUtcMs = Date.UTC(2026, 11, 10, 4, 0, 0);
+
+  assert.equal(isDhakaPeakMatchWindow(peakUtcMs), true);
+  assert.equal(isDhakaPeakMatchWindow(offPeakUtcMs), false);
+
+  const settingsWithTwoAndPeak = {
+    ...baseSettings,
+    daily: {
+      ...baseSettings.daily,
+      requiredAdsPerDay: 2,
+      peakMatchAutoOneAd: true,
+      autoDropOffProtect: true,
+    },
+  };
+
+  const peakResolved = resolveEffectiveDailyPolicy(settingsWithTwoAndPeak, {
+    nowMs: peakUtcMs,
+    metricsOverride: { gateShown: 12, dropOffPercent: 10 },
+  });
+  assert.equal(peakResolved.peakMatchWindowActive, true);
+  assert.equal(peakResolved.effectiveRequiredAdsPerDay, 1);
+  assert.match(String(peakResolved.optimizerReason || ''), /Peak match hours/i);
+
+  const offPeakResolved = resolveEffectiveDailyPolicy(settingsWithTwoAndPeak, {
+    nowMs: offPeakUtcMs,
+    metricsOverride: { gateShown: 12, dropOffPercent: 10 },
+  });
+  assert.equal(offPeakResolved.peakMatchWindowActive, false);
+  assert.equal(offPeakResolved.dropOffAutoGuardActive, false);
+  assert.equal(offPeakResolved.effectiveRequiredAdsPerDay, 2);
+
+  // Off-peak + high drop-off (>25% with >=20 gateShown) triggers Drop-Off Auto-Guard
+  const highDropOffResolved = resolveEffectiveDailyPolicy(settingsWithTwoAndPeak, {
+    nowMs: offPeakUtcMs,
+    metricsOverride: { gateShown: 40, dropOffPercent: 32.5 },
+  });
+  assert.equal(highDropOffResolved.dropOffAutoGuardActive, true);
+  assert.equal(highDropOffResolved.effectiveRequiredAdsPerDay, 1);
+  assert.match(String(highDropOffResolved.optimizerReason || ''), /Auto-guard/i);
+});
+
+test('6. getPreKickoffMatchHighlight prioritizes live or pre-kickoff cricket/football match metadata', async () => {
+  const { getPreKickoffMatchHighlight } = await import('../src/lib/channelVip.ts');
+
+  const channels: any[] = [
+    { id: 'news1', name: 'Somoy News', category: 'News', url: 'https://example.com/news.m3u8' },
+    {
+      id: 'sport1',
+      name: 'T Sports HD',
+      category: 'Sports',
+      currentProgram: 'Pre-show: Bangladesh vs India Toss Soon',
+      nextProgram: 'Up next: Live Cricket T20',
+      matchSnippet: {
+        teams: 'BAN vs IND',
+        statusBadge: 'KICKOFF SOON',
+        eventStage: 'Pre-Match',
+      },
+      url: 'https://example.com/tsports.m3u8',
+    },
+  ];
+
+  const highlight = getPreKickoffMatchHighlight(channels);
+  assert.ok(highlight);
+  assert.equal(highlight.channel.id, 'sport1');
+  assert.equal(highlight.teaserBadge, 'KICKOFF SOON');
+  assert.match(highlight.matchTitle, /BAN vs IND/);
+
+  assert.equal(getPreKickoffMatchHighlight([channels[0]]), null);
+});
+
+test('7. Free-only pre-kickoff highlight and post-reward 6M/12M switch conversion paths are guarded', () => {
+  const homeSource = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'Home.tsx'), 'utf8');
+  assert.ok(homeSource.includes('data-pre-kickoff-vip="1"'));
+  assert.ok(homeSource.includes("userTier === 'none' || userTier === 'daily'"));
+
+  const gateModalSource = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'components', 'DailyAdGateModal.tsx'),
+    'utf8'
+  );
+  assert.ok(gateModalSource.includes('data-gate-match-highlight="1"'));
+  assert.ok(gateModalSource.includes('isMajorMatchChannel'));
+
+  const appSource = fs.readFileSync(path.join(process.cwd(), 'src', 'App.tsx'), 'utf8');
+  assert.ok(appSource.includes('recordRewardChannelSwitch'));
+  assert.ok(appSource.includes('6M (-50 TK)'));
+  assert.ok(appSource.includes('12M (-100 TK)'));
+  assert.ok(appSource.includes('switchesExperienced'));
+});
+

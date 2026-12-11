@@ -62,6 +62,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
       failAllowOnceDays: number;
       maxStartsPerDevicePerDay?: number;
       maxStartsPerIpPerDay?: number;
+      peakMatchAutoOneAd?: boolean;
+      autoDropOffProtect?: boolean;
     };
     monetag?: {
       verificationId?: string;
@@ -84,6 +86,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
       secondAdMinViewMinutes: 30,
       adFailureMode: 'allowOnce',
       failAllowOnceDays: 7,
+      peakMatchAutoOneAd: false,
+      autoDropOffProtect: true,
     },
     monetag: {
       verificationId: MONETAG_DEFAULT_VERIFICATION_ID,
@@ -108,10 +112,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
     requiredAdsPerDay: 1 | 2;
     secondAdMinViewMinutes: number;
     adFailureMode: 'allowOnce' | 'requireVip';
+    peakMatchAutoOneAd: boolean;
+    autoDropOffProtect: boolean;
   }>({
     requiredAdsPerDay: 1,
     secondAdMinViewMinutes: 30,
     adFailureMode: 'allowOnce',
+    peakMatchAutoOneAd: false,
+    autoDropOffProtect: true,
   });
   const [rewardedShowFnInput, setRewardedShowFnInput] = useState('');
   const [rewardedSnippetInput, setRewardedSnippetInput] = useState('');
@@ -296,6 +304,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
               requiredAdsPerDay: Number(s.daily.requiredAdsPerDay) === 2 ? 2 : 1,
               secondAdMinViewMinutes: Number(s.daily.secondAdMinViewMinutes ?? 30),
               adFailureMode: s.daily.adFailureMode === 'requireVip' ? 'requireVip' : 'allowOnce',
+              peakMatchAutoOneAd: Boolean(s.daily.peakMatchAutoOneAd),
+              autoDropOffProtect: s.daily.autoDropOffProtect !== undefined ? Boolean(s.daily.autoDropOffProtect) : true,
             });
           }
           setRewardedShowFnInput(String(s.monetag?.rewarded?.showFn || ''));
@@ -1672,7 +1682,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
               <button
                 type="button"
                 disabled={adsBusy}
-                onClick={async () => {
+                    onClick={async () => {
                   try {
                     setAdsBusy(true);
                     const r = await adminFetch('/api/admin/ads/config', {
@@ -1683,6 +1693,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                           requiredAdsPerDay: dailyDraft.requiredAdsPerDay,
                           secondAdMinViewMinutes: Number(dailyDraft.secondAdMinViewMinutes) || 30,
                           adFailureMode: dailyDraft.adFailureMode,
+                          peakMatchAutoOneAd: dailyDraft.peakMatchAutoOneAd,
+                          autoDropOffProtect: dailyDraft.autoDropOffProtect,
                         },
                       }),
                     });
@@ -1771,9 +1783,61 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
               </div>
             </div>
 
+            {/* Peak Match Hours & Drop-Off Auto-Optimizer */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => setDailyDraft((d) => ({ ...d, peakMatchAutoOneAd: !d.peakMatchAutoOneAd }))}
+                className={`min-h-[44px] px-3.5 py-2.5 rounded-xl border text-left flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                  dailyDraft.peakMatchAutoOneAd
+                    ? 'bg-emerald-500/15 border-emerald-400/45 text-white'
+                    : 'bg-[#050816] border-white/10 text-[#94A3B8]'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-white">Peak Match 1-Ad Optimizer (18:00–00:59 BD)</div>
+                  <div className="text-[11px] text-[#94A3B8] mt-0.5">
+                    Auto-cap daily gate to 1 short preloaded ad during peak live match hours{adsReport?.daily?.peakMatchWindowActive ? ' (Peak Window Active Now)' : ''}.
+                  </div>
+                </div>
+                <span className={`text-[10px] font-mono font-black uppercase px-2 py-0.5 rounded shrink-0 ${
+                  dailyDraft.peakMatchAutoOneAd ? 'bg-emerald-500/25 text-emerald-300' : 'bg-white/10 text-[#94A3B8]'
+                }`}>
+                  {dailyDraft.peakMatchAutoOneAd ? 'ON' : 'OFF'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setDailyDraft((d) => ({ ...d, autoDropOffProtect: !d.autoDropOffProtect }))}
+                className={`min-h-[44px] px-3.5 py-2.5 rounded-xl border text-left flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                  dailyDraft.autoDropOffProtect
+                    ? 'bg-sky-500/15 border-sky-400/45 text-white'
+                    : 'bg-[#050816] border-white/10 text-[#94A3B8]'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-white">Drop-Off Auto-Guard (&gt; 25%)</div>
+                  <div className="text-[11px] text-[#94A3B8] mt-0.5">
+                    Automatically holds gate at 1 short ad if 48h gate drop-off exceeds 25%{adsReport?.daily?.dropOffAutoGuardActive ? ' (Triggered)' : ''}.
+                  </div>
+                </div>
+                <span className={`text-[10px] font-mono font-black uppercase px-2 py-0.5 rounded shrink-0 ${
+                  dailyDraft.autoDropOffProtect ? 'bg-sky-500/25 text-sky-300' : 'bg-white/10 text-[#94A3B8]'
+                }`}>
+                  {dailyDraft.autoDropOffProtect ? 'ON' : 'OFF'}
+                </span>
+              </button>
+            </div>
+
             {adsReport?.funnel?.recommendation && (
-              <div className="p-3 rounded-lg bg-amber-500/15 border border-amber-400/45 text-xs text-amber-200">
-                {adsReport.funnel.recommendation}
+              <div className="p-3 rounded-lg bg-amber-500/15 border border-amber-400/45 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-2">
+                <span>{adsReport.funnel.recommendation}</span>
+                {adsReport?.daily?.effectiveRequiredAdsPerDay && (
+                  <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded bg-black/30 text-emerald-300">
+                    Effective Gate: {adsReport.daily.effectiveRequiredAdsPerDay} Ad/Day
+                  </span>
+                )}
               </div>
             )}
 

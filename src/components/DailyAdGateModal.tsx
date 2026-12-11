@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Tv2, Play, Crown, Sparkles, X, ShieldCheck, CheckCircle2, AlertCircle } from 'lucide-react';
+import { Tv2, Play, Crown, Sparkles, X, ShieldCheck, CheckCircle2, AlertCircle, Trophy } from 'lucide-react';
 import { AdFreeState, Channel } from '../types';
 import { getStoredAdFreeState } from '../lib/codes';
 import { getInterstitialAdZone } from '../lib/adSystem';
 import { useAdGate, detectClientVipState } from '../lib/useAdGate';
+import { isMajorMatchChannel, getSportsMatchTeaser } from '../lib/channelVip';
 import {
   DailyGateTrigger,
   DailyPassState,
@@ -385,6 +386,8 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
     ? Math.min(100, Math.max(0, Math.round(((totalSeconds - secondsLeft) / totalSeconds) * 100)))
     : 0;
   const stepLabel = adsRequired === 2 ? `Ad ${Math.min(adNumber, 2)} of 2` : 'Ad 1 of 1';
+  const isTargetSportsMatch = Boolean(targetChannel && isMajorMatchChannel(targetChannel));
+  const targetMatchTeaser = targetChannel ? getSportsMatchTeaser(targetChannel) : null;
 
   return (
     <div
@@ -509,6 +512,29 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
                 </div>
               )}
 
+              {isTargetSportsMatch && rewardAvailable && (
+                <div
+                  data-gate-match-highlight="1"
+                  className="rounded-xl bg-amber-500/10 border border-amber-400/35 p-3 flex items-start gap-2.5 text-xs"
+                >
+                  <Trophy className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <div className="font-bold text-amber-200 flex flex-wrap items-center gap-1.5">
+                      <span>{targetMatchTeaser?.statusBadge || 'MATCH KICKOFF'}</span>
+                      {targetMatchTeaser?.matchTitle && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-white truncate">{targetMatchTeaser.matchTitle}</span>
+                        </>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-300 mt-0.5 leading-snug">
+                      Want uninterrupted match viewing? Tap below for 60 minutes of ad-free VIP, or unlock daily free TV.
+                    </p>
+                  </div>
+                </div>
+              )}
+
               <div className="space-y-2.5">
                 <button
                   type="button"
@@ -529,10 +555,19 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
                     type="button"
                     disabled={isBusy}
                     onClick={handleWatchRewardedVip}
-                    className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/45 text-amber-200 font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+                    className={`w-full min-h-[44px] px-4 py-2.5 rounded-xl border font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60 ${
+                      isTargetSportsMatch
+                        ? 'bg-amber-500/25 hover:bg-amber-500/35 border-amber-400/70 text-amber-100'
+                        : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-400/45 text-amber-200'
+                    }`}
                   >
                     <Sparkles className="w-4 h-4 text-amber-300 shrink-0" />
                     <span>Watch an ad, get 1 hour VIP (free)</span>
+                    {isTargetSportsMatch && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-400/20 text-[10px] font-mono text-amber-200">
+                        Match Ad-Free
+                      </span>
+                    )}
                   </button>
                 )}
 

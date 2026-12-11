@@ -70,7 +70,14 @@ import {
   setLastConversionSource,
   type ConversionFunnelSource,
 } from './lib/analytics';
-import { canPromptRewardedVipOnEvent, getSportsMatchTeaser, isVipChannel } from './lib/channelVip';
+import {
+  canPromptRewardedVipOnEvent,
+  clearRewardChannelSwitchCount,
+  getRewardChannelSwitchCount,
+  getSportsMatchTeaser,
+  isVipChannel,
+  recordRewardChannelSwitch,
+} from './lib/channelVip';
 
 const DEFAULT_APP_TITLE = 'Watch Live Sports & TV Channels Online Free | M R S IPTV';
 const DEFAULT_APP_DESCRIPTION =
@@ -725,6 +732,7 @@ export default function App() {
     channelName: string;
     isSports: boolean;
     cooldownMinutes: number;
+    switchesExperienced: number;
   } | null>(null);
   const [isReferralModalOpen, setIsReferralModalOpen] = useState(false);
 
@@ -778,6 +786,12 @@ export default function App() {
       window.removeEventListener('mrs_open_reward_prompt', onOpenRewardPrompt);
     };
   }, [dailyStatus, isFreeMode, selectedChannel, isAccountModalOpen, isLegalModalOpen, isPremiumModalOpen]);
+
+  useEffect(() => {
+    if (userTier === 'vip') {
+      clearRewardChannelSwitchCount();
+    }
+  }, [userTier]);
 
   useEffect(() => {
     if (rewardExpiredNotice === null || adFreeState.isActive) {
@@ -1198,6 +1212,11 @@ export default function App() {
       setIsAppPip(false);
       setSelectedChannel(targetToPlay);
 
+      // Track smooth ad-free channel switching while user is in 1-hour reward mode
+      if (userTier === 'reward' && wasAlreadyPlaying) {
+        recordRewardChannelSwitch();
+      }
+
       // Zero-interruption conversion offer cleanly on natural channel switch after 1-hour rewarded pass ends
       if (
         isFreeMode &&
@@ -1218,6 +1237,7 @@ export default function App() {
           channelName: targetToPlay.name,
           isSports,
           cooldownMinutes: rewardExpiredNotice,
+          switchesExperienced: getRewardChannelSwitchCount(),
         });
       }
     });
@@ -1227,6 +1247,7 @@ export default function App() {
     triggerChannelAdCheckAndExecute,
     addToWatchHistory,
     isFreeMode,
+    userTier,
     rewardExpiredNotice,
     findMatchingChannel,
   ]);
@@ -1421,19 +1442,22 @@ export default function App() {
         )}
 
         {rewardExpiredNotice !== null && isFreeMode && !selectedChannel && !adFreeState.isActive && (
-          <div className="fixed bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-[126] w-[92%] max-w-lg p-3.5 rounded-xl bg-[rgba(12,18,40,0.96)] border border-amber-400/50 shadow-[0_18px_45px_rgba(0,0,0,0.92)] backdrop-blur-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-white">
+          <div className="fixed bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-[126] w-[92%] max-w-xl p-3.5 rounded-xl bg-[rgba(12,18,40,0.96)] border border-amber-400/50 shadow-[0_18px_45px_rgba(0,0,0,0.92)] backdrop-blur-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-white">
             <div className="min-w-0">
               <p className="text-xs font-bold text-amber-300">Free VIP Hour Ended</p>
               <p className="text-[11px] text-white/85 leading-snug mt-0.5">
+                {getRewardChannelSwitchCount() > 0
+                  ? `You enjoyed ${getRewardChannelSwitchCount()} ad-free channel switch${getRewardChannelSwitchCount() === 1 ? '' : 'es'}. `
+                  : ''}
                 {rewardExpiredNotice > 0
-                  ? `Your free hour ended. Watch another ad in ${rewardExpiredNotice} minutes, or unlock continuous ad-free viewing.`
-                  : 'Your free hour ended. Watch another ad now, or unlock continuous ad-free viewing.'}
+                  ? `Watch another ad in ${rewardExpiredNotice} minutes, or keep zero-ad switching with VIP.`
+                  : 'Watch another ad now, or keep zero-ad switching with VIP.'}
               </p>
               <p className="text-[11px] text-emerald-300 font-semibold mt-1">
                 Save 10 TK on 2M · Save 50 TK on 6M · Save 100 TK on 12M VIP Passes.
               </p>
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
               {rewardExpiredNotice <= 0 && (
                 <WatchAdVipButton
                   variant="header"
@@ -1445,17 +1469,32 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
+                  clearRewardChannelSwitchCount();
                   dismissRewardExpiredNotice();
                   openVipModal(6, 'reward_expired', 'reward_expired');
                 }}
-                className="mrs-free-upsell min-h-[36px] px-3 py-1.5 rounded-lg btn-premium-gold text-xs font-extrabold cursor-pointer shrink-0"
+                className="mrs-free-upsell min-h-[36px] px-2.5 py-1.5 rounded-lg btn-premium-gold text-[11px] font-extrabold cursor-pointer shrink-0 whitespace-nowrap"
               >
-                Go VIP · Save up to 100 TK
+                6M (-50 TK)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  clearRewardChannelSwitchCount();
+                  dismissRewardExpiredNotice();
+                  openVipModal(12, 'reward_expired', 'reward_expired');
+                }}
+                className="mrs-free-upsell min-h-[36px] px-2.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-emerald-200 text-[11px] font-extrabold cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                12M (-100 TK)
               </button>
               <button
                 type="button"
                 aria-label="Dismiss free hour ended message"
-                onClick={dismissRewardExpiredNotice}
+                onClick={() => {
+                  clearRewardChannelSwitchCount();
+                  dismissRewardExpiredNotice();
+                }}
                 className="w-9 h-9 flex items-center justify-center rounded-lg text-white/60 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4 shrink-0" />
@@ -1466,31 +1505,49 @@ export default function App() {
 
 
         {firstTimeVipExpiryTip && rewardExpiredNotice === null && isFreeMode && !selectedChannel && !expiredNotice && !adFreeState.isActive && !adFreeState.isAdFree && (
-          <div className="fixed bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-[125] w-[92%] max-w-lg p-3.5 rounded-xl bg-[rgba(12,18,40,0.96)] border border-[#F5B301]/50 shadow-[0_18px_45px_rgba(0,0,0,0.92)] backdrop-blur-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-white midnight-glass-noise">
+          <div className="fixed bottom-20 sm:bottom-6 left-1/2 -translate-x-1/2 z-[125] w-[92%] max-w-xl p-3.5 rounded-xl bg-[rgba(12,18,40,0.96)] border border-[#F5B301]/50 shadow-[0_18px_45px_rgba(0,0,0,0.92)] backdrop-blur-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-white midnight-glass-noise">
             <div className="min-w-0">
               <p className="text-xs font-bold text-[#F5B301]">Free VIP Hour Ended</p>
               <p className="text-[11px] text-white/80 leading-snug mt-0.5">
-                Your free hour ended. Watch another ad after cooldown or go ad-free permanently.
+                {getRewardChannelSwitchCount() > 0
+                  ? `You switched ${getRewardChannelSwitchCount()} channels ad-free. `
+                  : ''}
+                Keep uninterrupted streaming forever or wait for the next free reward slot.
               </p>
               <p className="text-[11px] text-emerald-300 font-semibold mt-1">
-                Save 10 TK on 2M · Save 50 TK on 6M · Save 100 TK on 12M VIP Passes.
+                6 Months saves 50 TK · 12 Months saves 100 TK
               </p>
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => {
+                  clearRewardChannelSwitchCount();
                   setFirstTimeVipExpiryTip(false);
                   openVipModal(6, 'reward_expired', 'reward_expired');
                 }}
-                className="mrs-free-upsell min-h-[36px] px-3 py-1.5 rounded-lg btn-premium-gold text-xs font-extrabold cursor-pointer shrink-0"
+                className="mrs-free-upsell min-h-[36px] px-2.5 py-1.5 rounded-lg btn-premium-gold text-[11px] font-extrabold cursor-pointer shrink-0 whitespace-nowrap"
               >
-                Go VIP · Save up to 100 TK
+                6M (-50 TK)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  clearRewardChannelSwitchCount();
+                  setFirstTimeVipExpiryTip(false);
+                  openVipModal(12, 'reward_expired', 'reward_expired');
+                }}
+                className="mrs-free-upsell min-h-[36px] px-2.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-emerald-200 text-[11px] font-extrabold cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                12M (-100 TK)
               </button>
               <button
                 type="button"
                 aria-label="Dismiss VIP expiry tip"
-                onClick={() => setFirstTimeVipExpiryTip(false)}
+                onClick={() => {
+                  clearRewardChannelSwitchCount();
+                  setFirstTimeVipExpiryTip(false);
+                }}
                 className="w-9 h-9 flex items-center justify-center rounded-lg text-white/60 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4 shrink-0" />
@@ -1503,27 +1560,43 @@ export default function App() {
           <div
             data-reward-switch-offer="1"
             role="status"
-            className="fixed bottom-24 sm:bottom-8 left-4 right-4 sm:right-auto sm:max-w-md z-[124] p-3.5 rounded-xl bg-[rgba(12,18,40,0.95)] border border-amber-400/45 shadow-[0_18px_45px_rgba(0,0,0,0.9)] backdrop-blur-xl flex items-center justify-between gap-3 text-white"
+            className="fixed bottom-24 sm:bottom-8 left-4 right-4 sm:right-auto sm:max-w-lg z-[124] p-3.5 rounded-xl bg-[rgba(12,18,40,0.95)] border border-amber-400/45 shadow-[0_18px_45px_rgba(0,0,0,0.9)] backdrop-blur-xl flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 text-white"
           >
             <div className="min-w-0">
               <p className="text-xs font-bold text-amber-300 truncate">
                 Free VIP Hour Ended · Switched to {switchUpgradeOffer.channelName}
               </p>
               <p className="text-[11px] text-white/85 leading-snug mt-0.5">
-                Watch {switchUpgradeOffer.isSports ? 'the rest of the match' : 'the rest of the day'} uninterrupted — 6M VIP saves 50 TK.
+                {switchUpgradeOffer.switchesExperienced > 0
+                  ? `Loved ${switchUpgradeOffer.switchesExperienced} ad-free switch${switchUpgradeOffer.switchesExperienced === 1 ? '' : 'es'}? `
+                  : ''}
+                Watch {switchUpgradeOffer.isSports ? 'the rest of the match' : 'the rest of the day'} uninterrupted — 6M saves 50 TK, 12M saves 100 TK.
               </p>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => {
+                  clearRewardChannelSwitchCount();
                   setSwitchUpgradeOffer(null);
                   dismissRewardExpiredNotice();
                   openVipModal(6, 'reward_expired', 'reward_expired');
                 }}
-                className="mrs-free-upsell min-h-[36px] px-3 py-1.5 rounded-lg btn-premium-gold text-xs font-extrabold cursor-pointer shrink-0 whitespace-nowrap"
+                className="mrs-free-upsell min-h-[36px] px-2.5 py-1.5 rounded-lg btn-premium-gold text-[11px] font-extrabold cursor-pointer shrink-0 whitespace-nowrap"
               >
-                Go VIP · Save 50 TK
+                6M (-50 TK)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  clearRewardChannelSwitchCount();
+                  setSwitchUpgradeOffer(null);
+                  dismissRewardExpiredNotice();
+                  openVipModal(12, 'reward_expired', 'reward_expired');
+                }}
+                className="mrs-free-upsell min-h-[36px] px-2.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-emerald-200 text-[11px] font-extrabold cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                12M (-100 TK)
               </button>
               <button
                 type="button"

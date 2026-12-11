@@ -25,7 +25,7 @@ function parseXMLTVDate(dateStr: string): Date {
 
 export async function fetchEPG(url: string): Promise<EPGProgram[]> {
   try {
-    const proxyUrl = url.startsWith('/') ? url : '/api/proxy?url=' + encodeURIComponent(url);
+    const proxyUrl = url.startsWith('/') ? url : '/api/epg?url=' + encodeURIComponent(url);
     const response = await fetch(proxyUrl).catch(() => null);
     if (!response || !response.ok) return [];
     
@@ -46,7 +46,7 @@ export async function fetchEPG(url: string): Promise<EPGProgram[]> {
       const descNode = node.getElementsByTagName('desc')[0];
       
       programs.push({
-        id: Math.random().toString(36).substring(7),
+        id: `${channelId || 'ch'}_${startStr || 't'}_${i}`,
         channelId,
         title: titleNode ? titleNode.textContent || 'Unknown Program' : 'Unknown Program',
         description: descNode ? descNode.textContent || '' : '',

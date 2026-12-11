@@ -957,12 +957,16 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
               {/* 1-Tap 1M vs 6M / 12M Discount Comparison */}
               <div
                 data-vip-discount-compare="1"
-                className="rounded-xl bg-[#070C1E] border border-amber-400/30 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
+                className={`rounded-xl bg-[#070C1E] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs ${
+                  upgradeContext === 'reward_expired'
+                    ? 'border border-amber-400/65 shadow-[0_0_24px_rgba(245,179,1,0.14)]'
+                    : 'border border-amber-400/30'
+                }`}
               >
                 <div className="min-w-0">
                   <p className="font-bold text-white">
                     {upgradeContext === 'reward_expired'
-                      ? 'Your 1-hour free VIP ended — compare continuous VIP savings:'
+                      ? 'Keep ad-free channel switching — upgrade to discounted 6M or 12M VIP:'
                       : upgradeContext === 'renewal_reminder'
                         ? 'Your VIP pass expires soon — renew your current plan or save more with 6M/12M:'
                         : upgradeContext === 'plan_expired'
@@ -989,7 +993,9 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                         className={`min-h-[34px] px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors whitespace-nowrap ${
                           active
                             ? 'bg-amber-400/20 border-amber-400 text-amber-300'
-                            : 'bg-white/[0.04] border-white/15 text-[#C9D1E0] hover:text-white'
+                            : upgradeContext === 'reward_expired' && (m === 6 || m === 12)
+                              ? 'bg-emerald-500/10 border-emerald-400/40 text-emerald-200 hover:text-white'
+                              : 'bg-white/[0.04] border-white/15 text-[#C9D1E0] hover:text-white'
                         }`}
                       >
                         {m}M · {priceText}

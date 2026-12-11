@@ -83,6 +83,8 @@ export interface DailyAdPolicy {
   failAllowOnceDays: number;
   maxStartsPerDevicePerDay: number;
   maxStartsPerIpPerDay: number;
+  peakMatchAutoOneAd: boolean;
+  autoDropOffProtect: boolean;
 }
 
 export interface AdSettings {
@@ -372,6 +374,8 @@ function getDefaultDailyFromEnv(): DailyAdPolicy {
     failAllowOnceDays: Math.min(90, Math.max(1, Number(d.failAllowOnceDays ?? 7))),
     maxStartsPerDevicePerDay: Math.min(50, Math.max(1, Number(d.maxStartsPerDevicePerDay ?? 4))),
     maxStartsPerIpPerDay: Math.min(500, Math.max(1, Number(d.maxStartsPerIpPerDay ?? 30))),
+    peakMatchAutoOneAd: Boolean(d.peakMatchAutoOneAd ?? false),
+    autoDropOffProtect: d.autoDropOffProtect !== undefined ? Boolean(d.autoDropOffProtect) : true,
   };
 }
 
@@ -465,6 +469,14 @@ export function getAdSettings(): AdSettings {
             parsedDaily.maxStartsPerIpPerDay !== undefined
               ? Math.min(500, Math.max(1, Math.trunc(Number(parsedDaily.maxStartsPerIpPerDay))))
               : DEFAULT_AD_SETTINGS.daily.maxStartsPerIpPerDay,
+          peakMatchAutoOneAd:
+            typeof parsedDaily.peakMatchAutoOneAd === 'boolean'
+              ? parsedDaily.peakMatchAutoOneAd
+              : DEFAULT_AD_SETTINGS.daily.peakMatchAutoOneAd,
+          autoDropOffProtect:
+            typeof parsedDaily.autoDropOffProtect === 'boolean'
+              ? parsedDaily.autoDropOffProtect
+              : DEFAULT_AD_SETTINGS.daily.autoDropOffProtect,
         },
         monetag: {
           verificationId: sanitizedMonetag.verificationId,
@@ -556,6 +568,8 @@ const ALLOWED_DAILY_KEYS = new Set([
   'failAllowOnceDays',
   'maxStartsPerDevicePerDay',
   'maxStartsPerIpPerDay',
+  'peakMatchAutoOneAd',
+  'autoDropOffProtect',
 ]);
 const ALLOWED_MONETAG_KEYS = new Set([
   'verificationId',
@@ -789,6 +803,16 @@ export function saveAdSettings(partial: {
         inDaily && 'maxStartsPerIpPerDay' in inDaily && inDaily.maxStartsPerIpPerDay !== undefined
           ? validateIntRange(inDaily.maxStartsPerIpPerDay, 1, 500, 'daily.maxStartsPerIpPerDay')
           : current.daily.maxStartsPerIpPerDay,
+      peakMatchAutoOneAd: validateBooleanField(
+        inDaily?.peakMatchAutoOneAd,
+        current.daily.peakMatchAutoOneAd,
+        'daily.peakMatchAutoOneAd'
+      ),
+      autoDropOffProtect: validateBooleanField(
+        inDaily?.autoDropOffProtect,
+        current.daily.autoDropOffProtect,
+        'daily.autoDropOffProtect'
+      ),
     },
     monetag: {
       verificationId:
@@ -958,6 +982,139 @@ function computeNextGateAt(params: {
   return new Date(nowMs).toISOString();
 }
 
+export function getDhakaLocalHour(nowMs = Date.now()): number {
+  try {
+    const formatted = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Dhaka',
+      hour: 'numeric',
+      hour12: false,
+    }).format(new Date(nowMs));
+    const parsed = Number.parseInt(formatted, 10);
+    if (Number.isFinite(parsed)) {
+      return parsed === 24 ? 0 : Math.min(23, Math.max(0, parsed));
+    }
+  } catch {
+    // Fallback UTC+6
+  }
+  const dhakaDate = new Date(nowMs + 6 * 3600_000);
+  return dhakaDate.getUTCHours();
+}
+
+export function isDhakaPeakMatchWindow(nowMs = Date.now()): boolean {
+  const hour = getDhakaLocalHour(nowMs);
+  // Prime live cricket/football broadcast hours in Asia/Dhaka: 18:00 - 00:59
+  return hour >= 18 || hour === 0;
+}
+
+export function getRecentGateDropOffMetrics(hours = 48, nowMs = Date.now()): {
+  gateShown: number;
+  adStarted: number;
+  adCompleted: number;
+  closedEarly: number;
+  leftAtGate: number;
+  dropOffPercent: number;
+} {
+  try {
+    const sinceIso = new Date(nowMs - Math.max(1, hours) * 3600_000).toISOString();
+    const rows = all(
+      `SELECT event, COUNT(*) AS cnt
+       FROM ad_funnel_events
+       WHERE created_at >= ?
+         AND event IN ('gate_shown', 'ad_started', 'ad_completed', 'closed_early', 'left_at_gate')
+       GROUP BY event`,
+      sinceIso
+    ) as Array<{ event: string; cnt: number }>;
+    const map = Object.fromEntries(rows.map((r) => [r.event, Number(r.cnt || 0)]));
+    const gateShown = map.gate_shown || 0;
+    const adStarted = map.ad_started || 0;
+    const adCompleted = map.ad_completed || 0;
+    const closedEarly = map.closed_early || 0;
+    const leftAtGate = map.left_at_gate || 0;
+    const dropOffNumerator = leftAtGate + closedEarly;
+    const dropOffPercent =
+      gateShown > 0
+        ? Number(Math.min(100, (dropOffNumerator / gateShown) * 100).toFixed(1))
+        : adStarted > 0
+          ? Number(Math.min(100, (Math.max(0, adStarted - adCompleted) / adStarted) * 100).toFixed(1))
+          : 0;
+    return {
+      gateShown,
+      adStarted,
+      adCompleted,
+      closedEarly,
+      leftAtGate,
+      dropOffPercent,
+    };
+  } catch {
+    return {
+      gateShown: 0,
+      adStarted: 0,
+      adCompleted: 0,
+      closedEarly: 0,
+      leftAtGate: 0,
+      dropOffPercent: 0,
+    };
+  }
+}
+
+export interface EffectiveDailyPolicyResolution {
+  baseRequiredAdsPerDay: number;
+  effectiveRequiredAdsPerDay: number;
+  peakMatchWindowActive: boolean;
+  dropOffAutoGuardActive: boolean;
+  recentGateShown: number;
+  recentDropOffPercent: number;
+  optimizerReason: string | null;
+}
+
+export function resolveEffectiveDailyPolicy(
+  settings: AdSettings,
+  opts?: {
+    nowMs?: number;
+    metricsOverride?: { gateShown: number; dropOffPercent: number };
+  }
+): EffectiveDailyPolicyResolution {
+  const nowMs = opts?.nowMs ?? Date.now();
+  const baseRequiredAdsPerDay = Math.min(2, Math.max(1, Number(settings.daily?.requiredAdsPerDay || 1)));
+  const peakMatchWindowActive = isDhakaPeakMatchWindow(nowMs);
+  const metrics = opts?.metricsOverride ?? getRecentGateDropOffMetrics(48, nowMs);
+  const dropOffAutoGuardActive = Boolean(
+    settings.daily?.autoDropOffProtect !== false &&
+      metrics.gateShown >= 20 &&
+      metrics.dropOffPercent > 25
+  );
+
+  let effectiveRequiredAdsPerDay = baseRequiredAdsPerDay;
+  let optimizerReason: string | null = null;
+
+  if (baseRequiredAdsPerDay > 1) {
+    if (dropOffAutoGuardActive && settings.daily?.peakMatchAutoOneAd && peakMatchWindowActive) {
+      effectiveRequiredAdsPerDay = 1;
+      optimizerReason = `Peak match hours + ${metrics.dropOffPercent}% gate drop-off guard active (auto-capped to 1 short ad).`;
+    } else if (dropOffAutoGuardActive) {
+      effectiveRequiredAdsPerDay = 1;
+      optimizerReason = `Auto-guard reduced daily requirement to 1 short ad (48h drop-off ${metrics.dropOffPercent}% > 25%).`;
+    } else if (settings.daily?.peakMatchAutoOneAd && peakMatchWindowActive) {
+      effectiveRequiredAdsPerDay = 1;
+      optimizerReason = 'Peak match hours optimizer active (18:00–00:59 BD): 1 short preloaded ad enabled.';
+    }
+  } else if (settings.daily?.peakMatchAutoOneAd && peakMatchWindowActive) {
+    optimizerReason = 'Peak match hours active (18:00–00:59 BD) with optimal 1 short ad.';
+  } else if (dropOffAutoGuardActive) {
+    optimizerReason = `Drop-off guard active (${metrics.dropOffPercent}% > 25%); keeping 1 short ad.`;
+  }
+
+  return {
+    baseRequiredAdsPerDay,
+    effectiveRequiredAdsPerDay,
+    peakMatchWindowActive,
+    dropOffAutoGuardActive,
+    recentGateShown: metrics.gateShown,
+    recentDropOffPercent: metrics.dropOffPercent,
+    optimizerReason,
+  };
+}
+
 export function getDailyStatusSnapshot(params: {
   deviceId: string | null;
   resolvedTier: 'vip' | 'reward' | 'daily' | 'none';
@@ -967,7 +1124,8 @@ export function getDailyStatusSnapshot(params: {
   const settings = params.settings || getAdSettings();
   const nowMs = Date.now();
   const win = getDhakaDayWindow(settings.daily.dayStartHour, nowMs);
-  const adsRequired = settings.daily.requiredAdsPerDay;
+  const effectivePolicy = resolveEffectiveDailyPolicy(settings, { nowMs });
+  const adsRequired = effectivePolicy.effectiveRequiredAdsPerDay;
   let adsDone = 0;
   let stage1At: number | null = null;
   let passExpiresAt: string | null = params.resolvedExpiresAt;
@@ -1022,6 +1180,10 @@ export function getDailyStatusSnapshot(params: {
   return {
     adsDone,
     adsRequired,
+    baseAdsRequired: effectivePolicy.baseRequiredAdsPerDay,
+    peakMatchWindowActive: effectivePolicy.peakMatchWindowActive,
+    dropOffAutoGuardActive: effectivePolicy.dropOffAutoGuardActive,
+    optimizerReason: effectivePolicy.optimizerReason,
     tier: params.resolvedTier,
     expiresAt: passExpiresAt,
     nextGateAt,
@@ -1125,13 +1287,21 @@ export function createAdsRouter() {
       popunderUrl,
     } = resolveMonetagCoreZoneIds(settings.monetag, null, MONETAG_CANONICAL_ZONES);
 
+    const effectivePolicy = resolveEffectiveDailyPolicy(settings);
+
     res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=45');
     return res.json({
       ok: true,
       data: {
         formats: settings.formats,
         testMode: settings.testMode,
-        daily: settings.daily,
+        daily: {
+          ...settings.daily,
+          effectiveRequiredAdsPerDay: effectivePolicy.effectiveRequiredAdsPerDay,
+          peakMatchWindowActive: effectivePolicy.peakMatchWindowActive,
+          dropOffAutoGuardActive: effectivePolicy.dropOffAutoGuardActive,
+          optimizerReason: effectivePolicy.optimizerReason,
+        },
         monetag: {
           verificationId,
           vignetteZoneId,
@@ -1249,7 +1419,8 @@ export function createAdsRouter() {
     const win = getDhakaDayWindow(settings.daily.dayStartHour, nowMs);
     const devHash = hashDevice(deviceId);
     const ipHash = hashClientIp(getTrustedClientIp(req));
-    const adsRequired = settings.daily.requiredAdsPerDay;
+    const effectivePolicy = resolveEffectiveDailyPolicy(settings, { nowMs });
+    const adsRequired = effectivePolicy.effectiveRequiredAdsPerDay;
 
     if (getDeviceRevocationStatus(devHash).revoked) {
       expireOpenSessionsForDevice(devHash);
@@ -1361,6 +1532,10 @@ export function createAdsRouter() {
       minWatchMs,
       adNumber: adsDone + 1,
       adsRequired,
+      baseAdsRequired: effectivePolicy.baseRequiredAdsPerDay,
+      peakMatchWindowActive: effectivePolicy.peakMatchWindowActive,
+      dropOffAutoGuardActive: effectivePolicy.dropOffAutoGuardActive,
+      optimizerReason: effectivePolicy.optimizerReason,
       day: win.day,
       dayEndAt: win.dayEndIso,
       testMode: settings.testMode,
@@ -1406,7 +1581,8 @@ export function createAdsRouter() {
     const settings = getAdSettings();
     const devHash = hashDevice(deviceId);
     const ipHash = hashClientIp(getTrustedClientIp(req));
-    const adsRequired = settings.daily.requiredAdsPerDay;
+    const effectivePolicy = resolveEffectiveDailyPolicy(settings);
+    const adsRequired = effectivePolicy.effectiveRequiredAdsPerDay;
 
     try {
       const outcome = tx(() => {
@@ -1637,7 +1813,8 @@ export function createAdsRouter() {
 
     const passExpiresMs = win.dayEndMs;
     const passExpiresIso = new Date(passExpiresMs).toISOString();
-    const adsRequired = settings.daily.requiredAdsPerDay;
+    const effectivePolicy = resolveEffectiveDailyPolicy(settings, { nowMs });
+    const adsRequired = effectivePolicy.effectiveRequiredAdsPerDay;
 
     tx(() => {
       run(
@@ -1955,10 +2132,15 @@ export function createAdsRouter() {
         : adStarted > 0
           ? Number(Math.min(100, (Math.max(0, adStarted - adCompleted) / adStarted) * 100).toFixed(1))
           : 0;
+    const effectivePolicy = resolveEffectiveDailyPolicy(settings, {
+      metricsOverride: { gateShown, dropOffPercent },
+    });
     const recommendation =
       dropOffPercent > 25
-        ? 'Gate drop-off exceeds 25%: consider setting REQUIRED_ADS_PER_DAY=1, using Monetag shortest format, or triggering at a smoother natural moment.'
-        : null;
+        ? effectivePolicy.dropOffAutoGuardActive
+          ? `Gate drop-off is ${dropOffPercent}% (>25%): Auto-Guard is keeping daily gate at 1 short preloaded ad.`
+          : 'Gate drop-off exceeds 25%: consider setting REQUIRED_ADS_PER_DAY=1, using Monetag shortest format, or triggering at a smoother natural moment.'
+        : effectivePolicy.optimizerReason;
 
     const dailyPassesToday = get(
       `SELECT COUNT(*) AS passes,
@@ -2030,6 +2212,11 @@ export function createAdsRouter() {
           day: currentWin.day,
           passesToday: Number(dailyPassesToday?.passes || 0),
           failGrantsToday: Number(dailyPassesToday?.failGrants || 0),
+          baseRequiredAdsPerDay: effectivePolicy.baseRequiredAdsPerDay,
+          effectiveRequiredAdsPerDay: effectivePolicy.effectiveRequiredAdsPerDay,
+          peakMatchWindowActive: effectivePolicy.peakMatchWindowActive,
+          dropOffAutoGuardActive: effectivePolicy.dropOffAutoGuardActive,
+          optimizerReason: effectivePolicy.optimizerReason,
         },
         rewards: {
           rewardsPerDay,
@@ -2553,7 +2740,7 @@ export function createAdsRouter() {
         let dailyAdsRequired: number | null = null;
         if (countsTowardDaily) {
           const win = getDhakaDayWindow(settings.daily.dayStartHour, nowMs);
-          const adsRequired = settings.daily.requiredAdsPerDay;
+          const adsRequired = resolveEffectiveDailyPolicy(settings, { nowMs }).effectiveRequiredAdsPerDay;
           run(
             `INSERT INTO daily_passes(device_hash, ip_hash, day, ads_done, started_at, stage1_at, pass_expires_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)

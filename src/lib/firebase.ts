@@ -1,6 +1,6 @@
 import { getApp, getApps, initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
-import { initializeFirestore, getFirestore, doc, getDocFromServer } from 'firebase/firestore';
+import { getAuth, GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import { initializeFirestore, getFirestore, collection, getDocsFromServer, limit, query } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
@@ -28,8 +28,11 @@ async function verifyFirestoreConnection(retryAttempt = 0): Promise<void> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return;
   }
+  if (!auth.currentUser?.emailVerified) {
+    return;
+  }
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    await getDocsFromServer(query(collection(db, 'messages'), limit(1)));
   } catch (error) {
     const code = (error as { code?: string })?.code;
     const message = error instanceof Error ? error.message : String(error ?? '');
@@ -52,9 +55,14 @@ async function verifyFirestoreConnection(retryAttempt = 0): Promise<void> {
 }
 
 if (typeof window !== 'undefined') {
-  setTimeout(() => {
-    void verifyFirestoreConnection(0);
-  }, 1000);
+  let hasVerified = false;
+  const unsubscribe = onAuthStateChanged(auth, (user) => {
+    if (user?.emailVerified && !hasVerified) {
+      hasVerified = true;
+      unsubscribe();
+      void verifyFirestoreConnection(0);
+    }
+  });
 }
 
 export const signInWithGoogle = async () => {

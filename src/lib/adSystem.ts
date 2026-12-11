@@ -827,23 +827,18 @@ export function recordAdEvent(
     };
   }
 
-  const impressionValue = (zone.estimatedCpmUsd / 1000) * 0.25;
-  const clickValue = (zone.estimatedCpmUsd / 1000) * 4.5;
-
   if (eventType === 'impression') {
     stats.totalImpressions += 1;
     stats.byZone[zone.id].impressions += 1;
-    stats.estimatedRevenueUsd = Number((stats.estimatedRevenueUsd + impressionValue).toFixed(5));
-    stats.byZone[zone.id].revenueUsd = Number((stats.byZone[zone.id].revenueUsd + impressionValue).toFixed(5));
   } else {
     stats.totalClicks += 1;
     stats.byZone[zone.id].clicks += 1;
-    stats.estimatedRevenueUsd = Number((stats.estimatedRevenueUsd + clickValue).toFixed(5));
-    stats.byZone[zone.id].revenueUsd = Number((stats.byZone[zone.id].revenueUsd + clickValue).toFixed(5));
     try {
       localStorage.setItem(LAST_AD_CLICK_KEY, String(Date.now()));
     } catch {}
   }
+  stats.estimatedRevenueUsd = 0;
+  stats.byZone[zone.id].revenueUsd = 0;
 
   stats.byZone[zone.id].lastTriggered = nowIso;
 
