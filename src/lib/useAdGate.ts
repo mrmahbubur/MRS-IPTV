@@ -52,6 +52,7 @@ export interface DailyAdPolicy {
   effectiveRequiredAdsPerDay?: number;
   peakMatchWindowActive?: boolean;
   dropOffAutoGuardActive?: boolean;
+  autoSnappedToOneAd?: boolean;
   optimizerReason?: string | null;
   peakMatchAutoOneAd?: boolean;
   autoDropOffProtect?: boolean;
@@ -102,6 +103,7 @@ const DEFAULT_AD_CONFIG: AdFormatConfig = {
     effectiveRequiredAdsPerDay: 1,
     peakMatchWindowActive: false,
     dropOffAutoGuardActive: false,
+    autoSnappedToOneAd: false,
     optimizerReason: null,
     peakMatchAutoOneAd: false,
     autoDropOffProtect: true,
@@ -304,6 +306,7 @@ export function getAdRuntimeConfig(): AdFormatConfig {
       ),
       peakMatchWindowActive: Boolean(serverCfg.daily?.peakMatchWindowActive),
       dropOffAutoGuardActive: Boolean(serverCfg.daily?.dropOffAutoGuardActive),
+      autoSnappedToOneAd: Boolean(serverCfg.daily?.autoSnappedToOneAd),
       optimizerReason:
         typeof serverCfg.daily?.optimizerReason === 'string' ? serverCfg.daily.optimizerReason : null,
       peakMatchAutoOneAd:

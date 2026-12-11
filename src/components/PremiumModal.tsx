@@ -35,7 +35,7 @@ import {
   OrderResponse 
 } from '../lib/mrsVip';
 import { AdFreeState, Channel } from '../types';
-import { getRegionalTournamentHighlight } from '../lib/channelVip';
+import { getRegionalTournamentHighlight, getRecommendedSeasonalBundleMonths } from '../lib/channelVip';
 import { useRealtimeVipCountdown } from '../lib/adSystem';
 import { useAdGate } from '../lib/useAdGate';
 import { CaptchaChallengeWidget } from './CaptchaChallengeWidget';
@@ -198,14 +198,20 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
       setActiveTab(initialTab);
       if (initialMonths) {
         setSelectedMonths(initialMonths);
+      } else if (initialTab === 'packages' && !isVipActive) {
+        const recMonths = getRecommendedSeasonalBundleMonths(channels, sportsSwitchCount);
+        if (recMonths) setSelectedMonths(recMonths);
       }
     } else if (initialCode && initialCode.trim()) {
       setActiveTab('redeem');
     } else if (initialMonths) {
       setSelectedMonths(initialMonths);
       setActiveTab('packages');
+    } else if (!isVipActive) {
+      const recMonths = getRecommendedSeasonalBundleMonths(channels, sportsSwitchCount);
+      if (recMonths) setSelectedMonths(recMonths);
     }
-  }, [isOpen, initialMonths, initialTab, initialCode, initialEmail]);
+  }, [isOpen, initialMonths, initialTab, initialCode, initialEmail, channels, sportsSwitchCount, isVipActive]);
 
   useEffect(() => {
     if (cooldownSecondsLeft <= 0) return;
@@ -1120,7 +1126,7 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                       {tournamentHighlight?.isMajorFinal
                         ? `${tournamentHighlight.tournamentName} Finals Checkout:`
                         : sportsSwitchCount >= 3
-                          ? 'Frequent Sports Switcher Bundle:'
+                          ? `Frequent Sports Switcher (${sportsSwitchCount} Switches):`
                           : 'Multi-Month Tournament Checkout:'}
                     </span>
                     <div className="flex items-center gap-1.5 shrink-0">

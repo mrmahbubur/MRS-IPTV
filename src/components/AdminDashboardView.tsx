@@ -2439,9 +2439,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                   </div>
                   <div
                     data-peak-reward-pairing="1"
-                    className="rounded-lg bg-[#0B132B] border border-white/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                    className="rounded-lg bg-[#0B132B] border border-white/10 px-3 py-2 space-y-1 text-[11px]"
                   >
-                    <div className="text-[#C9D1E0] flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <div className="text-[#C9D1E0] flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                       <span>
                         Evening Peak Pairing (18:00–00:59 BD):{' '}
                         <strong
@@ -2462,13 +2462,36 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                                 : 'STANDBY · UNPAIRED'}
                         </strong>
                       </span>
-                      <span className="font-mono text-[#94A3B8]">
-                        Peak Grants (30d):{' '}
-                        <strong className="text-white tabular-nums">
-                          {Number(adsReport?.rewards?.peakRewardPairing?.rewardedConversionsDuringPeak || 0)}
-                        </strong>
-                      </span>
+                      <div className="font-mono text-[#94A3B8] flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <span>
+                          Peak Grants ({Number(adsReport?.days || 30)}d):{' '}
+                          <strong className="text-white tabular-nums">
+                            {Number(adsReport?.rewards?.peakRewardPairing?.rewardedConversionsDuringPeak || 0)}
+                          </strong>
+                          {' / '}
+                          <span className="tabular-nums">
+                            {Number(adsReport?.rewards?.peakRewardPairing?.totalRewardedConversions || 0)}
+                          </span>
+                        </span>
+                        <span>
+                          Peak Share:{' '}
+                          <strong className="text-sky-300 tabular-nums">
+                            {Number(adsReport?.rewards?.peakRewardPairing?.peakRewardSharePercent || 0)}%
+                          </strong>
+                        </span>
+                        <span>
+                          Peak Claim Rate:{' '}
+                          <strong className="text-emerald-300 tabular-nums">
+                            {Number(adsReport?.rewards?.peakRewardPairing?.peakClaimRatePercent || 0)}%
+                          </strong>
+                        </span>
+                      </div>
                     </div>
+                    {adsReport?.rewards?.peakRewardPairing?.pairingRecommendation && (
+                      <p className="text-[10px] text-[#94A3B8] leading-snug">
+                        {adsReport.rewards.peakRewardPairing.pairingRecommendation}
+                      </p>
+                    )}
                   </div>
                   <p className="text-[11px] text-[#94A3B8]">
                     Activate with one of your verified Monetag sponsor zones below (or paste your official rewarded SDK snippet/callback above) to make &ldquo;Watch an ad, get 1 hour VIP (free)&rdquo; live across pre-kickoff match cards and daily gates.

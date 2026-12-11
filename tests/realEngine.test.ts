@@ -388,6 +388,11 @@ test('12. Auto drop-off safety snap telemetry and peak-hour rewarded slot pairin
   assert.equal(peakMissing.rewardedReady, false);
   assert.equal(peakMissing.status, 'peak_missing_rewarded');
   assert.equal(typeof peakMissing.rewardedConversionsDuringPeak, 'number');
+  assert.equal(typeof peakMissing.totalRewardedConversions, 'number');
+  assert.equal(typeof peakMissing.peakRewardSharePercent, 'number');
+  assert.equal(typeof peakMissing.peakRewardStarts, 'number');
+  assert.equal(typeof peakMissing.peakClaimRatePercent, 'number');
+  assert.match(peakMissing.pairingRecommendation || '', /Peak Dhaka match hours/i);
 
   const standbyUnpaired = adsRouter.getPeakRewardPairingSummary(disabledRewardSettings, sinceIso, offPeakUtcMs);
   assert.equal(standbyUnpaired.peakMatchWindowActive, false);
@@ -408,10 +413,19 @@ test('12. Auto drop-off safety snap telemetry and peak-hour rewarded slot pairin
   assert.equal(activePaired.peakMatchWindowActive, true);
   assert.equal(activePaired.rewardedReady, true);
   assert.equal(activePaired.status, 'active_paired');
+  assert.match(activePaired.pairingRecommendation || '', /Peak 1h VIP pairing is active/i);
 
   const standbyPaired = adsRouter.getPeakRewardPairingSummary(enabledRewardSettings, sinceIso, offPeakUtcMs);
   assert.equal(standbyPaired.peakMatchWindowActive, false);
   assert.equal(standbyPaired.status, 'standby_paired');
+
+  const dailySnap = adsRouter.getDailyStatusSnapshot({
+    deviceId: null,
+    resolvedTier: 'none',
+    resolvedExpiresAt: null,
+    settings: baseSettings,
+  });
+  assert.equal(typeof dailySnap.autoSnappedToOneAd, 'boolean');
 
   const adsRouterSrc = fs.readFileSync(path.join(process.cwd(), 'server', 'adsRouter.ts'), 'utf8');
   assert.ok(adsRouterSrc.includes('autoSnappedToOneAd: effectivePolicy.autoSnappedToOneAd'));
@@ -420,7 +434,7 @@ test('12. Auto drop-off safety snap telemetry and peak-hour rewarded slot pairin
 });
 
 test('13. Sports switch tracking triggers seasonal 6M/12M bundle UI and Admin safety alerts preserve VIP zero-ad guards', async () => {
-  const { shouldRecommendSeasonalBundle } = await import('../src/lib/channelVip.ts');
+  const { shouldRecommendSeasonalBundle, getRecommendedSeasonalBundleMonths } = await import('../src/lib/channelVip.ts');
 
   const normalSports = [
     {
@@ -432,7 +446,10 @@ test('13. Sports switch tracking triggers seasonal 6M/12M bundle UI and Admin sa
     },
   ];
   assert.equal(shouldRecommendSeasonalBundle(normalSports, 1), false);
+  assert.equal(getRecommendedSeasonalBundleMonths(normalSports, 1), null);
   assert.equal(shouldRecommendSeasonalBundle(normalSports, 3), true);
+  assert.equal(getRecommendedSeasonalBundleMonths(normalSports, 3), 6);
+  assert.equal(getRecommendedSeasonalBundleMonths(normalSports, 5), 12);
 
   const nonSports = [
     {
@@ -444,6 +461,7 @@ test('13. Sports switch tracking triggers seasonal 6M/12M bundle UI and Admin sa
     },
   ];
   assert.equal(shouldRecommendSeasonalBundle(nonSports, 5), false);
+  assert.equal(getRecommendedSeasonalBundleMonths(nonSports, 5), null);
 
   const finalsSports = [
     {
@@ -455,6 +473,7 @@ test('13. Sports switch tracking triggers seasonal 6M/12M bundle UI and Admin sa
     },
   ];
   assert.equal(shouldRecommendSeasonalBundle(finalsSports, 0), true);
+  assert.equal(getRecommendedSeasonalBundleMonths(finalsSports, 0), 12);
 
   const adminSrc = fs.readFileSync(
     path.join(process.cwd(), 'src', 'components', 'AdminDashboardView.tsx'),
@@ -462,6 +481,8 @@ test('13. Sports switch tracking triggers seasonal 6M/12M bundle UI and Admin sa
   );
   assert.ok(adminSrc.includes('data-dropoff-safety-warning="1"'));
   assert.ok(adminSrc.includes('data-peak-reward-pairing="1"'));
+  assert.ok(adminSrc.includes('Peak Share:'));
+  assert.ok(adminSrc.includes('Peak Claim Rate:'));
   assert.ok(adminSrc.includes('Auto-Snapped 2'));
 
   const homeSrc = fs.readFileSync(
@@ -472,11 +493,25 @@ test('13. Sports switch tracking triggers seasonal 6M/12M bundle UI and Admin sa
   assert.ok(homeSrc.includes('Peak Match Hour'));
   assert.ok(homeSrc.includes('!adFreeState?.isActive && !adFreeState?.isAdFree'));
 
+  const gateSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'components', 'DailyAdGateModal.tsx'),
+    'utf8'
+  );
+  assert.ok(gateSrc.includes('Peak 1h Ad-Free'));
+  assert.ok(gateSrc.includes('autoSnappedToOneAd'));
+
+  const watchBtnSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'components', 'WatchAdVipButton.tsx'),
+    'utf8'
+  );
+  assert.ok(watchBtnSrc.includes('Peak 1h VIP free'));
+
   const premiumSrc = fs.readFileSync(
     path.join(process.cwd(), 'src', 'components', 'PremiumModal.tsx'),
     'utf8'
   );
   assert.ok(premiumSrc.includes('data-finals-knockout-checkout="1"'));
+  assert.ok(premiumSrc.includes('getRecommendedSeasonalBundleMonths'));
   assert.ok(premiumSrc.includes('!isVipActive && (tournamentHighlight?.isMajorFinal || sportsSwitchCount >= 3'));
 });
 

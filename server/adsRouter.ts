@@ -1122,6 +1122,11 @@ export interface PeakRewardPairingSummary {
   rewardedReady: boolean;
   status: 'active_paired' | 'peak_missing_rewarded' | 'standby_paired' | 'standby_unpaired';
   rewardedConversionsDuringPeak: number;
+  totalRewardedConversions: number;
+  peakRewardSharePercent: number;
+  peakRewardStarts: number;
+  peakClaimRatePercent: number;
+  pairingRecommendation: string | null;
 }
 
 export function getPeakRewardPairingSummary(
@@ -1132,6 +1137,8 @@ export function getPeakRewardPairingSummary(
   const peakMatchWindowActive = isDhakaPeakMatchWindow(nowMs);
   const { rewardAvailableForUsers } = resolveRewardedZoneAndUrl(settings);
   let rewardedConversionsDuringPeak = 0;
+  let totalRewardedConversions = 0;
+  let peakRewardStarts = 0;
 
   try {
     const grantRows = all(
@@ -1140,14 +1147,38 @@ export function getPeakRewardPairingSummary(
     ) as Array<{ granted_at?: string }>;
     for (const row of grantRows) {
       if (!row?.granted_at) continue;
+      totalRewardedConversions += 1;
       const ms = Date.parse(row.granted_at);
       if (Number.isFinite(ms) && isDhakaPeakMatchWindow(ms)) {
         rewardedConversionsDuringPeak += 1;
       }
     }
+
+    const startRows = all(
+      `SELECT created_at FROM reward_sessions WHERE created_at >= ?`,
+      sinceIso
+    ) as Array<{ created_at?: string }>;
+    for (const row of startRows) {
+      if (!row?.created_at) continue;
+      const ms = Date.parse(row.created_at);
+      if (Number.isFinite(ms) && isDhakaPeakMatchWindow(ms)) {
+        peakRewardStarts += 1;
+      }
+    }
   } catch {
     rewardedConversionsDuringPeak = 0;
+    totalRewardedConversions = 0;
+    peakRewardStarts = 0;
   }
+
+  const peakRewardSharePercent =
+    totalRewardedConversions > 0
+      ? Number(((rewardedConversionsDuringPeak / totalRewardedConversions) * 100).toFixed(1))
+      : 0;
+  const peakClaimRatePercent =
+    peakRewardStarts > 0
+      ? Number(Math.min(100, (rewardedConversionsDuringPeak / peakRewardStarts) * 100).toFixed(1))
+      : 0;
 
   const status: PeakRewardPairingSummary['status'] = peakMatchWindowActive
     ? rewardAvailableForUsers
@@ -1157,11 +1188,24 @@ export function getPeakRewardPairingSummary(
       ? 'standby_paired'
       : 'standby_unpaired';
 
+  const pairingRecommendation = !rewardAvailableForUsers
+    ? peakMatchWindowActive
+      ? 'Peak Dhaka match hours are active right now—enable a verified Monetag rewarded zone to capture high-intent 1h VIP trials.'
+      : 'Enable a verified Monetag rewarded zone before 18:00 BD kickoff hours to maximize 1h VIP trial pairing.'
+    : peakMatchWindowActive
+      ? `Peak 1h VIP pairing is active (${rewardedConversionsDuringPeak} peak grants, ${peakClaimRatePercent}% claim rate).`
+      : `Rewarded 1h VIP slot armed for evening kickoff (${peakRewardSharePercent}% of recent grants happen during 18:00–00:59 BD).`;
+
   return {
     peakMatchWindowActive,
     rewardedReady: Boolean(rewardAvailableForUsers),
     status,
     rewardedConversionsDuringPeak,
+    totalRewardedConversions,
+    peakRewardSharePercent,
+    peakRewardStarts,
+    peakClaimRatePercent,
+    pairingRecommendation,
   };
 }
 
@@ -1233,6 +1277,7 @@ export function getDailyStatusSnapshot(params: {
     baseAdsRequired: effectivePolicy.baseRequiredAdsPerDay,
     peakMatchWindowActive: effectivePolicy.peakMatchWindowActive,
     dropOffAutoGuardActive: effectivePolicy.dropOffAutoGuardActive,
+    autoSnappedToOneAd: effectivePolicy.autoSnappedToOneAd,
     optimizerReason: effectivePolicy.optimizerReason,
     tier: params.resolvedTier,
     expiresAt: passExpiresAt,
@@ -1350,6 +1395,7 @@ export function createAdsRouter() {
           effectiveRequiredAdsPerDay: effectivePolicy.effectiveRequiredAdsPerDay,
           peakMatchWindowActive: effectivePolicy.peakMatchWindowActive,
           dropOffAutoGuardActive: effectivePolicy.dropOffAutoGuardActive,
+          autoSnappedToOneAd: effectivePolicy.autoSnappedToOneAd,
           optimizerReason: effectivePolicy.optimizerReason,
         },
         monetag: {

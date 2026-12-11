@@ -294,14 +294,18 @@ export const WatchAdVipButton: React.FC<WatchAdVipButtonProps> = ({
               ? 'Watching ad...'
               : isDailyCapReached
                 ? 'Daily limit reached'
-                : 'Get 1 hour VIP free'}
+                : adConfig.daily?.peakMatchWindowActive
+                  ? 'Peak 1h VIP free'
+                  : 'Get 1 hour VIP free'}
           </span>
           <span className="text-[9px] text-amber-200 font-mono tabular-nums truncate">
             {isDailyCapReached
               ? 'Try again tomorrow'
               : cooldownMins > 0
                 ? `Wait ${cooldownMins} min`
-                : 'Watch a short ad'}
+                : adConfig.daily?.peakMatchWindowActive
+                  ? 'Peak hour · 1 short ad'
+                  : 'Watch a short ad'}
           </span>
         </div>
       </button>
@@ -332,7 +336,9 @@ export const WatchAdVipButton: React.FC<WatchAdVipButtonProps> = ({
               ? 'Daily limit reached'
               : cooldownMins > 0
                 ? `1h VIP (${cooldownMins}m)`
-                : 'Get 1h VIP free'}
+                : adConfig.daily?.peakMatchWindowActive
+                  ? 'Peak 1h VIP free'
+                  : 'Get 1h VIP free'}
         </span>
       </button>
       {errorMsg && (

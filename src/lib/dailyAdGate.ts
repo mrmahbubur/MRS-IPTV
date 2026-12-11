@@ -33,6 +33,7 @@ export interface DailyPassState {
   baseAdsRequired?: number;
   peakMatchWindowActive?: boolean;
   dropOffAutoGuardActive?: boolean;
+  autoSnappedToOneAd?: boolean;
   optimizerReason?: string | null;
   expiresAt: string | null;
   nextGateAt: string | null;
@@ -84,6 +85,7 @@ export function getStoredDailyPass(): DailyPassState {
     baseAdsRequired: cfg.daily.requiredAdsPerDay || 1,
     peakMatchWindowActive: Boolean(cfg.daily.peakMatchWindowActive),
     dropOffAutoGuardActive: Boolean(cfg.daily.dropOffAutoGuardActive),
+    autoSnappedToOneAd: Boolean(cfg.daily.autoSnappedToOneAd),
     optimizerReason: cfg.daily.optimizerReason || null,
     expiresAt: null,
     nextGateAt: null,
@@ -112,6 +114,7 @@ export function getStoredDailyPass(): DailyPassState {
       baseAdsRequired: parsed.baseAdsRequired ? Math.min(2, Math.max(1, Number(parsed.baseAdsRequired))) : undefined,
       peakMatchWindowActive: Boolean(parsed.peakMatchWindowActive),
       dropOffAutoGuardActive: Boolean(parsed.dropOffAutoGuardActive),
+      autoSnappedToOneAd: Boolean(parsed.autoSnappedToOneAd),
       optimizerReason: typeof parsed.optimizerReason === 'string' ? parsed.optimizerReason : null,
       expiresAt: typeof parsed.expiresAt === 'string' ? parsed.expiresAt : null,
       nextGateAt: typeof parsed.nextGateAt === 'string' ? parsed.nextGateAt : null,
@@ -196,6 +199,7 @@ export async function syncDailyStatus(): Promise<DailyPassState> {
       baseAdsRequired: snap.baseAdsRequired ? Math.min(2, Math.max(1, Number(snap.baseAdsRequired))) : undefined,
       peakMatchWindowActive: Boolean(snap.peakMatchWindowActive),
       dropOffAutoGuardActive: Boolean(snap.dropOffAutoGuardActive),
+      autoSnappedToOneAd: Boolean(snap.autoSnappedToOneAd),
       optimizerReason: typeof snap.optimizerReason === 'string' ? snap.optimizerReason : null,
       expiresAt: snap.expiresAt ?? null,
       nextGateAt: snap.nextGateAt ?? null,
@@ -267,6 +271,7 @@ export async function completeDailyAdSession(nonce: string): Promise<DailyPassSt
     baseAdsRequired: d.baseAdsRequired ? Math.min(2, Math.max(1, Number(d.baseAdsRequired))) : undefined,
     peakMatchWindowActive: Boolean(d.peakMatchWindowActive),
     dropOffAutoGuardActive: Boolean(d.dropOffAutoGuardActive),
+    autoSnappedToOneAd: Boolean(d.autoSnappedToOneAd),
     optimizerReason: typeof d.optimizerReason === 'string' ? d.optimizerReason : null,
     expiresAt: d.expiresAt ?? null,
     nextGateAt: d.nextGateAt ?? null,

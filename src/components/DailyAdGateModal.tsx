@@ -504,14 +504,17 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
                       : 'Ad 2 of 2 · Completes today’s free TV pass until 4:00 AM.'}
                 </p>
                 {((adConfig.daily?.peakMatchWindowActive && adConfig.daily?.peakMatchAutoOneAd) ||
-                  adConfig.daily?.dropOffAutoGuardActive) && (
+                  adConfig.daily?.dropOffAutoGuardActive ||
+                  adConfig.daily?.autoSnappedToOneAd) && (
                   <p
                     data-peak-match-gate-note="1"
                     className="text-[11px] text-emerald-300/95 font-medium"
                   >
-                    {adConfig.daily?.dropOffAutoGuardActive
-                      ? 'Drop-off protection active: keeping today’s unlock at 1 quick ad.'
-                      : 'Peak match hours (18:00–00:59 BD): quick 1-ad unlock active.'}
+                    {adConfig.daily?.autoSnappedToOneAd
+                      ? 'Auto-guard snapped today’s unlock from 2 ads to 1 quick ad.'
+                      : adConfig.daily?.dropOffAutoGuardActive
+                        ? 'Drop-off protection active: keeping today’s unlock at 1 quick ad.'
+                        : 'Peak match hours (18:00–00:59 BD): quick 1-ad unlock active.'}
                   </p>
                 )}
               </div>
@@ -523,7 +526,7 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
                 </div>
               )}
 
-              {isTargetSportsMatch && rewardAvailable && (
+              {(isTargetSportsMatch || adConfig.daily?.peakMatchWindowActive) && rewardAvailable && (
                 <div
                   data-gate-match-highlight="1"
                   className="rounded-xl bg-amber-500/10 border border-amber-400/35 p-3 flex items-start gap-2.5 text-xs"
@@ -531,7 +534,10 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
                   <Trophy className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
                   <div className="min-w-0">
                     <div className="font-bold text-amber-200 flex flex-wrap items-center gap-1.5">
-                      <span>{targetMatchTeaser?.statusBadge || 'MATCH KICKOFF'}</span>
+                      <span>
+                        {targetMatchTeaser?.statusBadge ||
+                          (adConfig.daily?.peakMatchWindowActive ? 'PEAK MATCH HOUR' : 'MATCH KICKOFF')}
+                      </span>
                       {targetMatchTeaser?.matchTitle && (
                         <>
                           <span aria-hidden="true">·</span>
@@ -567,16 +573,16 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
                     disabled={isBusy}
                     onClick={handleWatchRewardedVip}
                     className={`w-full min-h-[44px] px-4 py-2.5 rounded-xl border font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60 ${
-                      isTargetSportsMatch
+                      isTargetSportsMatch || adConfig.daily?.peakMatchWindowActive
                         ? 'bg-amber-500/25 hover:bg-amber-500/35 border-amber-400/70 text-amber-100'
                         : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-400/45 text-amber-200'
                     }`}
                   >
                     <Sparkles className="w-4 h-4 text-amber-300 shrink-0" />
                     <span>Watch an ad, get 1 hour VIP (free)</span>
-                    {isTargetSportsMatch && (
+                    {(isTargetSportsMatch || adConfig.daily?.peakMatchWindowActive) && (
                       <span className="px-1.5 py-0.5 rounded bg-amber-400/20 text-[10px] font-mono text-amber-200">
-                        Match Ad-Free
+                        {isTargetSportsMatch ? 'Match Ad-Free' : 'Peak 1h Ad-Free'}
                       </span>
                     )}
                   </button>

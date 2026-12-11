@@ -351,5 +351,20 @@ export function shouldRecommendSeasonalBundle(
   return Boolean(highlight.isMajorFinal || switchCount >= 3);
 }
 
+/**
+ * Recommends 12M for finals/knockouts or >= 5 sports channel switches,
+ * 6M for >= 3 sports switches, or null when no seasonal optimization applies.
+ */
+export function getRecommendedSeasonalBundleMonths(
+  channels: Channel[] | null | undefined,
+  switchCount = 0
+): 6 | 12 | null {
+  const highlight = getRegionalTournamentHighlight(channels);
+  if (!highlight) return null;
+  if (highlight.isMajorFinal || switchCount >= 5) return 12;
+  if (switchCount >= 3) return 6;
+  return null;
+}
+
 
 

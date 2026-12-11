@@ -1221,7 +1221,13 @@ export default function App() {
         recordRewardChannelSwitch();
       }
       // Track frequent free sports channel switches for knockout/seasonal bundle recommendations
-      if (isFreeMode && !isVipActive && wasAlreadyPlaying && isMajorMatchChannel(targetToPlay)) {
+      if (
+        isFreeMode &&
+        !isVipActive &&
+        wasAlreadyPlaying &&
+        selectedChannel?.id !== targetToPlay.id &&
+        isMajorMatchChannel(targetToPlay)
+      ) {
         setSportsSwitchCount(recordSportsChannelSwitch(targetToPlay));
       }
 
