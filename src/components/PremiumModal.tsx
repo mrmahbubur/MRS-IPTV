@@ -4,7 +4,7 @@ import {
   ArrowRight, Key, ShieldCheck, Zap, Check, ChevronDown,
   MessageCircle, ExternalLink, Coins, Wallet, CreditCard,
   Upload, Image as ImageIcon, FileText, Trash2, Loader2, AlertCircle, Clock, Radio,
-  ClipboardPaste, Sparkles
+  ClipboardPaste, Sparkles, Trophy
 } from 'lucide-react';
 import {
   activateAdFreeCode,
@@ -34,7 +34,8 @@ import {
   PaymentMethodConfig,
   OrderResponse 
 } from '../lib/mrsVip';
-import { AdFreeState } from '../types';
+import { AdFreeState, Channel } from '../types';
+import { getRegionalTournamentHighlight } from '../lib/channelVip';
 import { useRealtimeVipCountdown } from '../lib/adSystem';
 import { useAdGate } from '../lib/useAdGate';
 import { CaptchaChallengeWidget } from './CaptchaChallengeWidget';
@@ -63,6 +64,7 @@ interface PremiumModalProps {
   onOpenAccountDevices?: () => void;
   upgradeContext?: 'reward_expired' | 'plan_expired' | 'renewal_reminder' | 'default';
   upgradeSource?: ConversionFunnelSource;
+  channels?: Channel[];
 }
 
 interface StructuredRedeemErrorMeta extends ActivateCodeErrorDetails {
@@ -114,6 +116,7 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
   onOpenAccountDevices,
   upgradeContext = 'default',
   upgradeSource,
+  channels,
 }) => {
   const effectiveSource: ConversionFunnelSource = upgradeSource || getLastConversionSource();
   const [activeTab, setActiveTab] = useState<PremiumModalTab>(initialTab || (initialCode ? 'redeem' : 'packages'));
@@ -173,6 +176,10 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
   const cachedVipEntitlement = useMemo(
     () => (isOpen ? getCachedEntitlement() : null),
     [isOpen, adFreeState.expiryDate, adFreeState.isActive]
+  );
+  const tournamentHighlight = useMemo(
+    () => (isOpen ? getRegionalTournamentHighlight(channels) : null),
+    [isOpen, channels]
   );
 
   useEffect(() => {
@@ -1005,6 +1012,63 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                   })}
                 </div>
               </div>
+
+              {!isVipActive && tournamentHighlight && (
+                <div
+                  data-tournament-bundle-highlight="1"
+                  className={`rounded-xl p-3.5 bg-gradient-to-r from-emerald-500/12 via-[#070C1E] to-amber-500/12 border ${
+                    tournamentHighlight.isMajorFinal || upgradeContext === 'reward_expired'
+                      ? 'border-amber-400/55'
+                      : 'border-emerald-400/35'
+                  } space-y-2.5`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-7 h-7 rounded-lg bg-amber-500/20 border border-amber-400/40 flex items-center justify-center shrink-0">
+                        <Trophy className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-[10px] font-mono font-black uppercase tracking-wider text-amber-300">
+                          {tournamentHighlight.isMajorFinal ? 'Finals & Knockout Bundle' : 'Seasonal Sports Bundle'} · {tournamentHighlight.tournamentName}
+                        </p>
+                        <p className="text-xs font-bold text-white truncate">
+                          {tournamentHighlight.headline}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="text-[10px] font-mono text-emerald-300 font-bold shrink-0">
+                      {tournamentHighlight.sportsChannelCount} Live Sports Feeds
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {tournamentHighlight.recommendedBundles.map((bundle) => {
+                      const isBundleSelected = selectedMonths === bundle.months;
+                      const bundlePrice = currencyTab === 'bd' ? bundle.bdPrice : bundle.usdPrice;
+                      return (
+                        <button
+                          key={bundle.months}
+                          type="button"
+                          onClick={() => setSelectedMonths(bundle.months)}
+                          className={`min-h-[40px] px-3 py-2 rounded-lg border text-left flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                            isBundleSelected
+                              ? 'bg-amber-400/20 border-amber-400 text-white'
+                              : 'bg-black/30 border-white/15 text-[#E2E8F0] hover:border-amber-400/45'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <span className="block text-xs font-extrabold truncate">{bundle.label}</span>
+                            <span className="block text-[10px] text-emerald-300 font-semibold">{bundle.savingsLabel}</span>
+                          </div>
+                          <span className="text-xs font-black font-mono tabular-nums text-amber-300 shrink-0">
+                            {bundlePrice}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* Package Cards */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">

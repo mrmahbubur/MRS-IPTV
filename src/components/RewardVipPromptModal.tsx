@@ -4,12 +4,13 @@ import { AdFreeState, Channel } from '../types';
 import { useAdGate, detectClientVipState } from '../lib/useAdGate';
 import { WatchAdVipButton } from './WatchAdVipButton';
 import { trackGaEvent, type ConversionFunnelSource } from '../lib/analytics';
-import { getSportsMatchTeaser } from '../lib/channelVip';
+import { getSportsMatchTeaser, getRegionalTournamentHighlight } from '../lib/channelVip';
 
 interface RewardVipPromptModalProps {
   isOpen: boolean;
   reason: 'vip_channel' | 'major_match_finished';
   channel: Channel | null;
+  channels?: Channel[];
   adFreeState: AdFreeState;
   onClose: () => void;
   onRewardedGranted: (state: AdFreeState) => void;
@@ -20,6 +21,7 @@ export const RewardVipPromptModal: React.FC<RewardVipPromptModalProps> = ({
   isOpen,
   reason,
   channel,
+  channels,
   adFreeState,
   onClose,
   onRewardedGranted,
@@ -32,6 +34,7 @@ export const RewardVipPromptModal: React.FC<RewardVipPromptModalProps> = ({
     adConfig.monetag?.rewardedEnabled || adConfig.rewards?.anyRewardedAvailable
   );
   const matchTeaser = getSportsMatchTeaser(channel);
+  const tournamentHighlight = getRegionalTournamentHighlight(channels);
   const funnelSource: ConversionFunnelSource = reason === 'vip_channel' ? 'vip_lock' : 'post_match';
 
   useEffect(() => {
@@ -114,17 +117,31 @@ export const RewardVipPromptModal: React.FC<RewardVipPromptModalProps> = ({
 
           <p className="text-xs sm:text-sm text-[#C9D1E0] leading-relaxed">
             {isLockedChannel
-              ? `Unlock ${channel?.name || 'this VIP channel'} and remove all ads for 60 minutes by watching one short rewarded ad, or upgrade with a discounted 6M VIP pass.`
+              ? `Unlock ${channel?.name || 'this VIP channel'} and remove all ads for 60 minutes by watching one short rewarded ad, or upgrade with a discounted 6M or 12M seasonal VIP pass.`
               : `Hope you enjoyed ${channel?.name || 'the match'}! Watch one short rewarded ad to unlock 1 hour of zero-ad VIP streaming for your next broadcast.`}
           </p>
 
-          <div className="rounded-xl bg-white/[0.04] border border-white/10 p-3 flex items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2 min-w-0">
-              <Sparkles className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span className="text-[#C9D1E0] truncate">
-                Multi-month VIP saves up to <strong className="text-amber-300">100 TK</strong> (6M saves 50 TK)
+          <div
+            data-reward-tournament-bundle="1"
+            className="rounded-xl bg-white/[0.04] border border-amber-400/25 p-3 space-y-1.5 text-xs"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Sparkles className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span className="font-bold text-white truncate">
+                  {tournamentHighlight
+                    ? `${tournamentHighlight.tournamentName}${tournamentHighlight.isMajorFinal ? ' · Finals Bundle' : ' Season'}`
+                    : 'Multi-Month Tournament & Season VIP'}
+                </span>
+              </div>
+              <span className="text-[10px] font-mono font-bold text-amber-300 shrink-0">
+                Save 50–100 TK
               </span>
             </div>
+            <p className="text-[11px] text-[#C9D1E0]">
+              6M Tournament Pass saves <strong className="text-emerald-300">50 TK</strong> (610 TK / $6) · 12M Full-Season saves{' '}
+              <strong className="text-amber-300">100 TK</strong> (1220 TK / $12).
+            </p>
           </div>
 
           <div className="space-y-2.5 pt-1">
@@ -140,17 +157,31 @@ export const RewardVipPromptModal: React.FC<RewardVipPromptModalProps> = ({
               />
             )}
 
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onOpenVipModal(6, funnelSource);
-              }}
-              className="mrs-free-upsell w-full min-h-[44px] px-4 py-2.5 rounded-xl btn-premium-primary text-white font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <Crown className="w-4 h-4 text-amber-300 shrink-0" />
-              <span>Unlock 6M VIP · Save 50 TK</span>
-            </button>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenVipModal(6, funnelSource);
+                }}
+                className="mrs-free-upsell w-full min-h-[44px] px-3 py-2.5 rounded-xl btn-premium-primary text-white font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Crown className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                <span>6M VIP · Save 50 TK</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenVipModal(12, funnelSource);
+                }}
+                className="mrs-free-upsell w-full min-h-[44px] px-3 py-2.5 rounded-xl btn-premium-gold text-white font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Trophy className="w-3.5 h-3.5 text-amber-200 shrink-0" />
+                <span>12M Season · -100 TK</span>
+              </button>
+            </div>
 
             <button
               type="button"

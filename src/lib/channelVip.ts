@@ -222,3 +222,97 @@ export function clearRewardChannelSwitchCount(): void {
   } catch {}
 }
 
+export interface RegionalTournamentHighlight {
+  tournamentName: string;
+  isMajorFinal: boolean;
+  sportsChannelCount: number;
+  headline: string;
+  channels: { id: string; name: string }[];
+  recommendedBundles: [
+    { months: 6; label: string; savingsLabel: string; bdPrice: string; usdPrice: string },
+    { months: 12; label: string; savingsLabel: string; bdPrice: string; usdPrice: string },
+  ];
+}
+
+const TOURNAMENT_DEFINITIONS: { pattern: RegExp; name: string }[] = [
+  { pattern: /\b(world cup|wc event|wc\b|t20 wc|cricket world cup|fifa world cup)\b/i, name: 'World Cup Live' },
+  { pattern: /\b(bpl|bangladesh premier league)\b/i, name: 'BPL Cricket' },
+  { pattern: /\b(ipl|indian premier league)\b/i, name: 'IPL Cricket' },
+  { pattern: /\b(psl|pakistan super league)\b/i, name: 'PSL Cricket' },
+  { pattern: /\b(champions league|ucl)\b/i, name: 'UEFA Champions League' },
+  { pattern: /\b(premier league|epl)\b/i, name: 'Premier League' },
+  { pattern: /\b(la liga|serie a|bundesliga)\b/i, name: 'European Football' },
+  { pattern: /\b(asia cup|champions trophy|icc|t20|odi|test match)\b/i, name: 'International Cricket' },
+];
+
+const MAJOR_FINAL_PATTERN = /\b(final|semi-?final|quarter-?final|qualifier|eliminator|knockout|championship|trophy)\b/i;
+
+/**
+ * Derives live tournament & finals spotlight metadata strictly from loaded channels/EPG.
+ * Returns null if no sports or tournament channels exist in the lineup.
+ */
+export function getRegionalTournamentHighlight(
+  channels: Channel[] | null | undefined
+): RegionalTournamentHighlight | null {
+  if (!Array.isArray(channels) || channels.length === 0) return null;
+
+  const sportsChannels: Channel[] = [];
+  let matchedTournament: string | null = null;
+  let isMajorFinal = false;
+  let bestHeadline = '';
+
+  for (const ch of channels) {
+    if (!ch || !isMajorMatchChannel(ch)) continue;
+    sportsChannels.push(ch);
+
+    const text = [
+      ch.name || '',
+      ch.category || '',
+      ch.currentProgram || '',
+      ch.nextProgram || '',
+      ch.matchSnippet?.teams || '',
+      ch.matchSnippet?.eventStage || '',
+    ].join(' ');
+
+    if (!matchedTournament) {
+      for (const def of TOURNAMENT_DEFINITIONS) {
+        if (def.pattern.test(text)) {
+          matchedTournament = def.name;
+          break;
+        }
+      }
+    }
+
+    if (!isMajorFinal && MAJOR_FINAL_PATTERN.test(text)) {
+      isMajorFinal = true;
+    }
+
+    if (!bestHeadline) {
+      const teaser = getSportsMatchTeaser(ch);
+      if (teaser.matchTitle) {
+        bestHeadline = teaser.matchTitle;
+      } else if (ch.currentProgram && ch.currentProgram !== 'No Program Found') {
+        bestHeadline = ch.currentProgram;
+      }
+    }
+  }
+
+  if (sportsChannels.length === 0) return null;
+
+  const tournamentName = matchedTournament || (isMajorFinal ? 'Championship Finals' : 'Live Match-Day Sports');
+  const headline = bestHeadline || `${tournamentName} across ${sportsChannels.length} live sports feeds`;
+
+  return {
+    tournamentName,
+    isMajorFinal,
+    sportsChannelCount: sportsChannels.length,
+    headline,
+    channels: sportsChannels.slice(0, 3).map((c) => ({ id: c.id, name: c.name })),
+    recommendedBundles: [
+      { months: 6, label: '6M Tournament Pass', savingsLabel: 'Save 50 TK', bdPrice: '610 TK', usdPrice: '$6' },
+      { months: 12, label: '12M Full-Season Pass', savingsLabel: 'Save 100 TK', bdPrice: '1220 TK', usdPrice: '$12' },
+    ],
+  };
+}
+
+

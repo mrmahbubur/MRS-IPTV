@@ -225,3 +225,85 @@ test('7. Free-only pre-kickoff highlight and post-reward 6M/12M switch conversio
   assert.ok(appSource.includes('switchesExperienced'));
 });
 
+test('8. getRegionalTournamentHighlight extracts real tournament/finals metadata and 6M/12M savings bundles', async () => {
+  const { getRegionalTournamentHighlight } = await import('../src/lib/channelVip.ts');
+
+  const nonSportsOnly: any[] = [
+    { id: 'c1', name: 'Somoy News', category: 'News', url: 'https://example.com/news.m3u8' },
+  ];
+  assert.equal(getRegionalTournamentHighlight(nonSportsOnly), null);
+
+  const finalsLineup: any[] = [
+    ...nonSportsOnly,
+    {
+      id: 's1',
+      name: 'T Sports HD',
+      category: 'Sports',
+      currentProgram: 'BPL Semi-Final Live',
+      matchSnippet: { teams: 'Comilla vs Fortune Barishal', eventStage: 'Semi-Final' },
+      url: 'https://example.com/tsports.m3u8',
+    },
+    {
+      id: 's2',
+      name: 'Star Sports 1',
+      category: 'Sports',
+      currentProgram: 'Cricket Highlight',
+      url: 'https://example.com/star1.m3u8',
+    },
+  ];
+
+  const highlight = getRegionalTournamentHighlight(finalsLineup);
+  assert.ok(highlight);
+  assert.equal(highlight.tournamentName, 'BPL Cricket');
+  assert.equal(highlight.isMajorFinal, true);
+  assert.equal(highlight.sportsChannelCount, 2);
+  assert.equal(highlight.recommendedBundles[0].months, 6);
+  assert.equal(highlight.recommendedBundles[0].savingsLabel, 'Save 50 TK');
+  assert.equal(highlight.recommendedBundles[1].months, 12);
+  assert.equal(highlight.recommendedBundles[1].savingsLabel, 'Save 100 TK');
+});
+
+test('9. AdminDashboardView wires verified Monetag rewarded activation, 2-Ad Peak preset, and live report refresh without changing default disabled config', async () => {
+  const adminSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'components', 'AdminDashboardView.tsx'),
+    'utf8'
+  );
+  assert.ok(adminSrc.includes('MONETAG_CANONICAL_ZONES'));
+  assert.ok(adminSrc.includes('data-rewarded-zone-activation="1"'));
+  assert.ok(adminSrc.includes('data-activate-verified-rewarded="1"'));
+  assert.ok(adminSrc.includes('data-peak-two-ad-preset="1"'));
+  assert.ok(adminSrc.includes('data-peak-optimizer-telemetry="1"'));
+  assert.ok(adminSrc.includes('refreshAdsReports'));
+
+  const backendCfg = await import('../server/mrs-iptv-backend/src/config.js');
+  assert.equal(backendCfg.config.rewards.monetagRewardedEnabled, false);
+  assert.equal(typeof backendCfg.config.daily.peakMatchAutoOneAd, 'boolean');
+  assert.equal(typeof backendCfg.config.daily.autoDropOffProtect, 'boolean');
+});
+
+test('10. Tournament bundles render in PremiumModal, RewardVipPromptModal, and Home with VIP exclusion guards', () => {
+  const premiumSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'components', 'PremiumModal.tsx'),
+    'utf8'
+  );
+  assert.ok(premiumSrc.includes('data-tournament-bundle-highlight="1"'));
+  assert.ok(premiumSrc.includes('!isVipActive && tournamentHighlight'));
+
+  const rewardModalSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'components', 'RewardVipPromptModal.tsx'),
+    'utf8'
+  );
+  assert.ok(rewardModalSrc.includes('data-reward-tournament-bundle="1"'));
+  assert.ok(rewardModalSrc.includes('12M Season · -100 TK'));
+  assert.ok(rewardModalSrc.includes('if (!isOpen || !isFreeMode || effectiveVip) return null'));
+
+  const homeSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'components', 'Home.tsx'),
+    'utf8'
+  );
+  assert.ok(homeSrc.includes('6M (-50 TK)'));
+  assert.ok(homeSrc.includes('12M (-100 TK)'));
+  assert.ok(homeSrc.includes("userTier === 'daily' && isFreeMode && !adFreeState?.isActive && !adFreeState?.isAdFree"));
+});
+
+

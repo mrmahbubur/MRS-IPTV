@@ -20,6 +20,7 @@ import {
   MONETAG_DEFAULT_VIGNETTE_ZONE_ID,
   MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID,
   MONETAG_DEFAULT_POPUNDER_ZONE_ID,
+  MONETAG_CANONICAL_ZONES,
   MONETAG_CAP_BOUNDS,
   MonetagAdCapsPolicy,
 } from '../lib/monetagConfig';
@@ -238,6 +239,60 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
     setActionBanner({ type, text });
     setTimeout(() => setActionBanner(null), 5000);
   };
+
+  const applyAdsReportSettings = useCallback((s: any) => {
+    if (!s) return;
+    setAdsSettings(s);
+    if (s.daily) {
+      setDailyDraft({
+        requiredAdsPerDay: Number(s.daily.requiredAdsPerDay) === 2 ? 2 : 1,
+        secondAdMinViewMinutes: Number(s.daily.secondAdMinViewMinutes ?? 30),
+        adFailureMode: s.daily.adFailureMode === 'requireVip' ? 'requireVip' : 'allowOnce',
+        peakMatchAutoOneAd: Boolean(s.daily.peakMatchAutoOneAd),
+        autoDropOffProtect: s.daily.autoDropOffProtect !== undefined ? Boolean(s.daily.autoDropOffProtect) : true,
+      });
+    }
+    setRewardedShowFnInput(String(s.monetag?.rewarded?.showFn || ''));
+    setRewardedSnippetInput(String(s.monetag?.rewarded?.snippet || ''));
+    setMonetagIdsDraft({
+      verificationId: String(s.monetag?.verificationId || MONETAG_DEFAULT_VERIFICATION_ID),
+      vignetteZoneId: String(s.monetag?.vignetteZoneId || MONETAG_DEFAULT_VIGNETTE_ZONE_ID),
+      interstitialZoneId: String(s.monetag?.interstitialZoneId || MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID),
+      popunderZoneId: String(s.monetag?.popunderZoneId || MONETAG_DEFAULT_POPUNDER_ZONE_ID),
+      rewardedZoneId: String(s.monetag?.rewarded?.zoneId || ''),
+      rewardedUrl: String(s.monetag?.rewarded?.url || ''),
+    });
+    if (s.monetag?.caps) {
+      setMonetagCapsDraft({
+        popunderCooldownMinutes: Number(s.monetag.caps.popunderCooldownMinutes ?? MONETAG_CAP_BOUNDS.popunderCooldownMinutes.defaultVal),
+        popunderMaxPerDay: Number(s.monetag.caps.popunderMaxPerDay ?? MONETAG_CAP_BOUNDS.popunderMaxPerDay.defaultVal),
+        interstitialCooldownSeconds: Number(s.monetag.caps.interstitialCooldownSeconds ?? MONETAG_CAP_BOUNDS.interstitialCooldownSeconds.defaultVal),
+        interstitialMaxPerDay: Number(s.monetag.caps.interstitialMaxPerDay ?? MONETAG_CAP_BOUNDS.interstitialMaxPerDay.defaultVal),
+        pushDelaySeconds: Number(s.monetag.caps.pushDelaySeconds ?? MONETAG_CAP_BOUNDS.pushDelaySeconds.defaultVal),
+        pushMinVisits: Number(s.monetag.caps.pushMinVisits ?? MONETAG_CAP_BOUNDS.pushMinVisits.defaultVal),
+        pushDeclineDays: Number(s.monetag.caps.pushDeclineDays ?? MONETAG_CAP_BOUNDS.pushDeclineDays.defaultVal),
+        emptySlotCollapseMs: Number(s.monetag.caps.emptySlotCollapseMs ?? MONETAG_CAP_BOUNDS.emptySlotCollapseMs.defaultVal),
+      });
+    }
+  }, []);
+
+  const refreshAdsReports = useCallback(async () => {
+    try {
+      const [adsRes, rewRes] = await Promise.all([
+        adminFetch('/api/admin/ads/report?days=30').then(r => r.ok ? r.json() : null).catch(() => null),
+        adminFetch('/api/admin/rewards/report?days=30').then(r => r.ok ? r.json() : null).catch(() => null),
+      ]);
+      if (adsRes?.ok && adsRes?.data) {
+        setAdsReport(adsRes.data);
+        if (adsRes.data.settings) {
+          applyAdsReportSettings(adsRes.data.settings);
+        }
+      }
+      if (rewRes?.ok && rewRes?.data) {
+        setRewardsReport(rewRes.data);
+      }
+    } catch {}
+  }, [adminFetch, applyAdsReportSettings]);
 
   const loadAllDashboardData = useCallback(async () => {
     setIsLoading(true);
@@ -1679,39 +1734,105 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                   Configure free daily ad requirement (1 or 2 ads per Dhaka day reset at 04:00) and smooth blocker fallback.
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={adsBusy}
-                    onClick={async () => {
-                  try {
-                    setAdsBusy(true);
-                    const r = await adminFetch('/api/admin/ads/config', {
-                      method: 'PUT',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({
-                        daily: {
-                          requiredAdsPerDay: dailyDraft.requiredAdsPerDay,
-                          secondAdMinViewMinutes: Number(dailyDraft.secondAdMinViewMinutes) || 30,
-                          adFailureMode: dailyDraft.adFailureMode,
-                          peakMatchAutoOneAd: dailyDraft.peakMatchAutoOneAd,
-                          autoDropOffProtect: dailyDraft.autoDropOffProtect,
-                        },
-                      }),
-                    });
-                    const j = await r.json();
-                    if (!r.ok || !j?.ok) throw new Error(j?.error?.message || 'Failed to save daily ad policy');
-                    if (j?.data) setAdsSettings(j.data);
-                    showBanner('ok', `Daily requirement saved (${dailyDraft.requiredAdsPerDay} ad${dailyDraft.requiredAdsPerDay === 2 ? 's' : ''}/day).`);
-                  } catch (err: any) {
-                    showBanner('err', err?.message || 'Failed to save daily policy');
-                  } finally {
-                    setAdsBusy(false);
-                  }
-                }}
-                className="min-h-[38px] px-4 py-1.5 rounded-lg bg-[#00D9FF]/20 hover:bg-[#00D9FF]/30 border border-[#00D9FF]/45 text-xs font-bold text-[#00D9FF] cursor-pointer disabled:opacity-60"
-              >
-                Save Daily Policy
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={adsBusy}
+                  data-peak-two-ad-preset="1"
+                  onClick={async () => {
+                    try {
+                      setAdsBusy(true);
+                      const nextPayload = {
+                        requiredAdsPerDay: 2 as const,
+                        secondAdMinViewMinutes: Number(dailyDraft.secondAdMinViewMinutes) || 30,
+                        adFailureMode: dailyDraft.adFailureMode,
+                        peakMatchAutoOneAd: true,
+                        autoDropOffProtect: true,
+                      };
+                      const r = await adminFetch('/api/admin/ads/config', {
+                        method: 'PUT',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ daily: nextPayload }),
+                      });
+                      const j = await r.json();
+                      if (!r.ok || !j?.ok) throw new Error(j?.error?.message || 'Failed to apply 2-ad peak preset');
+                      if (j?.data) applyAdsReportSettings(j.data);
+                      await refreshAdsReports();
+                      showBanner('ok', 'Applied 2 Ads/Day with Peak Match 1-Ad Optimizer & >25% Drop-Off Auto-Guard.');
+                    } catch (err: any) {
+                      showBanner('err', err?.message || 'Failed to apply preset');
+                    } finally {
+                      setAdsBusy(false);
+                    }
+                  }}
+                  className="min-h-[38px] px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-xs font-bold text-emerald-300 cursor-pointer disabled:opacity-60"
+                >
+                  Test 2 Ads/Day + Peak Guard
+                </button>
+                <button
+                  type="button"
+                  disabled={adsBusy}
+                  onClick={async () => {
+                    try {
+                      setAdsBusy(true);
+                      const r = await adminFetch('/api/admin/ads/config', {
+                        method: 'PUT',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                          daily: {
+                            requiredAdsPerDay: dailyDraft.requiredAdsPerDay,
+                            secondAdMinViewMinutes: Number(dailyDraft.secondAdMinViewMinutes) || 30,
+                            adFailureMode: dailyDraft.adFailureMode,
+                            peakMatchAutoOneAd: dailyDraft.peakMatchAutoOneAd,
+                            autoDropOffProtect: dailyDraft.autoDropOffProtect,
+                          },
+                        }),
+                      });
+                      const j = await r.json();
+                      if (!r.ok || !j?.ok) throw new Error(j?.error?.message || 'Failed to save daily ad policy');
+                      if (j?.data) applyAdsReportSettings(j.data);
+                      await refreshAdsReports();
+                      showBanner('ok', `Daily requirement saved (${dailyDraft.requiredAdsPerDay} ad${dailyDraft.requiredAdsPerDay === 2 ? 's' : ''}/day).`);
+                    } catch (err: any) {
+                      showBanner('err', err?.message || 'Failed to save daily policy');
+                    } finally {
+                      setAdsBusy(false);
+                    }
+                  }}
+                  className="min-h-[38px] px-4 py-1.5 rounded-lg bg-[#00D9FF]/20 hover:bg-[#00D9FF]/30 border border-[#00D9FF]/45 text-xs font-bold text-[#00D9FF] cursor-pointer disabled:opacity-60"
+                >
+                  Save Daily Policy
+                </button>
+              </div>
+            </div>
+
+            <div
+              data-peak-optimizer-telemetry="1"
+              className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[#050816] border border-white/10 text-[11px] font-mono"
+            >
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                <span className="text-[#C9D1E0]">
+                  Dhaka Peak (18:00–00:59 BD):{' '}
+                  <strong className={adsReport?.daily?.peakMatchWindowActive ? 'text-emerald-300' : 'text-slate-300'}>
+                    {adsReport?.daily?.peakMatchWindowActive ? 'ACTIVE NOW' : 'STANDBY'}
+                  </strong>
+                </span>
+                <span className="text-[#C9D1E0]">
+                  Effective Gate:{' '}
+                  <strong className="text-[#00D9FF] tabular-nums">
+                    {Number(adsReport?.daily?.effectiveRequiredAdsPerDay ?? dailyDraft.requiredAdsPerDay)} Ad/Day
+                  </strong>
+                </span>
+                <span className="text-[#C9D1E0]">
+                  48h Drop-Off:{' '}
+                  <strong className={Number(adsReport?.daily?.recent48hDropOffPercent || 0) > 25 ? 'text-amber-300' : 'text-emerald-300'}>
+                    {Number(adsReport?.daily?.recent48hDropOffPercent ?? adsReport?.funnel?.dropOffPercent ?? 0)}%
+                  </strong>
+                </span>
+              </div>
+              <span className="text-[#94A3B8] truncate">
+                {adsReport?.daily?.optimizerReason || 'Standard configured daily policy active.'}
+              </span>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -2040,9 +2161,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                         if (!r.ok) throw new Error(j?.error?.message || 'Toggle failed');
                         const nextSettings = j?.data?.settings || j?.data;
                         if (nextSettings?.monetag) {
-                          setAdsSettings(nextSettings);
-                          setRewardedShowFnInput(String(nextSettings.monetag?.rewarded?.showFn || ''));
+                          applyAdsReportSettings(nextSettings);
                         }
+                        await refreshAdsReports();
                         showBanner('ok', `Monetag rewarded ${nextVal ? 'enabled' : 'disabled'}.`);
                       } catch (err: any) {
                         showBanner('err', err?.message || 'Failed to toggle Monetag');
@@ -2213,10 +2334,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                           });
                           const j = await r.json();
                           if (!r.ok || !j?.ok) throw new Error(j?.error?.message || 'Failed to save Monetag rewarded snippet');
-                          if (j?.data) {
-                            setAdsSettings(j.data);
-                            setRewardedSnippetInput(String(j.data.monetag?.rewarded?.snippet || ''));
-                          }
+                          if (j?.data) applyAdsReportSettings(j.data);
+                          await refreshAdsReports();
                           showBanner('ok', cleaned ? 'Monetag rewarded snippet saved.' : 'Monetag rewarded snippet cleared.');
                         } catch (err: any) {
                           showBanner('err', err?.message || 'Invalid Monetag rewarded snippet');
@@ -2244,10 +2363,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                             });
                             const j = await r.json();
                             if (!r.ok || !j?.ok) throw new Error(j?.error?.message || 'Failed to clear snippet');
-                            if (j?.data) {
-                              setAdsSettings(j.data);
-                              setRewardedSnippetInput('');
-                            }
+                            if (j?.data) applyAdsReportSettings(j.data);
+                            await refreshAdsReports();
                             showBanner('ok', 'Monetag rewarded snippet cleared.');
                           } catch (err: any) {
                             showBanner('err', err?.message || 'Failed to clear snippet');
@@ -2263,6 +2380,98 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                     <span className="text-[10px] text-[#94A3B8]">
                       Enables &ldquo;Watch an ad, get 1 hour VIP (free)&rdquo; once saved and Rewarded is ON.
                     </span>
+                  </div>
+                </div>
+
+                {/* Owner-Verified Monetag Zone Activation for 1-Hour Free VIP Slots */}
+                <div
+                  data-rewarded-zone-activation="1"
+                  className="pt-2.5 border-t border-white/10 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[11px] font-bold text-white">
+                      Pre-Kickoff &amp; Daily Gate 1-Hour VIP Slot Activation
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
+                        adsSettings.monetag?.rewarded?.enabled &&
+                        (adsSettings.monetag?.rewarded?.snippet ||
+                          adsSettings.monetag?.rewarded?.showFn ||
+                          adsSettings.monetag?.rewarded?.url)
+                          ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-400/35'
+                          : 'bg-amber-500/15 text-amber-300 border border-amber-400/35'
+                      }`}
+                    >
+                      {adsSettings.monetag?.rewarded?.enabled &&
+                      (adsSettings.monetag?.rewarded?.snippet ||
+                        adsSettings.monetag?.rewarded?.showFn ||
+                        adsSettings.monetag?.rewarded?.url)
+                        ? 'Live on Match Pre-Kickoff & Gate'
+                        : 'Select Verified Zone or Paste Tag'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#94A3B8]">
+                    Activate with one of your verified Monetag sponsor zones below (or paste your official rewarded SDK snippet/callback above) to make &ldquo;Watch an ad, get 1 hour VIP (free)&rdquo; live across pre-kickoff match cards and daily gates.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label="Select verified Monetag zone for 1-hour VIP reward"
+                      value={monetagIdsDraft.rewardedZoneId || MONETAG_CANONICAL_ZONES[0].zoneId}
+                      onChange={(e) => {
+                        const zone = MONETAG_CANONICAL_ZONES.find((z) => z.zoneId === e.target.value);
+                        if (zone) {
+                          setMonetagIdsDraft((prev) => ({
+                            ...prev,
+                            rewardedZoneId: zone.zoneId,
+                            rewardedUrl: zone.url,
+                          }));
+                        }
+                      }}
+                      className="flex-1 min-w-[200px] min-h-[38px] px-2.5 py-1.5 rounded-lg bg-[#0B132B] border border-white/15 focus:border-[#00D9FF] text-[11px] font-mono text-white focus:outline-none"
+                    >
+                      {MONETAG_CANONICAL_ZONES.map((z) => (
+                        <option key={z.zoneId} value={z.zoneId}>
+                          {z.zoneId} · {z.label}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={adsBusy}
+                      data-activate-verified-rewarded="1"
+                      onClick={async () => {
+                        try {
+                          setAdsBusy(true);
+                          const chosenId = (monetagIdsDraft.rewardedZoneId || MONETAG_CANONICAL_ZONES[0].zoneId).trim();
+                          const chosenZone =
+                            MONETAG_CANONICAL_ZONES.find((z) => z.zoneId === chosenId) || MONETAG_CANONICAL_ZONES[0];
+                          const nextUrl = monetagIdsDraft.rewardedUrl.trim() || chosenZone.url;
+                          const r = await adminFetch('/api/admin/rewards/toggle', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                              network: 'monetag',
+                              enabled: true,
+                              zoneId: chosenZone.zoneId,
+                              url: nextUrl,
+                            }),
+                          });
+                          const j = await r.json();
+                          if (!r.ok || !j?.ok) throw new Error(j?.error?.message || 'Failed to activate rewarded zone');
+                          const nextSettings = j?.data?.settings || j?.data;
+                          if (nextSettings?.monetag) applyAdsReportSettings(nextSettings);
+                          await refreshAdsReports();
+                          showBanner('ok', `1-Hour VIP Rewarded slot activated with verified Monetag zone ${chosenZone.zoneId}.`);
+                        } catch (err: any) {
+                          showBanner('err', err?.message || 'Failed to activate rewarded zone');
+                        } finally {
+                          setAdsBusy(false);
+                        }
+                      }}
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/45 text-xs font-bold text-emerald-300 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                    >
+                      Activate Rewarded Zone
+                    </button>
                   </div>
                 </div>
               </div>
@@ -2299,17 +2508,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                         const j = await r.json();
                         if (!r.ok || !j?.ok) throw new Error(j?.error?.message || 'Failed to save Monetag policy');
                         if (j?.data) {
-                          setAdsSettings(j.data);
-                          setMonetagIdsDraft({
-                            verificationId: String(j.data.monetag?.verificationId || MONETAG_DEFAULT_VERIFICATION_ID),
-                            vignetteZoneId: String(j.data.monetag?.vignetteZoneId || MONETAG_DEFAULT_VIGNETTE_ZONE_ID),
-                            interstitialZoneId: String(j.data.monetag?.interstitialZoneId || MONETAG_DEFAULT_INTERSTITIAL_ZONE_ID),
-                            popunderZoneId: String(j.data.monetag?.popunderZoneId || MONETAG_DEFAULT_POPUNDER_ZONE_ID),
-                            rewardedZoneId: String(j.data.monetag?.rewarded?.zoneId || ''),
-                            rewardedUrl: String(j.data.monetag?.rewarded?.url || ''),
-                          });
-                          if (j.data.monetag?.caps) setMonetagCapsDraft(j.data.monetag.caps);
+                          applyAdsReportSettings(j.data);
                         }
+                        await refreshAdsReports();
                         showBanner('ok', 'Centralized Monetag IDs and frequency caps saved.');
                       } catch (err: any) {
                         showBanner('err', err?.message || 'Invalid Monetag configuration');

@@ -527,6 +527,8 @@ export const config = {
     failAllowOnceDays: boundedInt(env.AD_FAIL_ALLOW_ONCE_DAYS, 7, 1, 90),
     maxStartsPerDevicePerDay: boundedInt(env.DAILY_MAX_STARTS_PER_DEVICE_PER_DAY, 4, 1, 50),
     maxStartsPerIpPerDay: boundedInt(env.DAILY_MAX_STARTS_PER_IP_PER_DAY, 30, 1, 500),
+    peakMatchAutoOneAd: bool(env.PEAK_MATCH_AUTO_ONE_AD, false),
+    autoDropOffProtect: bool(env.AUTO_DROP_OFF_PROTECT, true),
   },
 };
 

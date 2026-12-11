@@ -1959,6 +1959,7 @@ export default function App() {
         }}
         upgradeContext={premiumUpgradeContext}
         upgradeSource={premiumUpgradeSource}
+        channels={sortedChannels}
       />
 
       {/* Referral System & Milestone Offers Modal */}
@@ -2025,6 +2026,7 @@ export default function App() {
           isOpen={rewardPromptState.isOpen}
           reason={rewardPromptState.reason}
           channel={rewardPromptState.channel}
+          channels={sortedChannels}
           adFreeState={adFreeState}
           onClose={() => setRewardPromptState(prev => ({ ...prev, isOpen: false }))}
           onOpenVipModal={(months, source) =>

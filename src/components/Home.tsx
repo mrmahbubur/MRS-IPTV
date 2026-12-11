@@ -16,7 +16,7 @@ import { getStoredAdFreeState } from '../lib/codes';
 import { useBroadcastTheme } from '../lib/themeSystem';
 import { LegalPolicyModal } from './LegalPolicyModal';
 import { useAdGate } from '../lib/useAdGate';
-import { isVipChannel, getSportsMatchTeaser, isMajorMatchChannel, getPreKickoffMatchHighlight } from '../lib/channelVip';
+import { isVipChannel, getSportsMatchTeaser, isMajorMatchChannel, getPreKickoffMatchHighlight, getRegionalTournamentHighlight } from '../lib/channelVip';
 import { WatchAdVipButton } from './WatchAdVipButton';
 import type { ConversionFunnelSource } from '../lib/analytics';
 
@@ -774,6 +774,11 @@ export const Home: React.FC<HomeProps> = ({
     return items;
   }, [countryFilteredChannels, channels, isFreeMode, adFreeState?.isActive, adFreeState?.isAdFree]);
 
+  const tournamentHighlight = useMemo(
+    () => getRegionalTournamentHighlight(countryFilteredChannels.length > 0 ? countryFilteredChannels : channels),
+    [countryFilteredChannels, channels]
+  );
+
   /* -------------------------------------------------------------------------- */
   /*                            Sub-Views Handling                              */
   /* -------------------------------------------------------------------------- */
@@ -1199,11 +1204,18 @@ export const Home: React.FC<HomeProps> = ({
               <div className="flex items-center gap-2 min-w-0">
                 <Trophy strokeWidth={1.75} className="w-4 h-4 text-amber-400 shrink-0" />
                 <p className="text-[#C9D1E0] truncate">
-                  <strong className="text-white font-bold">Match-Day VIP Perks:</strong> Zero ads &amp; VIP sports channels —{' '}
+                  <strong className="text-white font-bold">
+                    {tournamentHighlight?.isMajorFinal
+                      ? `${tournamentHighlight.tournamentName} Finals VIP:`
+                      : tournamentHighlight
+                        ? `${tournamentHighlight.tournamentName} Perks:`
+                        : 'Match-Day VIP Perks:'}
+                  </strong>{' '}
+                  Zero ads &amp; VIP sports channels —{' '}
                   <span className="text-amber-300 font-semibold">6M saves 50 TK · 12M saves 100 TK</span>
                 </p>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                 {(adConfig.monetag?.rewardedEnabled || adConfig.rewards?.anyRewardedAvailable) && (
                   <WatchAdVipButton
                     variant="header"
@@ -1215,9 +1227,16 @@ export const Home: React.FC<HomeProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenVipModal(6, 'home_match_perks')}
+                  className="min-h-[32px] px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-[11px] font-extrabold text-emerald-300 cursor-pointer whitespace-nowrap"
+                >
+                  6M (-50 TK)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenVipModal(12, 'home_match_perks')}
                   className="min-h-[32px] px-3 py-1 rounded-lg btn-premium-gold text-[11px] font-extrabold text-white cursor-pointer whitespace-nowrap"
                 >
-                  Go VIP
+                  12M (-100 TK)
                 </button>
               </div>
             </div>
