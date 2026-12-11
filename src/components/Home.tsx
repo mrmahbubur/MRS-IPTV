@@ -1563,6 +1563,68 @@ export const Home: React.FC<HomeProps> = ({
                 </button>
               </div>
 
+              {tournamentHighlight && (
+                <div
+                  data-regional-tournament-spotlight="1"
+                  className="rounded-xl bg-gradient-to-r from-emerald-500/12 via-[var(--theme-surface,#0E131F)] to-amber-500/10 border border-emerald-400/30 p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono uppercase tracking-wider">
+                      <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 font-bold">
+                        {tournamentHighlight.isMajorFinal ? 'FINALS SPOTLIGHT' : 'TOURNAMENT LIVE'}
+                      </span>
+                      <span className="text-amber-300 font-bold">{tournamentHighlight.tournamentName}</span>
+                      <span className="text-[#C9D1E0]/50" aria-hidden="true">·</span>
+                      <span className="text-[#C9D1E0]/85 tabular-nums">
+                        {tournamentHighlight.sportsChannelCount} Live Sports Feeds
+                      </span>
+                    </div>
+                    <p className="text-xs sm:text-sm font-extrabold text-white truncate">
+                      {tournamentHighlight.headline}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {tournamentHighlight.channels.map((tc) => {
+                      const matchedChannel =
+                        countryFilteredChannels.find((c) => c.id === tc.id) ||
+                        channels.find((c) => c.id === tc.id);
+                      if (!matchedChannel) return null;
+                      return (
+                        <button
+                          key={tc.id}
+                          type="button"
+                          onClick={() => onSelectChannel(matchedChannel, countryFilteredChannels)}
+                          className="min-h-[34px] px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[11px] font-bold text-white flex items-center gap-1.5 cursor-pointer transition-colors"
+                        >
+                          <Play strokeWidth={1.75} className="w-3 h-3 text-emerald-400 fill-emerald-400 shrink-0" />
+                          <span className="truncate max-w-[130px]">{tc.name}</span>
+                        </button>
+                      );
+                    })}
+
+                    {isFreeMode && !adFreeState?.isActive && !adFreeState?.isAdFree && onOpenVipModal && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onOpenVipModal(6, 'home_match_perks')}
+                          className="mrs-free-upsell min-h-[34px] px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-[11px] font-extrabold text-amber-200 cursor-pointer whitespace-nowrap"
+                        >
+                          6M Bundle (-50 TK)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onOpenVipModal(12, 'home_match_perks')}
+                          className="mrs-free-upsell min-h-[34px] px-2.5 py-1 rounded-lg btn-premium-gold text-[11px] font-extrabold text-white cursor-pointer whitespace-nowrap"
+                        >
+                          12M Season (-100 TK)
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {isFreeMode &&
                 !adFreeState?.isActive &&
                 !adFreeState?.isAdFree &&

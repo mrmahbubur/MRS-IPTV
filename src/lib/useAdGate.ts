@@ -306,11 +306,16 @@ export function getAdRuntimeConfig(): AdFormatConfig {
       dropOffAutoGuardActive: Boolean(serverCfg.daily?.dropOffAutoGuardActive),
       optimizerReason:
         typeof serverCfg.daily?.optimizerReason === 'string' ? serverCfg.daily.optimizerReason : null,
-      peakMatchAutoOneAd: Boolean(serverCfg.daily?.peakMatchAutoOneAd),
+      peakMatchAutoOneAd:
+        typeof serverCfg.daily?.peakMatchAutoOneAd === 'boolean'
+          ? serverCfg.daily.peakMatchAutoOneAd
+          : Boolean(staticCfg.daily?.peakMatchAutoOneAd),
       autoDropOffProtect:
         typeof serverCfg.daily?.autoDropOffProtect === 'boolean'
           ? serverCfg.daily.autoDropOffProtect
-          : true,
+          : typeof staticCfg.daily?.autoDropOffProtect === 'boolean'
+            ? staticCfg.daily.autoDropOffProtect
+            : true,
       dayTimezone: 'Asia/Dhaka',
       dayStartHour: clampRuntimeInt(
         serverCfg.daily?.dayStartHour ?? staticCfg.daily?.dayStartHour,

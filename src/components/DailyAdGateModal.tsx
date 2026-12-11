@@ -503,6 +503,17 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
                       ? 'Ad 1 of 2 · Unlocks viewing right away until 4:00 AM.'
                       : 'Ad 2 of 2 · Completes today’s free TV pass until 4:00 AM.'}
                 </p>
+                {((adConfig.daily?.peakMatchWindowActive && adConfig.daily?.peakMatchAutoOneAd) ||
+                  adConfig.daily?.dropOffAutoGuardActive) && (
+                  <p
+                    data-peak-match-gate-note="1"
+                    className="text-[11px] text-emerald-300/95 font-medium"
+                  >
+                    {adConfig.daily?.dropOffAutoGuardActive
+                      ? 'Drop-off protection active: keeping today’s unlock at 1 quick ad.'
+                      : 'Peak match hours (18:00–00:59 BD): quick 1-ad unlock active.'}
+                  </p>
+                )}
               </div>
 
               {statusMessage && (

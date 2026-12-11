@@ -84,7 +84,9 @@
       minWatchMs: 10000,
       preloadTimeoutMs: 4000,
       secondAdMinViewMinutes: 30,
-      adFailureMode: 'allowOnce'
+      adFailureMode: 'allowOnce',
+      peakMatchAutoOneAd: false,
+      autoDropOffProtect: true
     },
 
     rewards: {

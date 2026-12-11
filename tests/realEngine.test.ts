@@ -306,4 +306,33 @@ test('10. Tournament bundles render in PremiumModal, RewardVipPromptModal, and H
   assert.ok(homeSrc.includes("userTier === 'daily' && isFreeMode && !adFreeState?.isActive && !adFreeState?.isAdFree"));
 });
 
+test('11. Peak match & auto drop-off protection settings sync end-to-end with regional tournament spotlight UI', () => {
+  const adsConfigSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'ads.config.js'), 'utf8');
+  assert.ok(adsConfigSrc.includes('peakMatchAutoOneAd: false'));
+  assert.ok(adsConfigSrc.includes('autoDropOffProtect: true'));
+
+  const useAdGateSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'lib', 'useAdGate.ts'), 'utf8');
+  assert.ok(useAdGateSrc.includes('staticCfg.daily?.peakMatchAutoOneAd'));
+  assert.ok(useAdGateSrc.includes('staticCfg.daily?.autoDropOffProtect'));
+
+  const dailyAdGateSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'lib', 'dailyAdGate.ts'), 'utf8');
+  assert.ok(dailyAdGateSrc.includes('peakMatchWindowActive: Boolean(parsed.peakMatchWindowActive)'));
+  assert.ok(dailyAdGateSrc.includes('dropOffAutoGuardActive: Boolean(parsed.dropOffAutoGuardActive)'));
+
+  const adsRouterSrc = fs.readFileSync(path.join(process.cwd(), 'server', 'adsRouter.ts'), 'utf8');
+  assert.ok(adsRouterSrc.includes('baseAdsRequired: effectivePolicy.baseRequiredAdsPerDay'));
+  assert.ok(adsRouterSrc.includes('peakMatchWindowActive: effectivePolicy.peakMatchWindowActive'));
+
+  const gateModalSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'components', 'DailyAdGateModal.tsx'),
+    'utf8'
+  );
+  assert.ok(gateModalSrc.includes('data-peak-match-gate-note="1"'));
+
+  const homeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'Home.tsx'), 'utf8');
+  assert.ok(homeSrc.includes('data-regional-tournament-spotlight="1"'));
+  assert.ok(homeSrc.includes('FINALS SPOTLIGHT'));
+});
+
+
 
