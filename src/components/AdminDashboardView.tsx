@@ -2474,6 +2474,16 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                           </span>
                         </span>
                         <span>
+                          Starts (Peak/Total):{' '}
+                          <strong className="text-white tabular-nums">
+                            {Number(adsReport?.rewards?.peakRewardPairing?.peakRewardStarts || 0)}
+                          </strong>
+                          {' / '}
+                          <span className="tabular-nums">
+                            {Number(adsReport?.rewards?.peakRewardPairing?.totalRewardedStarts || 0)}
+                          </span>
+                        </span>
+                        <span>
                           Peak Share:{' '}
                           <strong className="text-sky-300 tabular-nums">
                             {Number(adsReport?.rewards?.peakRewardPairing?.peakRewardSharePercent || 0)}%
@@ -2484,6 +2494,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                           <strong className="text-emerald-300 tabular-nums">
                             {Number(adsReport?.rewards?.peakRewardPairing?.peakClaimRatePercent || 0)}%
                           </strong>
+                          {' '}
+                          <span className="text-[#94A3B8] tabular-nums">
+                            ({Number(adsReport?.rewards?.peakRewardPairing?.totalClaimRatePercent || 0)}% total)
+                          </span>
                         </span>
                       </div>
                     </div>

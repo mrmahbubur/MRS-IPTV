@@ -391,7 +391,9 @@ test('12. Auto drop-off safety snap telemetry and peak-hour rewarded slot pairin
   assert.equal(typeof peakMissing.totalRewardedConversions, 'number');
   assert.equal(typeof peakMissing.peakRewardSharePercent, 'number');
   assert.equal(typeof peakMissing.peakRewardStarts, 'number');
+  assert.equal(typeof peakMissing.totalRewardedStarts, 'number');
   assert.equal(typeof peakMissing.peakClaimRatePercent, 'number');
+  assert.equal(typeof peakMissing.totalClaimRatePercent, 'number');
   assert.match(peakMissing.pairingRecommendation || '', /Peak Dhaka match hours/i);
 
   const standbyUnpaired = adsRouter.getPeakRewardPairingSummary(disabledRewardSettings, sinceIso, offPeakUtcMs);
@@ -482,7 +484,9 @@ test('13. Sports switch tracking triggers seasonal 6M/12M bundle UI and Admin sa
   assert.ok(adminSrc.includes('data-dropoff-safety-warning="1"'));
   assert.ok(adminSrc.includes('data-peak-reward-pairing="1"'));
   assert.ok(adminSrc.includes('Peak Share:'));
+  assert.ok(adminSrc.includes('Starts (Peak/Total):'));
   assert.ok(adminSrc.includes('Peak Claim Rate:'));
+  assert.ok(adminSrc.includes('totalClaimRatePercent'));
   assert.ok(adminSrc.includes('Auto-Snapped 2'));
 
   const homeSrc = fs.readFileSync(
@@ -498,7 +502,14 @@ test('13. Sports switch tracking triggers seasonal 6M/12M bundle UI and Admin sa
     'utf8'
   );
   assert.ok(gateSrc.includes('Peak 1h Ad-Free'));
+  assert.ok(gateSrc.includes('Peak match auto-snap:'));
   assert.ok(gateSrc.includes('autoSnappedToOneAd'));
+
+  const appSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'App.tsx'),
+    'utf8'
+  );
+  assert.ok(appSrc.includes('evaluateDailyGateNeed(dailyStatus, { isChannelSwitch })'));
 
   const watchBtnSrc = fs.readFileSync(
     path.join(process.cwd(), 'src', 'components', 'WatchAdVipButton.tsx'),

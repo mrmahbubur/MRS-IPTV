@@ -42,11 +42,11 @@
   },
   "proxyDefaults": {
     "recommendedProfile": "vlc",
-    "lowLatencyTargetMs": 24
+    "lowLatencyTargetMs": 516
   },
   "camelliaAutoDevStatus": {
     "autoHealingActive": true,
-    "lastAutoTune": "2026-10-01T18:49:11.650Z",
+    "lastAutoTune": "2026-12-11T15:11:23.602Z",
     "statusNote": "24/7 Autonomous self-development active with real-time UI synchronization"
   },
   "monthlyEvolution": {

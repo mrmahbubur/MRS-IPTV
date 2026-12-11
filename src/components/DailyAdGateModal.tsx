@@ -511,10 +511,16 @@ export const DailyAdGateModal: React.FC<DailyAdGateModalProps> = ({
                     className="text-[11px] text-emerald-300/95 font-medium"
                   >
                     {adConfig.daily?.autoSnappedToOneAd
-                      ? 'Auto-guard snapped today’s unlock from 2 ads to 1 quick ad.'
+                      ? isTargetSportsMatch
+                        ? 'Peak match auto-snap: 1 quick ad unlocks today’s live match stream instead of 2.'
+                        : 'Auto-guard snapped today’s unlock from 2 ads to 1 quick ad.'
                       : adConfig.daily?.dropOffAutoGuardActive
-                        ? 'Drop-off protection active: keeping today’s unlock at 1 quick ad.'
-                        : 'Peak match hours (18:00–00:59 BD): quick 1-ad unlock active.'}
+                        ? isTargetSportsMatch
+                          ? 'Match drop-off guard: holding today’s unlock at 1 quick ad.'
+                          : 'Drop-off protection active: keeping today’s unlock at 1 quick ad.'
+                        : isTargetSportsMatch
+                          ? 'Peak match hours (18:00–00:59 BD): 1 quick ad unlocks live match viewing.'
+                          : 'Peak match hours (18:00–00:59 BD): quick 1-ad unlock active.'}
                   </p>
                 )}
               </div>

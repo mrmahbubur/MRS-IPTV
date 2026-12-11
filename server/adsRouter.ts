@@ -1125,7 +1125,9 @@ export interface PeakRewardPairingSummary {
   totalRewardedConversions: number;
   peakRewardSharePercent: number;
   peakRewardStarts: number;
+  totalRewardedStarts: number;
   peakClaimRatePercent: number;
+  totalClaimRatePercent: number;
   pairingRecommendation: string | null;
 }
 
@@ -1139,6 +1141,7 @@ export function getPeakRewardPairingSummary(
   let rewardedConversionsDuringPeak = 0;
   let totalRewardedConversions = 0;
   let peakRewardStarts = 0;
+  let totalRewardedStarts = 0;
 
   try {
     const grantRows = all(
@@ -1160,6 +1163,7 @@ export function getPeakRewardPairingSummary(
     ) as Array<{ created_at?: string }>;
     for (const row of startRows) {
       if (!row?.created_at) continue;
+      totalRewardedStarts += 1;
       const ms = Date.parse(row.created_at);
       if (Number.isFinite(ms) && isDhakaPeakMatchWindow(ms)) {
         peakRewardStarts += 1;
@@ -1169,6 +1173,7 @@ export function getPeakRewardPairingSummary(
     rewardedConversionsDuringPeak = 0;
     totalRewardedConversions = 0;
     peakRewardStarts = 0;
+    totalRewardedStarts = 0;
   }
 
   const peakRewardSharePercent =
@@ -1178,6 +1183,10 @@ export function getPeakRewardPairingSummary(
   const peakClaimRatePercent =
     peakRewardStarts > 0
       ? Number(Math.min(100, (rewardedConversionsDuringPeak / peakRewardStarts) * 100).toFixed(1))
+      : 0;
+  const totalClaimRatePercent =
+    totalRewardedStarts > 0
+      ? Number(Math.min(100, (totalRewardedConversions / totalRewardedStarts) * 100).toFixed(1))
       : 0;
 
   const status: PeakRewardPairingSummary['status'] = peakMatchWindowActive
@@ -1193,8 +1202,8 @@ export function getPeakRewardPairingSummary(
       ? 'Peak Dhaka match hours are active right now—enable a verified Monetag rewarded zone to capture high-intent 1h VIP trials.'
       : 'Enable a verified Monetag rewarded zone before 18:00 BD kickoff hours to maximize 1h VIP trial pairing.'
     : peakMatchWindowActive
-      ? `Peak 1h VIP pairing is active (${rewardedConversionsDuringPeak} peak grants, ${peakClaimRatePercent}% claim rate).`
-      : `Rewarded 1h VIP slot armed for evening kickoff (${peakRewardSharePercent}% of recent grants happen during 18:00–00:59 BD).`;
+      ? `Peak 1h VIP pairing is active (${rewardedConversionsDuringPeak}/${peakRewardStarts} peak starts claimed · ${peakClaimRatePercent}% claim rate).`
+      : `Rewarded 1h VIP slot armed for evening kickoff (${peakRewardSharePercent}% of ${totalRewardedConversions} grants happen during 18:00–00:59 BD; ${totalClaimRatePercent}% overall claim rate).`;
 
   return {
     peakMatchWindowActive,
@@ -1204,7 +1213,9 @@ export function getPeakRewardPairingSummary(
     totalRewardedConversions,
     peakRewardSharePercent,
     peakRewardStarts,
+    totalRewardedStarts,
     peakClaimRatePercent,
+    totalClaimRatePercent,
     pairingRecommendation,
   };
 }

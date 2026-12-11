@@ -365,7 +365,8 @@ export function reportAdFunnelEvent(
  *   OR secondAdMinViewMinutes (nextGateAt) has elapsed. Never back-to-back during zapping.
  */
 export function evaluateDailyGateNeed(
-  status?: DailyPassState
+  status?: DailyPassState,
+  options?: { isChannelSwitch?: boolean }
 ): { needed: boolean; trigger: DailyGateTrigger; adNumber: number; adsRequired: number } {
   if (typeof window === 'undefined') {
     return { needed: false, trigger: 'first_play', adNumber: 1, adsRequired: 1 };
@@ -385,7 +386,12 @@ export function evaluateDailyGateNeed(
   }
 
   if (adsDone === 0) {
-    return { needed: true, trigger: 'first_play', adNumber: 1, adsRequired };
+    return {
+      needed: true,
+      trigger: options?.isChannelSwitch ? 'channel_switch' : 'first_play',
+      adNumber: 1,
+      adsRequired,
+    };
   }
 
   // adsDone === 1 && adsRequired === 2
@@ -397,7 +403,12 @@ export function evaluateDailyGateNeed(
     return { needed: true, trigger: 'app_open', adNumber: 2, adsRequired: 2 };
   }
   if (elapsedCooldown) {
-    return { needed: true, trigger: 'viewing_timer', adNumber: 2, adsRequired: 2 };
+    return {
+      needed: true,
+      trigger: options?.isChannelSwitch ? 'channel_switch' : 'viewing_timer',
+      adNumber: 2,
+      adsRequired: 2,
+    };
   }
 
   return { needed: false, trigger: 'first_play', adNumber: 1, adsRequired: 2 };

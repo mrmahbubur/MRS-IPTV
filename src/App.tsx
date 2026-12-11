@@ -355,7 +355,8 @@ export default function App() {
       return;
     }
 
-    const gateCheck = evaluateDailyGateNeed(dailyStatus);
+    const isChannelSwitch = Boolean(selectedChannel && selectedChannel.id !== channel.id);
+    const gateCheck = evaluateDailyGateNeed(dailyStatus, { isChannelSwitch });
     if (gateCheck.needed) {
       setDailyGateTargetChannel(channel);
       setDailyGateTrigger(gateCheck.trigger);
@@ -367,7 +368,7 @@ export default function App() {
     }
 
     onSuccessPlay(channel);
-  }, [dailyStatus, isFreeMode, isAccountModalOpen, isLegalModalOpen]);
+  }, [dailyStatus, isFreeMode, isAccountModalOpen, isLegalModalOpen, selectedChannel]);
 
   useEffect(() => {
     try {
