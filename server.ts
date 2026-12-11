@@ -70,7 +70,7 @@ import {
   formatWatchPartyBonusReason,
 } from "./server/referralPolicy";
 import { get as dbGet, all as dbAll, checkpointAndCloseDb, verifyAndRepairDatabase, isDatabaseMalformedError } from "./server/mrs-iptv-backend/src/db.js";
-import { processOutbox } from "./server/mrs-iptv-backend/src/mailer.js";
+import { processOutbox, queueTournamentEarlyBirdEmails } from "./server/mrs-iptv-backend/src/mailer.js";
 import {
   syncSources as syncLiveSources,
   runChecks as runLiveChecks,
@@ -3460,6 +3460,47 @@ async function startServer() {
 
       // Save state to disk / Firestore
       saveAppState();
+
+      // Step 5b: Tournament-Week Early-Bird Email Reminder for recently expired paid VIPs (deduplicated 14d cooldown)
+      try {
+        const liveSportsChannels = Array.isArray(cachedAllChannelsStore)
+          ? cachedAllChannelsStore.filter((ch) => {
+              const txt = `${ch?.name || ''} ${ch?.category || ''} ${ch?.currentProgram || ''} ${ch?.nextProgram || ''}`;
+              return /\b(sport|sports|cricket|football|soccer|t sports|star sports|ten sports|ptv sports|sony ten|espn|fox sports|bein|willow|ipl|bpl|psl|world cup|champions league|premier league|final|semi-?final|quarter-?final|knockout)\b/i.test(txt);
+            })
+          : [];
+        if (liveSportsChannels.length > 0) {
+          const joinedTxt = liveSportsChannels
+            .slice(0, 40)
+            .map((c) => `${c?.name || ''} ${c?.currentProgram || ''} ${c?.nextProgram || ''}`)
+            .join(' ');
+          const tournamentMatchers: { re: RegExp; name: string }[] = [
+            { re: /\b(world cup|t20 wc|fifa world cup)\b/i, name: 'World Cup Live' },
+            { re: /\b(bpl|bangladesh premier league)\b/i, name: 'BPL Cricket' },
+            { re: /\b(ipl|indian premier league)\b/i, name: 'IPL Cricket' },
+            { re: /\b(psl|pakistan super league)\b/i, name: 'PSL Cricket' },
+            { re: /\b(champions league|ucl)\b/i, name: 'UEFA Champions League' },
+            { re: /\b(premier league|epl)\b/i, name: 'Premier League' },
+            { re: /\b(asia cup|champions trophy|icc)\b/i, name: 'International Cricket' },
+          ];
+          const matchedTournament = tournamentMatchers.find((m) => m.re.test(joinedTxt));
+          const hasFinalsOrKnockout = /\b(final|semi-?final|quarter-?final|qualifier|eliminator|knockout|championship|trophy)\b/i.test(joinedTxt);
+          if (matchedTournament || hasFinalsOrKnockout) {
+            const reminderRes = queueTournamentEarlyBirdEmails({
+              tournamentName: matchedTournament?.name || 'Championship Finals',
+              windowDays: 30,
+              cooldownDays: 14,
+              maxRecipients: 50,
+            });
+            if (reminderRes.queuedCount > 0) {
+              console.log(`[Tournament Early-Bird] Queued ${reminderRes.queuedCount} renewal email(s) for ${reminderRes.tournamentName}.`);
+              processOutbox().catch(() => {});
+            }
+          }
+        }
+      } catch (err: any) {
+        console.warn('[Tournament Early-Bird] Queue check skipped:', err?.message || err);
+      }
 
       console.log(`[Daily Maintenance AI] Daily Process Complete! Channels: ${cachedAllChannelsStore.length}, Visitors: ${visitorStats.totalUniqueVisitors} unique, Upgrades: ${aiReportResult.speedOptimizationsApplied.length}, Report ready for Chat.`);
 

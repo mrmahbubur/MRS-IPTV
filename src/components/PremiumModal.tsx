@@ -48,6 +48,13 @@ import {
   getLastConversionSource,
   type ConversionFunnelSource,
 } from '../lib/analytics';
+import {
+  loadCheckoutPrefs,
+  saveCheckoutPrefs,
+  clearCheckoutPrefs,
+  normalizePaymentChannelForCurrency,
+  type CheckoutPaymentChannel,
+} from '../lib/checkoutPrefs';
 
 export { parseVipDeepLink, type VipDeepLinkTarget };
 
@@ -170,6 +177,8 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
 
   // Copy feedback
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [hasSavedQuickFill, setHasSavedQuickFill] = useState(false);
+  const hydratedQuickFillOnOpenRef = useRef(false);
 
   const { isFreeMode, isVipLocked, userTier, adConfig } = useAdGate();
   const vipCountdown = useRealtimeVipCountdown(adFreeState);
@@ -235,60 +244,91 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
   }, [cooldownSecondsLeft]);
 
   useEffect(() => {
-    if (isOpen) {
-      setFormError('');
-      setRedeemResult(null);
-      setRedeemCodeError('');
-      setRedeemEmailError('');
-      setRedeemReloadPending(false);
-      setCooldownSecondsLeft(0);
-      setWebsiteUrl('');
-      setCaptchaToken('');
-      const cached = getCachedEntitlement();
-      const suggestedEmail = cached?.email || orderSuccess?.email || email;
-      if (suggestedEmail && !redeemEmail) {
-        setRedeemEmail(suggestedEmail);
-      }
-      getCheckoutChallenge().then(setCheckoutChallenge).catch(() => {});
-      getPaymentMethods()
-        .then((res) => {
-          if (Array.isArray(res?.methods)) setPaymentMethods(res.methods);
-          if (res?.support) setSupportMeta({ whatsapp: res.support.whatsapp, email: res.support.email });
-        })
-        .catch(() => {});
-      syncPendingOrderVip().then((res) => {
-        if (res.claimed && res.entitlement) {
-          const claimedMonths = Number(String(res.order?.plan || '1m').replace('m', '')) || 1;
-          const claimSource = effectiveSource !== 'direct' ? effectiveSource : 'boot_sync';
-          trackVipOrderCompleted({
-            orderId: res.order?.orderId || getLastOrderId(),
-            plan: res.order?.plan || res.entitlement.plan,
-            months: claimedMonths,
-            channel: res.order?.channel,
-            verificationMethod: res.order?.verificationMethod || 'auto_activate',
-            autoActivated: true,
-            source: claimSource,
-          });
-          trackGaEvent('vip_code_activated', {
-            duration_months: claimedMonths,
-            source: claimSource,
-          });
-          void reportReferredVipActivation({
-            durationMonths: claimedMonths,
-            activationRef: res.order?.orderId || getLastOrderId() || 'auto_order',
-          });
-          onStateChange({
-            isActive: true,
-            isAdFree: true,
-            activatedAt: res.order?.autoActivatedAt || new Date().toISOString(),
-            expiryDate: res.entitlement.expiresAt,
-            durationMonths: claimedMonths,
-            code: 'VIP_PASS',
-            deviceId: localStorage.getItem('mrs_device_id') || ''
-          });
-        }
-      }).catch(() => {});
+    if (!isOpen) {
+      hydratedQuickFillOnOpenRef.current = false;
+      return;
     }
+    setFormError('');
+    setRedeemResult(null);
+    setRedeemCodeError('');
+    setRedeemEmailError('');
+    setRedeemReloadPending(false);
+    setCooldownSecondsLeft(0);
+    setWebsiteUrl('');
+    setCaptchaToken('');
+
+    const savedPrefs = loadCheckoutPrefs();
+    if (!hydratedQuickFillOnOpenRef.current) {
+      hydratedQuickFillOnOpenRef.current = true;
+      if (savedPrefs) {
+        setCurrencyTab(savedPrefs.currencyTab);
+        setPaymentChannel(savedPrefs.paymentChannel);
+        if (savedPrefs.customerName) {
+          setCustomerName((prev) => prev || savedPrefs.customerName);
+        }
+        if (savedPrefs.mobileOrWhatsapp) {
+          setMobileOrWhatsapp((prev) => prev || savedPrefs.mobileOrWhatsapp);
+        }
+        if (!initialEmail?.trim() && savedPrefs.email) {
+          setEmail((prev) => prev || savedPrefs.email);
+        }
+        const hasUsefulData = Boolean(
+          savedPrefs.customerName ||
+            savedPrefs.mobileOrWhatsapp ||
+            savedPrefs.email ||
+            savedPrefs.currencyTab === 'intl' ||
+            savedPrefs.paymentChannel !== 'bkash'
+        );
+        setHasSavedQuickFill(hasUsefulData);
+      } else {
+        setHasSavedQuickFill(false);
+      }
+    }
+
+    const cached = getCachedEntitlement();
+    const suggestedEmail = cached?.email || orderSuccess?.email || savedPrefs?.email || email;
+    if (suggestedEmail && !redeemEmail) {
+      setRedeemEmail(suggestedEmail);
+    }
+    getCheckoutChallenge().then(setCheckoutChallenge).catch(() => {});
+    getPaymentMethods()
+      .then((res) => {
+        if (Array.isArray(res?.methods)) setPaymentMethods(res.methods);
+        if (res?.support) setSupportMeta({ whatsapp: res.support.whatsapp, email: res.support.email });
+      })
+      .catch(() => {});
+    syncPendingOrderVip().then((res) => {
+      if (res.claimed && res.entitlement) {
+        const claimedMonths = Number(String(res.order?.plan || '1m').replace('m', '')) || 1;
+        const claimSource = effectiveSource !== 'direct' ? effectiveSource : 'boot_sync';
+        trackVipOrderCompleted({
+          orderId: res.order?.orderId || getLastOrderId(),
+          plan: res.order?.plan || res.entitlement.plan,
+          months: claimedMonths,
+          channel: res.order?.channel,
+          verificationMethod: res.order?.verificationMethod || 'auto_activate',
+          autoActivated: true,
+          source: claimSource,
+        });
+        trackGaEvent('vip_code_activated', {
+          duration_months: claimedMonths,
+          source: claimSource,
+        });
+        void reportReferredVipActivation({
+          durationMonths: claimedMonths,
+          activationRef: res.order?.orderId || getLastOrderId() || 'auto_order',
+        });
+        onStateChange({
+          isActive: true,
+          isAdFree: true,
+          activatedAt: res.order?.autoActivatedAt || new Date().toISOString(),
+          expiryDate: res.entitlement.expiresAt,
+          durationMonths: claimedMonths,
+          code: 'VIP_PASS',
+          deviceId: localStorage.getItem('mrs_device_id') || ''
+        });
+      }
+    }).catch(() => {});
   }, [isOpen, onStateChange]);
 
   useEffect(() => {
@@ -427,16 +467,40 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
   };
 
   const handleCurrencyChange = (newTab: 'bd' | 'intl') => {
+    const nextChannel = normalizePaymentChannelForCurrency(newTab, paymentChannel);
     setCurrencyTab(newTab);
-    if (newTab === 'bd') {
-      if (paymentChannel !== 'binance' && paymentChannel !== 'nagad') {
-        setPaymentChannel('bkash');
-      }
-    } else {
-      if (paymentChannel !== 'skrill' && paymentChannel !== 'payoneer') {
-        setPaymentChannel('binance');
-      }
+    setPaymentChannel(nextChannel);
+    saveCheckoutPrefs({
+      currencyTab: newTab,
+      paymentChannel: nextChannel,
+      customerName,
+      email,
+      mobileOrWhatsapp,
+    });
+    setHasSavedQuickFill(true);
+  };
+
+  const handlePaymentChannelSelect = (channel: CheckoutPaymentChannel) => {
+    const nextChannel = normalizePaymentChannelForCurrency(currencyTab, channel);
+    setPaymentChannel(nextChannel);
+    saveCheckoutPrefs({
+      currencyTab,
+      paymentChannel: nextChannel,
+      customerName,
+      email,
+      mobileOrWhatsapp,
+    });
+    setHasSavedQuickFill(true);
+  };
+
+  const handleClearCheckoutPrefs = () => {
+    clearCheckoutPrefs();
+    setCustomerName('');
+    setMobileOrWhatsapp('');
+    if (!initialEmail?.trim()) {
+      setEmail('');
     }
+    setHasSavedQuickFill(false);
   };
 
   const PACKAGES = [
@@ -620,6 +684,14 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
 
       setOrderSuccess(successData);
       setVerificationStatus(order);
+      saveCheckoutPrefs({
+        currencyTab,
+        paymentChannel: mappedChannel,
+        customerName: customerName.trim(),
+        email: emailTrimmed,
+        mobileOrWhatsapp: phoneTrimmed,
+      });
+      setHasSavedQuickFill(true);
       trackGaEvent('vip_order_submitted', {
         months: selectedMonths,
         channel: paymentChannel,
@@ -1199,7 +1271,7 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                     <>
                       <button
                         type="button"
-                        onClick={() => setPaymentChannel('bkash')}
+                        onClick={() => handlePaymentChannelSelect('bkash')}
                         className={`p-2.5 rounded-lg transition-all flex items-center gap-2 cursor-pointer border text-left ${
                           paymentChannel === 'bkash'
                             ? 'bg-[#B832F5]/25 border-[#D875FF] text-white shadow-[0_0_12px_rgba(184,50,245,0.35)]'
@@ -1215,7 +1287,7 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
 
                       <button
                         type="button"
-                        onClick={() => setPaymentChannel('nagad')}
+                        onClick={() => handlePaymentChannelSelect('nagad')}
                         className={`p-2.5 rounded-lg transition-all flex items-center gap-2 cursor-pointer border text-left ${
                           paymentChannel === 'nagad'
                             ? 'bg-orange-500/25 border-orange-400 text-white shadow-[0_0_12px_rgba(249,115,22,0.35)]'
@@ -1231,7 +1303,7 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
 
                       <button
                         type="button"
-                        onClick={() => setPaymentChannel('binance')}
+                        onClick={() => handlePaymentChannelSelect('binance')}
                         className={`p-2.5 rounded-lg transition-all flex items-center gap-2 cursor-pointer border text-left col-span-2 sm:col-span-1 ${
                           paymentChannel === 'binance'
                             ? 'bg-amber-400/25 border-amber-400 text-white shadow-[0_0_12px_rgba(251,191,36,0.35)]'
@@ -1249,7 +1321,7 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                     <>
                       <button
                         type="button"
-                        onClick={() => setPaymentChannel('binance')}
+                        onClick={() => handlePaymentChannelSelect('binance')}
                         className={`p-2.5 rounded-lg transition-all flex items-center gap-2 cursor-pointer border text-left ${
                           paymentChannel === 'binance'
                             ? 'bg-amber-400/25 border-amber-400 text-white shadow-[0_0_12px_rgba(251,191,36,0.35)]'
@@ -1265,7 +1337,7 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
 
                       <button
                         type="button"
-                        onClick={() => setPaymentChannel('skrill')}
+                        onClick={() => handlePaymentChannelSelect('skrill')}
                         className={`p-2.5 rounded-lg transition-all flex items-center gap-2 cursor-pointer border text-left ${
                           paymentChannel === 'skrill'
                             ? 'bg-rose-500/25 border-rose-400 text-white shadow-[0_0_12px_rgba(244,63,94,0.35)]'
@@ -1281,7 +1353,7 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
 
                       <button
                         type="button"
-                        onClick={() => setPaymentChannel('payoneer')}
+                        onClick={() => handlePaymentChannelSelect('payoneer')}
                         className={`p-2.5 rounded-lg transition-all flex items-center gap-2 cursor-pointer border text-left col-span-2 sm:col-span-1 ${
                           paymentChannel === 'payoneer'
                             ? 'bg-orange-500/25 border-orange-400 text-white shadow-[0_0_12px_rgba(249,115,22,0.35)]'
@@ -1364,6 +1436,26 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                       <span className="text-amber-400 font-mono font-bold tabular-nums">({displayPrice})</span>
                     </span>
                   </div>
+
+                  {hasSavedQuickFill && (
+                    <div
+                      data-quick-fill-banner="1"
+                      className="px-3 py-2 rounded-lg bg-[#00D9FF]/10 border border-[#00D9FF]/30 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                    >
+                      <span className="text-[#7CEEFF] font-medium flex items-center gap-1.5">
+                        <Zap className="w-3.5 h-3.5 text-[#00D9FF] shrink-0" />
+                        <span>Quick-Fill active · Saved payment channel &amp; contact details ready</span>
+                      </span>
+                      <button
+                        type="button"
+                        data-clear-checkout-prefs="1"
+                        onClick={handleClearCheckoutPrefs}
+                        className="text-[10px] font-bold text-[#C9D1E0] hover:text-white underline cursor-pointer shrink-0"
+                      >
+                        Clear saved info
+                      </button>
+                    </div>
+                  )}
 
                   <div>
                     <label className="text-[11px] font-bold text-[#C9D1E0] block mb-1">
@@ -2241,72 +2333,117 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                         </div>
                       </div>
 
-                      {!redeemResult.success && (errMeta?.showPackagesCta || errMeta?.showSupportCta || errMeta?.suggestedAction === 'retry') && (
-                        <div className="pt-1 pl-6 flex flex-wrap gap-2">
-                          {errMeta.suggestedAction === 'manage_devices' && onOpenAccountDevices && (
-                            <button
-                              type="button"
-                              onClick={onOpenAccountDevices}
-                              className="min-h-[34px] px-3 py-1 rounded-lg bg-[#00D9FF]/20 hover:bg-[#00D9FF]/30 border border-[#00D9FF]/45 text-[#7CEEFF] text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                      {!redeemResult.success && (errMeta?.showPackagesCta || errMeta?.showSupportCta || errMeta?.suggestedAction === 'retry' || errMeta?.suggestedAction === 'manage_devices' || redeemResult.activationStatus === 'device_limit') && (
+                        <div className="pt-1 pl-6 space-y-2.5">
+                          {(errMeta?.suggestedAction === 'manage_devices' || redeemResult.activationStatus === 'device_limit') && (
+                            <div
+                              data-family-dual-screen-upgrade="1"
+                              className="p-2.5 rounded-lg bg-[#080F24] border border-amber-400/35 space-y-2"
                             >
-                              <ShieldCheck className="w-3 h-3 shrink-0" />
-                              <span>Manage Linked Devices</span>
-                              <ArrowRight className="w-3 h-3 shrink-0" />
-                            </button>
+                              <div className="flex items-start justify-between gap-2 flex-wrap">
+                                <div className="space-y-0.5">
+                                  <p className="text-[11px] font-black text-amber-200 flex items-center gap-1.5">
+                                    <Tv className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                                    <span>Family Dual-Screen Upgrade</span>
+                                  </p>
+                                  <p className="text-[11px] text-[#C9D1E0] leading-snug">
+                                    Keep this pass on your main 2 screens and add an extra 2-device pass for household TVs or phones:
+                                  </p>
+                                </div>
+                              </div>
+                              <div className="flex flex-wrap gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedMonths(6);
+                                    if (redeemEmail.trim() && !email.trim()) {
+                                      setEmail(redeemEmail.trim());
+                                    }
+                                    trackGaEvent('family_dual_screen_upgrade_click', {
+                                      months: 6,
+                                      source: effectiveSource,
+                                    });
+                                    setRedeemResult(null);
+                                    handleSelectTab('packages');
+                                  }}
+                                  className="min-h-[34px] px-3 py-1 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/45 text-amber-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Crown className="w-3 h-3 shrink-0" />
+                                  <span>Upgrade 6M VIP · Save 50 TK</span>
+                                  <ArrowRight className="w-3 h-3 shrink-0" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedMonths(12);
+                                    if (redeemEmail.trim() && !email.trim()) {
+                                      setEmail(redeemEmail.trim());
+                                    }
+                                    trackGaEvent('family_dual_screen_upgrade_click', {
+                                      months: 12,
+                                      source: effectiveSource,
+                                    });
+                                    setRedeemResult(null);
+                                    handleSelectTab('packages');
+                                  }}
+                                  className="min-h-[34px] px-3 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/45 text-emerald-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Sparkles className="w-3 h-3 shrink-0" />
+                                  <span>Add 12M (-100 TK)</span>
+                                  <ArrowRight className="w-3 h-3 shrink-0" />
+                                </button>
+                              </div>
+                            </div>
                           )}
-                          {errMeta.suggestedAction === 'manage_devices' && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedMonths(6);
-                                if (redeemEmail.trim() && !email.trim()) {
-                                  setEmail(redeemEmail.trim());
-                                }
-                                setRedeemResult(null);
-                                handleSelectTab('packages');
-                              }}
-                              className="min-h-[34px] px-3 py-1 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
-                            >
-                              <Crown className="w-3 h-3 shrink-0" />
-                              <span>Upgrade 6M VIP · Save 50 TK</span>
-                              <ArrowRight className="w-3 h-3 shrink-0" />
-                            </button>
-                          )}
-                          {errMeta.showPackagesCta && (
-                            <button
-                              type="button"
-                              onClick={() => handleSelectTab('packages')}
-                              className="min-h-[34px] px-3 py-1 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
-                            >
-                              <Sparkles className="w-3 h-3 shrink-0" />
-                              <span>Get a New VIP Pass</span>
-                              <ArrowRight className="w-3 h-3 shrink-0" />
-                            </button>
-                          )}
-                          {errMeta.showSupportCta && (
-                            <a
-                              href={supportWaHref}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="min-h-[34px] px-3 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-[11px] font-bold inline-flex items-center gap-1"
-                            >
-                              <MessageCircle className="w-3 h-3 shrink-0" />
-                              <span>WhatsApp Support</span>
-                              <ExternalLink className="w-3 h-3 shrink-0" />
-                            </a>
-                          )}
-                          {errMeta.suggestedAction === 'retry' && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setRedeemResult(null);
-                                redeemCodeInputRef.current?.focus();
-                              }}
-                              className="min-h-[34px] px-3 py-1 rounded-lg bg-white/10 hover:bg-white/15 border border-white/20 text-white text-[11px] font-bold cursor-pointer"
-                            >
-                              Try Again
-                            </button>
-                          )}
+
+                          <div className="flex flex-wrap gap-2">
+                            {errMeta?.suggestedAction === 'manage_devices' && onOpenAccountDevices && (
+                              <button
+                                type="button"
+                                onClick={onOpenAccountDevices}
+                                className="min-h-[34px] px-3 py-1 rounded-lg bg-[#00D9FF]/20 hover:bg-[#00D9FF]/30 border border-[#00D9FF]/45 text-[#7CEEFF] text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                              >
+                                <ShieldCheck className="w-3 h-3 shrink-0" />
+                                <span>Manage Linked Devices</span>
+                                <ArrowRight className="w-3 h-3 shrink-0" />
+                              </button>
+                            )}
+                            {errMeta?.showPackagesCta && (
+                              <button
+                                type="button"
+                                onClick={() => handleSelectTab('packages')}
+                                className="min-h-[34px] px-3 py-1 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                              >
+                                <Sparkles className="w-3 h-3 shrink-0" />
+                                <span>Get a New VIP Pass</span>
+                                <ArrowRight className="w-3 h-3 shrink-0" />
+                              </button>
+                            )}
+                            {errMeta?.showSupportCta && (
+                              <a
+                                href={supportWaHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="min-h-[34px] px-3 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-[11px] font-bold inline-flex items-center gap-1"
+                              >
+                                <MessageCircle className="w-3 h-3 shrink-0" />
+                                <span>WhatsApp Support</span>
+                                <ExternalLink className="w-3 h-3 shrink-0" />
+                              </a>
+                            )}
+                            {errMeta?.suggestedAction === 'retry' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRedeemResult(null);
+                                  redeemCodeInputRef.current?.focus();
+                                }}
+                                className="min-h-[34px] px-3 py-1 rounded-lg bg-white/10 hover:bg-white/15 border border-white/20 text-white text-[11px] font-bold cursor-pointer"
+                              >
+                                Try Again
+                              </button>
+                            )}
+                          </div>
                         </div>
                       )}
                     </div>

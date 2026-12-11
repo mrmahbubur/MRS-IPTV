@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import {
   ShieldCheck, Key, RefreshCw, CheckCircle2, Mail, Database,
   Cpu, Search, Download, Plus, RotateCcw, Ban, Eye, Activity,
-  ArrowLeft, Lock, Unlock, Wallet, Server, HardDrive, X, Megaphone
+  ArrowLeft, Lock, Unlock, Wallet, Server, HardDrive, X, Megaphone, Trophy
 } from 'lucide-react';
 import { auth, signInWithGoogle, logOut } from '../lib/firebase';
 import { onAuthStateChanged, User } from 'firebase/auth';
@@ -763,6 +763,37 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
     }
   };
 
+  const handleQueueTournamentEarlyBird = async () => {
+    try {
+      setMailBusy(true);
+      const res = await adminFetch('/api/admin/tournament-reminders/queue', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tournamentName: 'Tournament Finals & Knockout Week',
+          windowDays: 30,
+          cooldownDays: 14,
+          maxRecipients: 50,
+          flushNow: true,
+        }),
+      });
+      const data = await res.json();
+      if (data.mail) setMailHealth(data.mail);
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error?.message || 'Tournament reminder queue failed');
+      }
+      showBanner(
+        'ok',
+        `Tournament Early-Bird: ${data.queuedCount || 0} email(s) queued (${data.skippedCooldownCount || 0} in 14d cooldown), ${data.sent || 0} sent.`
+      );
+      await loadAllDashboardData();
+    } catch (e: any) {
+      showBanner('err', e?.message || 'Failed to queue tournament early-bird emails');
+    } finally {
+      setMailBusy(false);
+    }
+  };
+
   if (!isAuthenticated) {
     return (
       <div className="flex-1 min-h-screen bg-[#050816] text-white flex flex-col items-center justify-center p-4 sm:p-6">
@@ -1487,6 +1518,16 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
               >
                 <Mail className="w-3.5 h-3.5 text-[#38BDF8]" />
                 <span>Send via Gmail API</span>
+              </button>
+              <button
+                type="button"
+                data-tournament-early-bird-trigger="1"
+                disabled={mailBusy}
+                onClick={handleQueueTournamentEarlyBird}
+                className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/50 text-amber-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Trophy className="w-3.5 h-3.5 text-amber-300" />
+                <span>Send Tournament Early-Bird</span>
               </button>
             </div>
           </div>

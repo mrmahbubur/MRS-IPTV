@@ -648,7 +648,7 @@ export function triggerDelayedActivations() {
 
   let remindersQueued = 0;
   try {
-    remindersQueued = queueExpiryReminderEmails(24);
+    remindersQueued = queueExpiryReminderEmails(48);
   } catch (err) {
     console.error('[ExpiryReminder] Error queuing renewal reminders:', err?.message || err);
   }

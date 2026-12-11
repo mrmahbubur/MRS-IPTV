@@ -385,6 +385,14 @@ export function parseVipDeepLink(search = '', hash = '', pathname = ''): VipDeep
     // Extract path-based segments from either hash (#vip-redeem/CODE, #redeem/CODE) or pathname (/redeem/CODE)
     const inspectRoute = (routeStr: string, originalCaseStr: string) => {
       if (!routeStr) return;
+      const pkgMonthsMatch = routeStr.match(/^vip[-/]?(1|2|6|12)m$/i);
+      if (pkgMonthsMatch && pkgMonthsMatch[1]) {
+        const parsedMonths = Number(pkgMonthsMatch[1]) as 1 | 2 | 6 | 12;
+        result.shouldOpen = true;
+        if (!rawVipTab && !result.code) result.tab = 'packages';
+        if (!result.months) result.months = parsedMonths;
+        return;
+      }
       if (
         routeStr === 'vip' ||
         routeStr === 'vip-packages' ||

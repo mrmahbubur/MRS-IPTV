@@ -26,7 +26,7 @@ import {
   formatApiError,
 } from './mrs-iptv-backend/src/redeem.js';
 import { ingestSms, ingestEmail, pollBinance, addLedger, addManualLedger, listLedger } from './mrs-iptv-backend/src/ledger.js';
-import { processOutbox, requeueEmail, getMailHealth, verifySmtpConnection } from './mrs-iptv-backend/src/mailer.js';
+import { processOutbox, requeueEmail, getMailHealth, verifySmtpConnection, queueTournamentEarlyBirdEmails } from './mrs-iptv-backend/src/mailer.js';
 import { issueCheckoutChallenge, verifyCheckoutSubmission } from './mrs-iptv-backend/src/checkoutShield.js';
 import { generateCodes, ensureStock, stock } from './mrs-iptv-backend/src/codes.js';
 import { createInternalRouter } from './mrs-iptv-backend/src/internal.js';
@@ -598,6 +598,35 @@ export function createPaymentRouter(options: { channelLookup?: (targetUrl: strin
     run("UPDATE email_outbox SET status='queued', next_attempt_at=? WHERE status='failed'", nowIso());
     const sent = await processOutbox();
     res.json({ ok: true, sent, mail: getMailHealth() });
+  }));
+
+  admin.post('/tournament-reminders/queue', wrap(async (req: Request, res: Response) => {
+    const tournamentName = String(req.body?.tournamentName || 'Championship Finals').trim().slice(0, 80) || 'Championship Finals';
+    const windowDays = Math.min(90, Math.max(1, Number(req.body?.windowDays) || 30));
+    const cooldownDays = Math.min(60, Math.max(1, Number(req.body?.cooldownDays) || 14));
+    const maxRecipients = Math.min(200, Math.max(1, Number(req.body?.maxRecipients) || 50));
+    const dryRun = Boolean(req.body?.dryRun);
+    const flushNow = req.body?.flushNow !== false;
+
+    const result = queueTournamentEarlyBirdEmails({
+      tournamentName,
+      windowDays,
+      cooldownDays,
+      maxRecipients,
+      dryRun,
+    });
+
+    let sent = 0;
+    if (!dryRun && flushNow && result.queuedCount > 0) {
+      sent = await processOutbox();
+    }
+
+    res.json({
+      ok: true,
+      ...result,
+      sent,
+      mail: getMailHealth(),
+    });
   }));
 
   admin.post('/auto-activate/run', (_req: Request, res: Response) => {

@@ -677,6 +677,183 @@ test('16. 48-hour VIP renewal window surfaces 1-click shortcuts in TopHeader and
   assert.ok(premiumSrc.includes('reportReferredVipActivation'));
 });
 
+test('17. Family Dual-Screen Upgrade prompt renders on device_limit and parseVipDeepLink handles #vip-6m and #vip-12m', async () => {
+  const { parseVipDeepLink } = await import('../src/lib/codes.ts');
+
+  const link6m = parseVipDeepLink('', '#vip-6m', '/');
+  assert.equal(link6m.shouldOpen, true);
+  assert.equal(link6m.tab, 'packages');
+  assert.equal(link6m.months, 6);
+
+  const link12mWithEmail = parseVipDeepLink('?vipTab=packages&months=12&email=fan@example.com', '#vip-12m', '/');
+  assert.equal(link12mWithEmail.shouldOpen, true);
+  assert.equal(link12mWithEmail.tab, 'packages');
+  assert.equal(link12mWithEmail.months, 12);
+  assert.equal(link12mWithEmail.email, 'fan@example.com');
+
+  const premiumSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'PremiumModal.tsx'), 'utf8');
+  assert.ok(premiumSrc.includes('data-family-dual-screen-upgrade="1"'));
+  assert.ok(premiumSrc.includes('Family Dual-Screen Upgrade'));
+  assert.ok(premiumSrc.includes('Upgrade 6M VIP · Save 50 TK'));
+  assert.ok(premiumSrc.includes('Add 12M (-100 TK)'));
+  assert.ok(premiumSrc.includes('family_dual_screen_upgrade_click'));
+});
+
+test('18. Tournament-week early-bird email reminders target expired VIPs, skip active VIPs, deduplicate within 14d, and wire admin/cron routes', async () => {
+  const { run, all } = await import('../server/mrs-iptv-backend/src/db.js');
+  const {
+    renderTournamentEarlyBirdEmail,
+    queueTournamentEarlyBirdEmails,
+  } = await import('../server/mrs-iptv-backend/src/mailer.js');
+
+  const tag = `t18_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const expiredEmail = `${tag}_expired@example.com`;
+  const activeEmail = `${tag}_active@example.com`;
+  const expiredUserId = `usr_${tag}_exp`;
+  const activeUserId = `usr_${tag}_act`;
+
+  const mailContent = renderTournamentEarlyBirdEmail({
+    email: expiredEmail,
+    tournamentName: 'BPL Cricket Finals',
+    previousPlanLabel: 'VIP Pass (6 Months)',
+    siteUrl: 'https://mrstv.app',
+  });
+  assert.ok(mailContent.renew6mUrl.includes('#vip-6m'));
+  assert.ok(mailContent.text.includes('https://mrstv.app/#vip-6m'));
+  assert.ok(mailContent.html.includes(encodeURIComponent(expiredEmail)));
+
+  const nowMs = Date.now();
+  const createdIso = new Date(nowMs - 40 * 86_400_000).toISOString();
+  const expiredEndIso = new Date(nowMs - 5 * 86_400_000).toISOString();
+  const activeEndIso = new Date(nowMs + 10 * 86_400_000).toISOString();
+
+  try {
+    run(`INSERT INTO users(id, email, role, status, created_at) VALUES (?, ?, 'customer', 'active', ?)`, expiredUserId, expiredEmail, createdIso);
+    run(`INSERT INTO users(id, email, role, status, created_at) VALUES (?, ?, 'customer', 'active', ?)`, activeUserId, activeEmail, createdIso);
+
+    run(
+      `INSERT INTO entitlements(user_id, order_id, code_id, plan, active, device_limit, starts_at, ends_at, created_at)
+       VALUES (?, 0, NULL, '6m', 0, 2, ?, ?, ?)`,
+      expiredUserId,
+      createdIso,
+      expiredEndIso,
+      createdIso
+    );
+    run(
+      `INSERT INTO entitlements(user_id, order_id, code_id, plan, active, device_limit, starts_at, ends_at, created_at)
+       VALUES (?, 0, NULL, '12m', 1, 2, ?, ?, ?)`,
+      activeUserId,
+      createdIso,
+      activeEndIso,
+      createdIso
+    );
+
+    const firstPass = queueTournamentEarlyBirdEmails({
+      tournamentName: 'BPL Cricket Finals',
+      windowDays: 30,
+      cooldownDays: 14,
+      maxRecipients: 200,
+    });
+    assert.ok(firstPass.recipients.includes(expiredEmail));
+    assert.ok(!firstPass.recipients.includes(activeEmail));
+
+    const outboxRows = all(
+      `SELECT id, to_email, mail_kind, text_body FROM email_outbox WHERE to_email IN (?, ?)`,
+      expiredEmail,
+      activeEmail
+    );
+    assert.equal(outboxRows.length, 1);
+    assert.equal(outboxRows[0].to_email, expiredEmail);
+    assert.equal(outboxRows[0].mail_kind, 'tournament_early_bird');
+    assert.ok(outboxRows[0].text_body.includes('#vip-6m'));
+
+    // Second pass within 14 days must skip the recently emailed user
+    const secondPass = queueTournamentEarlyBirdEmails({
+      tournamentName: 'BPL Cricket Finals',
+      windowDays: 30,
+      cooldownDays: 14,
+      maxRecipients: 200,
+    });
+    assert.ok(!secondPass.recipients.includes(expiredEmail));
+    assert.ok(secondPass.skippedCooldownCount >= 1);
+  } finally {
+    run(`DELETE FROM email_outbox WHERE to_email IN (?, ?)`, expiredEmail, activeEmail);
+    run(`DELETE FROM audit_log WHERE detail LIKE ? OR detail LIKE ?`, `%${expiredUserId}%`, `%${activeUserId}%`);
+    run(`DELETE FROM entitlements WHERE user_id IN (?, ?)`, expiredUserId, activeUserId);
+    run(`DELETE FROM users WHERE id IN (?, ?)`, expiredUserId, activeUserId);
+  }
+
+  const paymentRouterSrc = fs.readFileSync(path.join(process.cwd(), 'server', 'paymentRouter.ts'), 'utf8');
+  assert.ok(paymentRouterSrc.includes('/tournament-reminders/queue'));
+
+  const serverSrc = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8');
+  assert.ok(serverSrc.includes('queueTournamentEarlyBirdEmails'));
+
+  const adminSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'AdminDashboardView.tsx'), 'utf8');
+  assert.ok(adminSrc.includes('data-tournament-early-bird-trigger="1"'));
+  assert.ok(adminSrc.includes('/api/admin/tournament-reminders/queue'));
+});
+
+test('19. Regional payment quick-fill persists non-sensitive preferences, excludes TrxID/screenshots, and clears cleanly', async () => {
+  const {
+    CHECKOUT_PREFS_STORAGE_KEY,
+    loadCheckoutPrefs,
+    saveCheckoutPrefs,
+    clearCheckoutPrefs,
+    normalizePaymentChannelForCurrency,
+  } = await import('../src/lib/checkoutPrefs.ts');
+
+  const backing = new Map<string, string>();
+  const mockStorage: Storage = {
+    get length() { return backing.size; },
+    clear() { backing.clear(); },
+    getItem(k: string) { return backing.get(k) ?? null; },
+    key(i: number) { return Array.from(backing.keys())[i] ?? null; },
+    removeItem(k: string) { backing.delete(k); },
+    setItem(k: string, v: string) { backing.set(k, String(v)); },
+  };
+
+  assert.equal(normalizePaymentChannelForCurrency('bd', 'skrill'), 'bkash');
+  assert.equal(normalizePaymentChannelForCurrency('intl', 'nagad'), 'binance');
+  assert.equal(normalizePaymentChannelForCurrency('intl', 'payoneer'), 'payoneer');
+
+  const saved = saveCheckoutPrefs(
+    {
+      currencyTab: 'bd',
+      paymentChannel: 'nagad',
+      customerName: 'Tariq Hasan',
+      email: 'tariq@example.com',
+      mobileOrWhatsapp: '+8801711223344',
+      // Simulate accidental sensitive fields that must never be stored
+      ...({ transactionId: 'SECRET_TRX_999', screenshotImage: 'data:image/png;base64,ABC' } as any),
+    },
+    mockStorage
+  );
+  assert.ok(saved);
+  const rawStored = backing.get(CHECKOUT_PREFS_STORAGE_KEY) || '';
+  assert.ok(!rawStored.includes('SECRET_TRX_999'));
+  assert.ok(!rawStored.includes('screenshotImage'));
+
+  const loaded = loadCheckoutPrefs(mockStorage);
+  assert.ok(loaded);
+  assert.equal(loaded?.currencyTab, 'bd');
+  assert.equal(loaded?.paymentChannel, 'nagad');
+  assert.equal(loaded?.customerName, 'Tariq Hasan');
+  assert.equal(loaded?.email, 'tariq@example.com');
+  assert.equal(loaded?.mobileOrWhatsapp, '+8801711223344');
+
+  clearCheckoutPrefs(mockStorage);
+  assert.equal(loadCheckoutPrefs(mockStorage), null);
+
+  const premiumSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'PremiumModal.tsx'), 'utf8');
+  assert.ok(premiumSrc.includes('data-quick-fill-banner="1"'));
+  assert.ok(premiumSrc.includes('data-clear-checkout-prefs="1"'));
+  assert.ok(premiumSrc.includes('loadCheckoutPrefs'));
+  assert.ok(premiumSrc.includes('saveCheckoutPrefs'));
+  assert.ok(premiumSrc.includes('clearCheckoutPrefs'));
+});
+
+
 
 
 

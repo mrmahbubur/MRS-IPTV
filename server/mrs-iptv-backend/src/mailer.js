@@ -45,6 +45,7 @@ export function buildVipRedeemDeepLink({
   email = '',
   tab = 'redeem',
   months,
+  hash = '',
 } = {}) {
   const base = String(siteUrl || 'https://mrstv.app').replace(/\/+$/, '');
   const params = new URLSearchParams();
@@ -58,7 +59,8 @@ export function buildVipRedeemDeepLink({
   if (months && [1, 2, 6, 12].includes(Number(months))) {
     params.set('months', String(Number(months)));
   }
-  return `${base}/?${params.toString()}`;
+  const cleanHash = String(hash || '').replace(/^#/, '').trim();
+  return `${base}/?${params.toString()}${cleanHash ? `#${cleanHash}` : ''}`;
 }
 
 export function buildVipSupportWhatsAppLink({
@@ -337,6 +339,80 @@ export function renderExpiryReminderEmail({ entitlement, email, code = '' }) {
   return { subject, text, html };
 }
 
+export function renderTournamentEarlyBirdEmail({
+  email = '',
+  tournamentName = 'Championship Finals',
+  previousPlanLabel = 'VIP Pass',
+  siteUrl = config.brand.siteUrl,
+} = {}) {
+  const { name, supportWhatsApp } = config.brand;
+  const cleanTournament = String(tournamentName || 'Championship Finals').trim();
+  const base = String(siteUrl || 'https://mrstv.app').replace(/\/+$/, '');
+  const renew6mUrl = buildVipRedeemDeepLink({
+    siteUrl: base,
+    tab: 'packages',
+    months: 6,
+    email,
+    hash: 'vip-6m',
+  });
+  const renew12mUrl = buildVipRedeemDeepLink({
+    siteUrl: base,
+    tab: 'packages',
+    months: 12,
+    email,
+    hash: 'vip-12m',
+  });
+  const directAnchorUrl = `${base}/#vip-6m`;
+  const waSupportUrl = buildVipSupportWhatsAppLink({
+    whatsapp: supportWhatsApp,
+    planLabel: '6 Months (Save 50 TK)',
+    email,
+  });
+
+  const subject = `${cleanTournament} Early-Bird VIP Offer — 1-Click Ad-Free Renewal (${name})`;
+
+  const text = [
+    `Hello,`,
+    `${cleanTournament} coverage is live on ${name}!`,
+    ``,
+    `As a returning ${previousPlanLabel} subscriber (${email}), lock in zero ads, zero pre-roll delays, and instant priority sports feeds before kickoff:`,
+    `- 6 Months VIP (Save 50 TK): ${renew6mUrl}`,
+    `- 12 Months VIP (Save 100 TK): ${renew12mUrl}`,
+    `Direct Shortcut: ${directAnchorUrl}`,
+    ``,
+    `Your email is pre-filled so checkout takes under 20 seconds.`,
+    `Need quick help renewing via WhatsApp? ${waSupportUrl}`,
+    `– ${name} (TV NETWORK)`,
+  ].join('\n');
+
+  const html = `<!doctype html><html><body style="margin:0;background:#050816;padding:24px;font-family:Segoe UI,Roboto,Arial,sans-serif;color:#e6ecff">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center">
+<table role="presentation" width="560" cellpadding="0" cellspacing="0" style="max-width:560px;background:#0b1226;border:1px solid #F5B301;border-radius:14px">
+<tr><td style="padding:24px 28px 10px">
+  <div style="font-size:11px;font-weight:800;letter-spacing:1.5px;color:#38bdf8;text-transform:uppercase">${esc(cleanTournament)} · Early-Bird Pass</div>
+  <div style="font-size:20px;font-weight:800;letter-spacing:0.5px;margin-top:4px">${esc(name)} <span style="color:#F5B301">VIP COMEBACK</span></div>
+  <div style="color:#94a3b8;font-size:13px;margin-top:4px">Zero ads &amp; priority live sports feeds for ${esc(cleanTournament)}</div>
+</td></tr>
+<tr><td style="padding:12px 28px;font-size:14px;line-height:1.6;color:#cbd5e1">
+  <p style="margin:0 0 12px">Your previous <b style="color:#ffffff">${esc(previousPlanLabel)}</b> recently ended. Renew before the big matches start with your email (<b style="color:#ffffff">${esc(email)}</b>) already pre-filled:</p>
+  <div style="background:#050816;border:1px solid #1b2a4d;border-radius:10px;padding:12px 16px;margin:0 0 16px">
+    <div style="color:#34d399;font-size:13px;font-weight:700">• 6 Months VIP — 610 TK / $6 (Save 50 TK)</div>
+    <div style="color:#F5B301;font-size:13px;font-weight:700;margin-top:4px">• 12 Months VIP — 1220 TK / $12 (Save 100 TK)</div>
+  </div>
+  <div style="text-align:center;margin:16px 0">
+    <a href="${esc(renew6mUrl)}" style="display:inline-block;background:#F5B301;color:#050816;font-weight:800;font-size:13px;text-decoration:none;padding:12px 22px;border-radius:10px;margin:0 6px 8px">Renew 6M · Save 50 TK →</a>
+    <a href="${esc(renew12mUrl)}" style="display:inline-block;background:#1e293b;color:#38bdf8;border:1px solid #38bdf8;font-weight:700;font-size:12px;text-decoration:none;padding:11px 16px;border-radius:10px;margin:0 6px 8px">12M Season · Save 100 TK</a>
+  </div>
+  <div style="text-align:center;font-size:11px;color:#8fa3d1">Quick bookmark: <a href="${esc(directAnchorUrl)}" style="color:#38bdf8;text-decoration:none">${esc(directAnchorUrl)}</a></div>
+</td></tr>
+<tr><td style="padding:14px 28px 22px;font-size:12px;color:#8fa3d1;border-top:1px solid #1b2a4d">
+  Need help? <a href="${esc(waSupportUrl)}" style="color:#34d399;text-decoration:none">WhatsApp Support (${esc(supportWhatsApp)})</a> · <a href="${esc(base)}" style="color:#38bdf8;text-decoration:none">${esc(base.replace(/^https?:\/\//, ''))}</a>
+</td></tr>
+</table></td></tr></table></body></html>`;
+
+  return { subject, text, html, renew6mUrl, renew12mUrl, directAnchorUrl };
+}
+
 export function renderSubmissionCopyEmail({ order, recipientRole = 'customer' }) {
   const plan = PLANS[order.plan];
   const channel = CHANNELS[order.channel];
@@ -502,12 +578,12 @@ export function queueAutoActivatedEmail(order, code, expiresAt) {
 }
 
 /**
- * Queues a one-time expiry reminder email (within 24h by default) with a pre-filled 1-click renewal URL.
+ * Queues a one-time expiry reminder email (within 48h by default) with a pre-filled 1-click renewal URL.
  */
-export function queueExpiryReminderEmails(windowHours = 24) {
+export function queueExpiryReminderEmails(windowHours = 48) {
   const nowMs = Date.now();
   const now = new Date(nowMs).toISOString();
-  const cutoff = new Date(nowMs + Math.max(1, Number(windowHours || 24)) * 3600_000).toISOString();
+  const cutoff = new Date(nowMs + Math.max(1, Number(windowHours || 48)) * 3600_000).toISOString();
   const expiring = all(
     `SELECT e.*, u.email AS user_email, c.code AS code_text
      FROM entitlements e
@@ -563,6 +639,137 @@ export function queueExpiryReminderEmails(windowHours = 24) {
     queuedCount++;
   }
   return queuedCount;
+}
+
+/**
+ * Queues tournament-week early-bird renewal emails for recently expired paid VIP subscribers
+ * (no currently active entitlement, expired within windowDays, deduplicated per cooldownDays).
+ */
+export function queueTournamentEarlyBirdEmails({
+  tournamentName = 'Championship Finals',
+  windowDays = 30,
+  cooldownDays = 14,
+  maxRecipients = 50,
+  dryRun = false,
+} = {}) {
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
+  const safeWindowDays = Math.min(90, Math.max(1, Number(windowDays) || 30));
+  const safeCooldownDays = Math.min(60, Math.max(1, Number(cooldownDays) || 14));
+  const safeMax = Math.min(200, Math.max(1, Number(maxRecipients) || 50));
+
+  const expiredSince = new Date(nowMs - safeWindowDays * 86_400_000).toISOString();
+  const cooldownSince = new Date(nowMs - safeCooldownDays * 86_400_000).toISOString();
+  const cleanTournament = String(tournamentName || 'Championship Finals').trim().slice(0, 80);
+
+  const candidates = all(
+    `SELECT u.id AS user_id,
+            u.email AS user_email,
+            MAX(e.ends_at) AS last_ended_at,
+            (
+              SELECT e2.plan
+              FROM entitlements e2
+              WHERE e2.user_id = u.id
+              ORDER BY e2.ends_at DESC, e2.id DESC
+              LIMIT 1
+            ) AS last_plan,
+            (
+              SELECT e3.order_id
+              FROM entitlements e3
+              WHERE e3.user_id = u.id
+              ORDER BY e3.ends_at DESC, e3.id DESC
+              LIMIT 1
+            ) AS last_order_id
+     FROM users u
+     JOIN entitlements e ON e.user_id = u.id
+     WHERE u.status = 'active'
+       AND NOT EXISTS (
+         SELECT 1
+         FROM entitlements ea
+         WHERE ea.user_id = u.id
+           AND ea.active = 1
+           AND ea.ends_at > ?
+       )
+     GROUP BY u.id, u.email
+     HAVING MAX(e.ends_at) <= ? AND MAX(e.ends_at) >= ?
+     ORDER BY last_ended_at DESC
+     LIMIT ?`,
+    now,
+    now,
+    expiredSince,
+    safeMax * 2
+  );
+
+  let queuedCount = 0;
+  let eligibleCount = 0;
+  let skippedCooldownCount = 0;
+  const recipients = [];
+
+  for (const row of candidates) {
+    if (queuedCount >= safeMax) break;
+    const recipient = String(row.user_email || '').trim().toLowerCase();
+    if (!recipient || !recipient.includes('@')) continue;
+
+    const alreadySentRecently = get(
+      `SELECT id FROM audit_log
+       WHERE action = 'tournament_early_bird_queued'
+         AND at >= ?
+         AND (detail LIKE ? OR detail LIKE ?)
+       LIMIT 1`,
+      cooldownSince,
+      `%"email":"${recipient}"%`,
+      `%"userId":"${String(row.user_id)}"%`
+    );
+    if (alreadySentRecently) {
+      skippedCooldownCount++;
+      continue;
+    }
+
+    eligibleCount++;
+    const prevPlanObj = PLANS[row.last_plan] || null;
+    const previousPlanLabel = prevPlanObj ? `VIP Pass (${prevPlanObj.label})` : 'VIP Pass';
+
+    if (!dryRun) {
+      const { subject, text, html } = renderTournamentEarlyBirdEmail({
+        email: recipient,
+        tournamentName: cleanTournament,
+        previousPlanLabel,
+      });
+
+      tx(() => {
+        run(
+          `INSERT INTO email_outbox(order_id, to_email, mail_kind, attachment_path, subject, text_body, html_body, status, next_attempt_at, created_at)
+           VALUES (?,?, 'tournament_early_bird', NULL, ?, ?, ?, 'queued', ?, ?)`,
+          row.last_order_id || 0,
+          recipient,
+          subject,
+          text,
+          html,
+          nowIso(),
+          nowIso()
+        );
+        audit('system', 'tournament_early_bird_queued', row.last_order_id || null, {
+          userId: row.user_id,
+          email: recipient,
+          tournamentName: cleanTournament,
+          lastPlan: row.last_plan || null,
+          lastEndedAt: row.last_ended_at,
+        });
+      });
+    }
+
+    queuedCount++;
+    recipients.push(recipient);
+  }
+
+  return {
+    queuedCount,
+    eligibleCount,
+    skippedCooldownCount,
+    tournamentName: cleanTournament,
+    dryRun: Boolean(dryRun),
+    recipients,
+  };
 }
 
 let chain = Promise.resolve();
@@ -626,7 +833,7 @@ async function deliverDue() {
           } else {
             run("UPDATE orders SET copy_email_status=COALESCE(copy_email_status, 'sent') WHERE id=?", m.order_id);
           }
-        } else {
+        } else if (m.order_id > 0) {
           run("UPDATE orders SET email_status='sent' WHERE id=?", m.order_id);
         }
         sent++;
