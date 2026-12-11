@@ -315,4 +315,41 @@ export function getRegionalTournamentHighlight(
   };
 }
 
+const SPORTS_SWITCH_COUNT_KEY = 'mrs_sports_channel_switches';
+
+export function getSportsChannelSwitchCount(): number {
+  if (typeof window === 'undefined') return 0;
+  try {
+    const raw = window.sessionStorage.getItem(SPORTS_SWITCH_COUNT_KEY);
+    const parsed = raw ? Number.parseInt(raw, 10) : 0;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function recordSportsChannelSwitch(channel?: Partial<Channel> | null): number {
+  if (typeof window === 'undefined') return 0;
+  if (channel && !isMajorMatchChannel(channel)) {
+    return getSportsChannelSwitchCount();
+  }
+  try {
+    const next = Math.min(999, getSportsChannelSwitchCount() + 1);
+    window.sessionStorage.setItem(SPORTS_SWITCH_COUNT_KEY, String(next));
+    return next;
+  } catch {
+    return 0;
+  }
+}
+
+export function shouldRecommendSeasonalBundle(
+  channels: Channel[] | null | undefined,
+  switchCount = 0
+): boolean {
+  const highlight = getRegionalTournamentHighlight(channels);
+  if (!highlight) return false;
+  return Boolean(highlight.isMajorFinal || switchCount >= 3);
+}
+
+
 

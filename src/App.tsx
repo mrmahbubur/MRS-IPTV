@@ -74,9 +74,12 @@ import {
   canPromptRewardedVipOnEvent,
   clearRewardChannelSwitchCount,
   getRewardChannelSwitchCount,
+  getSportsChannelSwitchCount,
   getSportsMatchTeaser,
+  isMajorMatchChannel,
   isVipChannel,
   recordRewardChannelSwitch,
+  recordSportsChannelSwitch,
 } from './lib/channelVip';
 
 const DEFAULT_APP_TITLE = 'Watch Live Sports & TV Channels Online Free | M R S IPTV';
@@ -187,6 +190,7 @@ export default function App() {
   const [accountInitialTab, setAccountInitialTab] = useState<'account' | 'support'>('account');
   const [isLegalModalOpen, setIsLegalModalOpen] = useState(false);
   const [legalInitialTab, setLegalInitialTab] = useState<'terms' | 'dmca' | 'vip' | 'refund' | 'privacy' | 'security' | 'about'>('terms');
+  const [sportsSwitchCount, setSportsSwitchCount] = useState<number>(() => getSportsChannelSwitchCount());
 
   const handleOpenAccountModal = useCallback((tab: 'account' | 'support' = 'account') => {
     setAccountInitialTab(tab);
@@ -1216,6 +1220,10 @@ export default function App() {
       if (userTier === 'reward' && wasAlreadyPlaying) {
         recordRewardChannelSwitch();
       }
+      // Track frequent free sports channel switches for knockout/seasonal bundle recommendations
+      if (isFreeMode && !isVipActive && wasAlreadyPlaying && isMajorMatchChannel(targetToPlay)) {
+        setSportsSwitchCount(recordSportsChannelSwitch(targetToPlay));
+      }
 
       // Zero-interruption conversion offer cleanly on natural channel switch after 1-hour rewarded pass ends
       if (
@@ -1793,6 +1801,7 @@ export default function App() {
               onClearSearchHistory={clearSearchHistory}
               onOpenAiChat={() => setIsAiModalOpen(true)}
               adFreeState={adFreeState}
+              sportsSwitchCount={sportsSwitchCount}
               onRewardedGranted={(newState) => setAdFreeState(newState)}
               onOpenVipModal={(months, source) =>
                 openVipModal(months || 1, 'default', source || 'home_match_perks')
@@ -1960,6 +1969,7 @@ export default function App() {
         upgradeContext={premiumUpgradeContext}
         upgradeSource={premiumUpgradeSource}
         channels={sortedChannels}
+        sportsSwitchCount={sportsSwitchCount}
       />
 
       {/* Referral System & Milestone Offers Modal */}

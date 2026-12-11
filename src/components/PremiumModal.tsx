@@ -65,6 +65,7 @@ interface PremiumModalProps {
   upgradeContext?: 'reward_expired' | 'plan_expired' | 'renewal_reminder' | 'default';
   upgradeSource?: ConversionFunnelSource;
   channels?: Channel[];
+  sportsSwitchCount?: number;
 }
 
 interface StructuredRedeemErrorMeta extends ActivateCodeErrorDetails {
@@ -117,6 +118,7 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
   upgradeContext = 'default',
   upgradeSource,
   channels,
+  sportsSwitchCount = 0,
 }) => {
   const effectiveSource: ConversionFunnelSource = upgradeSource || getLastConversionSource();
   const [activeTab, setActiveTab] = useState<PremiumModalTab>(initialTab || (initialCode ? 'redeem' : 'packages'));
@@ -1109,6 +1111,45 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
 
               {/* Payment Details & Method Selector Box */}
               <div className="premium-card rounded-xl p-4 space-y-3.5">
+                {!isVipActive && (tournamentHighlight?.isMajorFinal || sportsSwitchCount >= 3 || selectedMonths >= 6) && (
+                  <div
+                    data-finals-knockout-checkout="1"
+                    className="rounded-lg bg-amber-500/10 border border-amber-400/35 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                  >
+                    <span className="text-[#E2E8F0] font-semibold">
+                      {tournamentHighlight?.isMajorFinal
+                        ? `${tournamentHighlight.tournamentName} Finals Checkout:`
+                        : sportsSwitchCount >= 3
+                          ? 'Frequent Sports Switcher Bundle:'
+                          : 'Multi-Month Tournament Checkout:'}
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedMonths(6)}
+                        className={`px-2.5 py-1 rounded-md border font-bold cursor-pointer transition-colors ${
+                          selectedMonths === 6
+                            ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
+                            : 'bg-black/30 border-white/15 text-[#C9D1E0] hover:text-white'
+                        }`}
+                      >
+                        6M · {currencyTab === 'bd' ? '610 TK' : '$6'} (-50 TK)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedMonths(12)}
+                        className={`px-2.5 py-1 rounded-md border font-bold cursor-pointer transition-colors ${
+                          selectedMonths === 12
+                            ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                            : 'bg-black/30 border-white/15 text-[#C9D1E0] hover:text-white'
+                        }`}
+                      >
+                        12M · {currencyTab === 'bd' ? '1220 TK' : '$12'} (-100 TK)
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="flex items-center justify-between">
                   <p className="text-xs font-bold text-white flex items-center gap-1.5">
                     <Wallet className="w-3.5 h-3.5 text-[#00D9FF] shrink-0" />

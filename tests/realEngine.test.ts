@@ -334,5 +334,152 @@ test('11. Peak match & auto drop-off protection settings sync end-to-end with re
   assert.ok(homeSrc.includes('FINALS SPOTLIGHT'));
 });
 
+test('12. Auto drop-off safety snap telemetry and peak-hour rewarded slot pairing compute from real policy and DB state', async () => {
+  const adsRouter = await import('../server/adsRouter.ts');
+  const baseSettings = adsRouter.getAdSettings();
+
+  // Dhaka 20:00 (UTC 14:00) is inside the 18:00-00:59 BD peak window
+  const peakUtcMs = Date.UTC(2026, 11, 10, 14, 0, 0);
+  // Dhaka 11:00 (UTC 05:00) is outside the evening peak window
+  const offPeakUtcMs = Date.UTC(2026, 11, 10, 5, 0, 0);
+
+  const twoAdGuardedSettings = {
+    ...baseSettings,
+    daily: {
+      ...baseSettings.daily,
+      requiredAdsPerDay: 2,
+      peakMatchAutoOneAd: false,
+      autoDropOffProtect: true,
+    },
+  };
+  const snapped = adsRouter.resolveEffectiveDailyPolicy(twoAdGuardedSettings, {
+    nowMs: offPeakUtcMs,
+    metricsOverride: { gateShown: 40, dropOffPercent: 32 },
+  });
+  assert.equal(snapped.baseRequiredAdsPerDay, 2);
+  assert.equal(snapped.effectiveRequiredAdsPerDay, 1);
+  assert.equal(snapped.dropOffAutoGuardActive, true);
+  assert.equal(snapped.autoSnappedToOneAd, true);
+
+  const unguarded = adsRouter.resolveEffectiveDailyPolicy(
+    {
+      ...twoAdGuardedSettings,
+      daily: { ...twoAdGuardedSettings.daily, autoDropOffProtect: false },
+    },
+    {
+      nowMs: offPeakUtcMs,
+      metricsOverride: { gateShown: 40, dropOffPercent: 32 },
+    }
+  );
+  assert.equal(unguarded.effectiveRequiredAdsPerDay, 2);
+  assert.equal(unguarded.dropOffAutoGuardActive, false);
+  assert.equal(unguarded.autoSnappedToOneAd, false);
+
+  const sinceIso = new Date(Date.now() - 30 * 86_400_000).toISOString();
+  const disabledRewardSettings = {
+    ...baseSettings,
+    monetag: {
+      ...baseSettings.monetag,
+      rewarded: { ...baseSettings.monetag.rewarded, enabled: false },
+    },
+  };
+  const peakMissing = adsRouter.getPeakRewardPairingSummary(disabledRewardSettings, sinceIso, peakUtcMs);
+  assert.equal(peakMissing.peakMatchWindowActive, true);
+  assert.equal(peakMissing.rewardedReady, false);
+  assert.equal(peakMissing.status, 'peak_missing_rewarded');
+  assert.equal(typeof peakMissing.rewardedConversionsDuringPeak, 'number');
+
+  const standbyUnpaired = adsRouter.getPeakRewardPairingSummary(disabledRewardSettings, sinceIso, offPeakUtcMs);
+  assert.equal(standbyUnpaired.peakMatchWindowActive, false);
+  assert.equal(standbyUnpaired.status, 'standby_unpaired');
+
+  const enabledRewardSettings = {
+    ...baseSettings,
+    monetag: {
+      ...baseSettings.monetag,
+      rewarded: {
+        ...baseSettings.monetag.rewarded,
+        enabled: true,
+        zoneId: '10862749',
+      },
+    },
+  };
+  const activePaired = adsRouter.getPeakRewardPairingSummary(enabledRewardSettings, sinceIso, peakUtcMs);
+  assert.equal(activePaired.peakMatchWindowActive, true);
+  assert.equal(activePaired.rewardedReady, true);
+  assert.equal(activePaired.status, 'active_paired');
+
+  const standbyPaired = adsRouter.getPeakRewardPairingSummary(enabledRewardSettings, sinceIso, offPeakUtcMs);
+  assert.equal(standbyPaired.peakMatchWindowActive, false);
+  assert.equal(standbyPaired.status, 'standby_paired');
+
+  const adsRouterSrc = fs.readFileSync(path.join(process.cwd(), 'server', 'adsRouter.ts'), 'utf8');
+  assert.ok(adsRouterSrc.includes('autoSnappedToOneAd: effectivePolicy.autoSnappedToOneAd'));
+  assert.ok(adsRouterSrc.includes('peakRewardPairing'));
+  assert.ok(adsRouterSrc.includes('policyWarning'));
+});
+
+test('13. Sports switch tracking triggers seasonal 6M/12M bundle UI and Admin safety alerts preserve VIP zero-ad guards', async () => {
+  const { shouldRecommendSeasonalBundle } = await import('../src/lib/channelVip.ts');
+
+  const normalSports = [
+    {
+      id: 'tsports-1',
+      name: 'T Sports HD',
+      category: 'Sports',
+      currentProgram: 'Cricket League Live',
+      url: 'https://example.com/tsports.m3u8',
+    },
+  ];
+  assert.equal(shouldRecommendSeasonalBundle(normalSports, 1), false);
+  assert.equal(shouldRecommendSeasonalBundle(normalSports, 3), true);
+
+  const nonSports = [
+    {
+      id: 'news-1',
+      name: 'Channel 24',
+      category: 'News',
+      currentProgram: 'Evening Bulletin',
+      url: 'https://example.com/news.m3u8',
+    },
+  ];
+  assert.equal(shouldRecommendSeasonalBundle(nonSports, 5), false);
+
+  const finalsSports = [
+    {
+      id: 'ipl-final',
+      name: 'Star Sports 1',
+      category: 'Cricket',
+      currentProgram: 'IPL Semi-Final Live',
+      url: 'https://example.com/star1.m3u8',
+    },
+  ];
+  assert.equal(shouldRecommendSeasonalBundle(finalsSports, 0), true);
+
+  const adminSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'components', 'AdminDashboardView.tsx'),
+    'utf8'
+  );
+  assert.ok(adminSrc.includes('data-dropoff-safety-warning="1"'));
+  assert.ok(adminSrc.includes('data-peak-reward-pairing="1"'));
+  assert.ok(adminSrc.includes('Auto-Snapped 2'));
+
+  const homeSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'components', 'Home.tsx'),
+    'utf8'
+  );
+  assert.ok(homeSrc.includes('data-sports-switch-bundle-bar="1"'));
+  assert.ok(homeSrc.includes('Peak Match Hour'));
+  assert.ok(homeSrc.includes('!adFreeState?.isActive && !adFreeState?.isAdFree'));
+
+  const premiumSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'components', 'PremiumModal.tsx'),
+    'utf8'
+  );
+  assert.ok(premiumSrc.includes('data-finals-knockout-checkout="1"'));
+  assert.ok(premiumSrc.includes('!isVipActive && (tournamentHighlight?.isMajorFinal || sportsSwitchCount >= 3'));
+});
+
+
 
 

@@ -1062,6 +1062,7 @@ export interface EffectiveDailyPolicyResolution {
   effectiveRequiredAdsPerDay: number;
   peakMatchWindowActive: boolean;
   dropOffAutoGuardActive: boolean;
+  autoSnappedToOneAd: boolean;
   recentGateShown: number;
   recentDropOffPercent: number;
   optimizerReason: string | null;
@@ -1109,9 +1110,58 @@ export function resolveEffectiveDailyPolicy(
     effectiveRequiredAdsPerDay,
     peakMatchWindowActive,
     dropOffAutoGuardActive,
+    autoSnappedToOneAd: Boolean(baseRequiredAdsPerDay > 1 && effectiveRequiredAdsPerDay === 1 && dropOffAutoGuardActive),
     recentGateShown: metrics.gateShown,
     recentDropOffPercent: metrics.dropOffPercent,
     optimizerReason,
+  };
+}
+
+export interface PeakRewardPairingSummary {
+  peakMatchWindowActive: boolean;
+  rewardedReady: boolean;
+  status: 'active_paired' | 'peak_missing_rewarded' | 'standby_paired' | 'standby_unpaired';
+  rewardedConversionsDuringPeak: number;
+}
+
+export function getPeakRewardPairingSummary(
+  settings: AdSettings,
+  sinceIso: string,
+  nowMs = Date.now()
+): PeakRewardPairingSummary {
+  const peakMatchWindowActive = isDhakaPeakMatchWindow(nowMs);
+  const { rewardAvailableForUsers } = resolveRewardedZoneAndUrl(settings);
+  let rewardedConversionsDuringPeak = 0;
+
+  try {
+    const grantRows = all(
+      `SELECT granted_at FROM reward_grants WHERE granted_at >= ?`,
+      sinceIso
+    ) as Array<{ granted_at?: string }>;
+    for (const row of grantRows) {
+      if (!row?.granted_at) continue;
+      const ms = Date.parse(row.granted_at);
+      if (Number.isFinite(ms) && isDhakaPeakMatchWindow(ms)) {
+        rewardedConversionsDuringPeak += 1;
+      }
+    }
+  } catch {
+    rewardedConversionsDuringPeak = 0;
+  }
+
+  const status: PeakRewardPairingSummary['status'] = peakMatchWindowActive
+    ? rewardAvailableForUsers
+      ? 'active_paired'
+      : 'peak_missing_rewarded'
+    : rewardAvailableForUsers
+      ? 'standby_paired'
+      : 'standby_unpaired';
+
+  return {
+    peakMatchWindowActive,
+    rewardedReady: Boolean(rewardAvailableForUsers),
+    status,
+    rewardedConversionsDuringPeak,
   };
 }
 
@@ -2190,6 +2240,8 @@ export function createAdsRouter() {
       sinceIso
     );
 
+    const peakRewardPairing = getPeakRewardPairingSummary(settings, sinceIso);
+
     return res.json({
       ok: true,
       data: {
@@ -2220,6 +2272,9 @@ export function createAdsRouter() {
           effectiveRequiredAdsPerDay: effectivePolicy.effectiveRequiredAdsPerDay,
           peakMatchWindowActive: effectivePolicy.peakMatchWindowActive,
           dropOffAutoGuardActive: effectivePolicy.dropOffAutoGuardActive,
+          autoSnappedToOneAd: effectivePolicy.autoSnappedToOneAd,
+          recent48hGateShown: effectivePolicy.recentGateShown,
+          recent48hDropOffPercent: effectivePolicy.recentDropOffPercent,
           optimizerReason: effectivePolicy.optimizerReason,
         },
         rewards: {
@@ -2228,6 +2283,7 @@ export function createAdsRouter() {
           grantsByIp,
           suspiciousDevices,
           blacklistedDevices: listBlacklistedDevices({ activeOnly: true, limit: 50 }),
+          peakRewardPairing,
         },
         byDay,
         byFormat,
@@ -2245,7 +2301,18 @@ export function createAdsRouter() {
   const updateConfigHandler = (req: Request, res: Response) => {
     try {
       const updated = saveAdSettings(req.body);
-      return res.json({ ok: true, data: updated, error: null });
+      const effectivePolicy = resolveEffectiveDailyPolicy(updated);
+      const policyWarning =
+        updated.daily.requiredAdsPerDay > 1 && updated.daily.autoDropOffProtect === false
+          ? 'Auto Drop-Off Protection is OFF on a 2-ad schedule. Consider keeping it enabled so drop-off spikes above 25% snap back to 1 ad.'
+          : null;
+      return res.json({
+        ok: true,
+        data: updated,
+        effectivePolicy,
+        policyWarning,
+        error: null,
+      });
     } catch (err: any) {
       if (err instanceof AdPolicyValidationError) {
         return res.status(err.status).json({
@@ -3038,6 +3105,9 @@ export function createAdsRouter() {
 
     const activeBlacklistedDevices = listBlacklistedDevices({ activeOnly: true, limit: 50 });
 
+    const currentSettings = getAdSettings();
+    const peakRewardPairing = getPeakRewardPairingSummary(currentSettings, sinceIso);
+
     return res.json({
       ok: true,
       data: {
@@ -3058,7 +3128,8 @@ export function createAdsRouter() {
         suspiciousDevices,
         suspiciousIps,
         blacklistedDevices: activeBlacklistedDevices,
-        settings: getAdSettings(),
+        peakRewardPairing,
+        settings: currentSettings,
       },
       error: null,
     });

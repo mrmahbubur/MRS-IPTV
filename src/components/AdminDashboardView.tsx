@@ -1792,7 +1792,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                       if (!r.ok || !j?.ok) throw new Error(j?.error?.message || 'Failed to save daily ad policy');
                       if (j?.data) applyAdsReportSettings(j.data);
                       await refreshAdsReports();
-                      showBanner('ok', `Daily requirement saved (${dailyDraft.requiredAdsPerDay} ad${dailyDraft.requiredAdsPerDay === 2 ? 's' : ''}/day).`);
+                      showBanner(
+                        'ok',
+                        j?.policyWarning ||
+                          `Daily requirement saved (${dailyDraft.requiredAdsPerDay} ad${dailyDraft.requiredAdsPerDay === 2 ? 's' : ''}/day).`
+                      );
                     } catch (err: any) {
                       showBanner('err', err?.message || 'Failed to save daily policy');
                     } finally {
@@ -1829,6 +1833,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                     {Number(adsReport?.daily?.recent48hDropOffPercent ?? adsReport?.funnel?.dropOffPercent ?? 0)}%
                   </strong>
                 </span>
+                {adsReport?.daily?.autoSnappedToOneAd && (
+                  <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-amber-200 font-bold">
+                    Auto-Snapped 2 → 1 Ad (&gt;25% Drop-Off)
+                  </span>
+                )}
               </div>
               <span className="text-[#94A3B8] truncate">
                 {adsReport?.daily?.optimizerReason || 'Standard configured daily policy active.'}
@@ -1950,6 +1959,24 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                 </span>
               </button>
             </div>
+
+            {dailyDraft.requiredAdsPerDay === 2 && !dailyDraft.autoDropOffProtect && (
+              <div
+                data-dropoff-safety-warning="1"
+                className="p-3 rounded-lg bg-amber-500/15 border border-amber-400/45 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-2"
+              >
+                <span>
+                  Warning: Testing 2 Ads/Day with Drop-Off Auto-Guard OFF can cause free visitor bounce during spikes above 25%.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setDailyDraft((d) => ({ ...d, autoDropOffProtect: true }))}
+                  className="min-h-[32px] px-3 py-1 rounded-lg bg-amber-400/25 hover:bg-amber-400/35 border border-amber-300/50 text-[11px] font-extrabold text-amber-100 cursor-pointer whitespace-nowrap"
+                >
+                  Turn Auto-Guard ON
+                </button>
+              </div>
+            )}
 
             {adsReport?.funnel?.recommendation && (
               <div className="p-3 rounded-lg bg-amber-500/15 border border-amber-400/45 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-2">
@@ -2409,6 +2436,39 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ onBackTo
                         ? 'Live on Match Pre-Kickoff & Gate'
                         : 'Select Verified Zone or Paste Tag'}
                     </span>
+                  </div>
+                  <div
+                    data-peak-reward-pairing="1"
+                    className="rounded-lg bg-[#0B132B] border border-white/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                  >
+                    <div className="text-[#C9D1E0] flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span>
+                        Evening Peak Pairing (18:00–00:59 BD):{' '}
+                        <strong
+                          className={
+                            adsReport?.rewards?.peakRewardPairing?.status === 'active_paired'
+                              ? 'text-emerald-300'
+                              : adsReport?.rewards?.peakRewardPairing?.status === 'peak_missing_rewarded'
+                                ? 'text-amber-300'
+                                : 'text-sky-300'
+                          }
+                        >
+                          {adsReport?.rewards?.peakRewardPairing?.status === 'active_paired'
+                            ? 'PAIRED & ACTIVE'
+                            : adsReport?.rewards?.peakRewardPairing?.status === 'peak_missing_rewarded'
+                              ? 'PEAK ACTIVE · NEEDS REWARDED SLOT'
+                              : adsReport?.rewards?.peakRewardPairing?.rewardedReady
+                                ? 'READY FOR EVENING PEAK'
+                                : 'STANDBY · UNPAIRED'}
+                        </strong>
+                      </span>
+                      <span className="font-mono text-[#94A3B8]">
+                        Peak Grants (30d):{' '}
+                        <strong className="text-white tabular-nums">
+                          {Number(adsReport?.rewards?.peakRewardPairing?.rewardedConversionsDuringPeak || 0)}
+                        </strong>
+                      </span>
+                    </div>
                   </div>
                   <p className="text-[11px] text-[#94A3B8]">
                     Activate with one of your verified Monetag sponsor zones below (or paste your official rewarded SDK snippet/callback above) to make &ldquo;Watch an ad, get 1 hour VIP (free)&rdquo; live across pre-kickoff match cards and daily gates.

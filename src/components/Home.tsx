@@ -498,6 +498,7 @@ interface HomeProps {
   onOpenVipModal?: (initialMonths?: 1 | 2 | 6 | 12, source?: ConversionFunnelSource) => void;
   onClearWatchHistory?: () => void;
   onClearSearchHistory?: () => void;
+  sportsSwitchCount?: number;
 }
 
 export const Home: React.FC<HomeProps> = ({
@@ -517,8 +518,10 @@ export const Home: React.FC<HomeProps> = ({
   onRewardedGranted,
   onOpenVipModal,
   onClearWatchHistory,
-  onClearSearchHistory
+  onClearSearchHistory,
+  sportsSwitchCount = 0
 }) => {
+  const [switchBannerDismissed, setSwitchBannerDismissed] = useState(false);
   const mainHomeScrollRef = useRef<HTMLDivElement>(null);
   usePassiveTouchScroll(mainHomeScrollRef);
   const remoteConfig = useRemoteConfig();
@@ -1644,7 +1647,11 @@ export const Home: React.FC<HomeProps> = ({
                         </span>
                         <p className="text-[#E2E8F0] truncate">
                           <strong className="text-white font-bold">{kickoffHighlight.matchTitle}:</strong>{' '}
-                          <span className="text-amber-200">Watch 1 short ad for 60 min ad-free match viewing.</span>
+                          <span className="text-amber-200">
+                            {adConfig.daily?.peakMatchWindowActive
+                              ? 'Peak Match Hour · Zero-Ad 60m VIP Trial Ready (1 short ad).'
+                              : 'Watch 1 short ad for 60 min ad-free match viewing.'}
+                          </span>
                         </p>
                       </div>
                       <div className="shrink-0">
@@ -1658,6 +1665,50 @@ export const Home: React.FC<HomeProps> = ({
                     </div>
                   );
                 })()}
+
+              {isFreeMode &&
+                !adFreeState?.isActive &&
+                !adFreeState?.isAdFree &&
+                (userTier === 'none' || userTier === 'daily') &&
+                sportsSwitchCount >= 3 &&
+                tournamentHighlight &&
+                !switchBannerDismissed &&
+                onOpenVipModal && (
+                  <div
+                    data-sports-switch-bundle-bar="1"
+                    className="mrs-free-upsell rounded-xl bg-white/[0.03] border border-amber-400/30 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs"
+                  >
+                    <p className="text-[#C9D1E0] min-w-0 truncate">
+                      <strong className="text-white font-bold">Switching sports feeds often?</strong>{' '}
+                      Lock in <span className="text-emerald-300 font-semibold">6M (-50 TK)</span> or{' '}
+                      <span className="text-amber-300 font-semibold">12M (-100 TK)</span> for the full {tournamentHighlight.tournamentName}.
+                    </p>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onOpenVipModal(6, 'home_match_perks')}
+                        className="min-h-[32px] px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-[11px] font-extrabold text-emerald-300 cursor-pointer"
+                      >
+                        6M (-50 TK)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenVipModal(12, 'home_match_perks')}
+                        className="min-h-[32px] px-2.5 py-1 rounded-lg btn-premium-gold text-[11px] font-extrabold text-white cursor-pointer"
+                      >
+                        12M (-100 TK)
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Dismiss bundle suggestion"
+                        onClick={() => setSwitchBannerDismissed(true)}
+                        className="min-h-[32px] px-2 py-1 rounded-lg text-[#94A3B8] hover:text-white hover:bg-white/10 text-[11px] cursor-pointer"
+                      >
+                        Hide
+                      </button>
+                    </div>
+                  </div>
+                )}
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {liveMatchesSchedule.map((entry) => (
