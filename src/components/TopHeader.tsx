@@ -8,6 +8,7 @@ import { ChannelThumbnail } from './ChannelThumbnail';
 import { WatchAdVipButton } from './WatchAdVipButton';
 import { useDeviceDetection } from '../hooks/useDeviceDetection';
 import { useAdGate } from '../lib/useAdGate';
+import type { PaidVipRenewalReminderState } from '../lib/rewardEntitlement';
 
 interface TopHeaderProps {
   searchQuery: string;
@@ -33,6 +34,8 @@ interface TopHeaderProps {
   onOpenAccountModal?: (tab: 'account' | 'support') => void;
   searchHistory?: (string | { query: string; searchedAt?: number })[];
   onClearSearchHistory?: () => void;
+  renewalReminder?: PaidVipRenewalReminderState;
+  onQuickRenew?: (months: 6 | 12) => void;
 }
 
 export const TopHeader: React.FC<TopHeaderProps> = ({ 
@@ -51,7 +54,9 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onOpenMultiScreen,
   onOpenAccountModal,
   searchHistory = [],
-  onClearSearchHistory
+  onClearSearchHistory,
+  renewalReminder,
+  onQuickRenew
 }) => {
   const [isMobileSearchOpen, setIsMobileSearchOpen] = useState(false);
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
@@ -848,6 +853,22 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   onRewardedGranted={onRewardedGranted}
                 />
               )}
+
+              {isVipActive &&
+                !vipCountdown.isTemporary &&
+                renewalReminder?.isWithinRenewalWindow &&
+                onQuickRenew && (
+                  <button
+                    type="button"
+                    data-header-renewal-shortcut="1"
+                    onClick={() => onQuickRenew(renewalReminder.suggestedRenewalMonths)}
+                    className="flex items-center gap-1.5 px-3 h-10 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/50 text-[11px] font-extrabold text-amber-200 cursor-pointer whitespace-nowrap shrink-0"
+                    title={`VIP expires in ${renewalReminder.remainingLabel} — click for instant ${renewalReminder.suggestedRenewalMonths}M renewal savings`}
+                  >
+                    <Clock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    <span>Renew {renewalReminder.suggestedRenewalMonths}M</span>
+                  </button>
+                )}
 
               {/* Premium VIP Pass Status CTA with Real-Time Countdown */}
               <button 

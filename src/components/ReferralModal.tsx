@@ -357,6 +357,31 @@ export const ReferralModal: React.FC<ReferralModalProps> = ({
             </div>
           </div>
 
+          {/* Watch-Party 6M & 12M Referral Bonus Card */}
+          <div
+            data-watch-party-referral="1"
+            className="rounded-xl bg-gradient-to-r from-emerald-500/10 via-[#080d21] to-amber-500/10 border border-emerald-400/30 p-3.5 space-y-2"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-white">
+                Watch-Party VIP Referral Bonuses
+              </span>
+              <span className="text-[11px] font-mono tabular-nums font-bold text-emerald-300">
+                {stats?.watchPartyBonusDays ? `+${stats.watchPartyBonusDays} Days Earned` : 'Instant Auto-Credit'}
+              </span>
+            </div>
+            <p className="text-[11px] text-[#C9D1E0] leading-snug">
+              When friends activate VIP via your link: <strong className="text-white">+7 Days</strong> on 1M/2M,{' '}
+              <strong className="text-emerald-300">+10 Days</strong> on 6M Tournament, and{' '}
+              <strong className="text-amber-300">+14 Days</strong> on 12M Season plans.
+            </p>
+            {(stats?.seasonalReferralVipCount ?? 0) > 0 && (
+              <p className="text-[10px] font-mono text-amber-300">
+                {stats?.seasonalReferralVipCount} friend(s) activated a 6M/12M seasonal pass through your code.
+              </p>
+            )}
+          </div>
+
           {claimMessage && (
             <div className="p-3 rounded-lg bg-[#00D9FF]/15 border border-[#00D9FF]/45 text-[#00D9FF] text-xs font-medium text-center">
               {claimMessage}

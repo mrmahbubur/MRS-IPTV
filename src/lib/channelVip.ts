@@ -366,5 +366,68 @@ export function getRecommendedSeasonalBundleMonths(
   return null;
 }
 
+export interface MatchIntermissionInfo {
+  stageLabel: string;
+  matchTitle: string;
+  isCricketBreak: boolean;
+  isHalftime: boolean;
+}
+
+const CRICKET_INTERMISSION_PATTERN =
+  /\b(innings\s*break|tea\s*break|lunch\s*break|drinks\s*break|rain\s*delay|between\s*innings|super\s*over\s*break)\b/i;
+
+const HALFTIME_INTERMISSION_PATTERN =
+  /\b(half[- ]?time|ht\b|halftime\s*break|extra\s*time\s*break|intermission)\b/i;
+
+/**
+ * Detects genuine live match intermissions (halftime, innings/tea/lunch/drinks break, rain delay)
+ * strictly from real channel EPG / matchSnippet metadata.
+ */
+export function detectMatchIntermission(
+  channel: Partial<Channel> | null | undefined
+): MatchIntermissionInfo | null {
+  if (!channel || !isMajorMatchChannel(channel)) return null;
+
+  const fields = [
+    channel.matchSnippet?.eventStage || '',
+    channel.matchSnippet?.statusBadge || '',
+    channel.currentProgram || '',
+    channel.nextProgram || '',
+  ]
+    .map((v) => String(v || '').trim())
+    .filter(Boolean);
+
+  if (fields.length === 0) return null;
+  const combined = fields.join(' ');
+
+  const cricketMatch = combined.match(CRICKET_INTERMISSION_PATTERN);
+  const halftimeMatch = combined.match(HALFTIME_INTERMISSION_PATTERN);
+
+  if (!cricketMatch && !halftimeMatch) return null;
+
+  const isCricketBreak = Boolean(cricketMatch);
+  const matchedPhrase = (cricketMatch?.[0] || halftimeMatch?.[0] || '').trim();
+  const stageLabel = isCricketBreak
+    ? matchedPhrase
+        .replace(/\bht\b/i, 'Halftime')
+        .replace(/\b\w/g, (c) => c.toUpperCase())
+    : 'Halftime Break';
+
+  const teaser = getSportsMatchTeaser(channel);
+  const matchTitle =
+    teaser.matchTitle ||
+    (channel.currentProgram && channel.currentProgram !== 'No Program Found'
+      ? channel.currentProgram
+      : channel.name || 'Live Match');
+
+  return {
+    stageLabel,
+    matchTitle,
+    isCricketBreak,
+    isHalftime: !isCricketBreak,
+  };
+}
+
+
 
 

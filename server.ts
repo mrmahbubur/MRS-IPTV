@@ -64,6 +64,11 @@ import { createGoogleWorkspaceRouter } from "./server/googleWorkspaceRouter";
 import { M3uDoctorService, createM3uDoctorRouter } from "./server/m3uDoctor";
 import { triggerDelayedActivations, reconcilePending } from "./server/mrs-iptv-backend/src/verify.js";
 import { redeem, verifyToken, hashDevice, isDeviceBlacklisted } from "./server/mrs-iptv-backend/src/redeem.js";
+import {
+  resolveWatchPartyReferralBonusDays,
+  resolveWatchPartyRewardType,
+  formatWatchPartyBonusReason,
+} from "./server/referralPolicy";
 import { get as dbGet, all as dbAll, checkpointAndCloseDb, verifyAndRepairDatabase, isDatabaseMalformedError } from "./server/mrs-iptv-backend/src/db.js";
 import { processOutbox } from "./server/mrs-iptv-backend/src/mailer.js";
 import {
@@ -2677,6 +2682,7 @@ async function startServer() {
     totalStaySeconds: number; // Active site engagement & stream watch duration
     purchasedVip: boolean;
     purchaseDate?: string;
+    packageMonths?: number;
     deviceType?: string;
     browser?: string;
   }
@@ -2686,13 +2692,15 @@ async function startServer() {
     referrerCode: string;
     referrerDeviceId: string;
     rewardType: '1_WEEK_VIP' | '1_MONTH_VIP';
-    durationDays: number; // 7 days or 30 days
+    durationDays: number; // 7, 10, 14, or 30 days
     grantedAt: string;
     expiryDate: string;
     reason: string;
     aiConfirmed: boolean;
     aiAuditSummary: string;
     status: 'active' | 'expired';
+    activationRef?: string;
+    packageMonths?: number;
   }
 
   const activatedCodesStore = new Map<string, CodeActivationRecord>();
@@ -6924,54 +6932,76 @@ M R S IPTV Team
   });
 
   // --- Referral Engine Helper Functions ---
-  function handleReferralVipPurchase(purchaserDeviceId: string, packageMonths: number = 1): { rewarded: boolean; reward?: ReferralRewardRecord } {
+  function handleReferralVipPurchase(
+    purchaserDeviceId: string,
+    packageMonths: number = 1,
+    activationRef?: string
+  ): { rewarded: boolean; reward?: ReferralRewardRecord; bonusDays?: number } {
+    if (!purchaserDeviceId) return { rewarded: false };
+    if (isDeviceBlacklisted(hashDevice(purchaserDeviceId))) {
+      return { rewarded: false };
+    }
+
     const referrerCode = referredDeviceToReferrerMap.get(purchaserDeviceId);
     if (!referrerCode) return { rewarded: false };
+
+    const referrerDeviceId = referrerCodeToDeviceIdMap.get(referrerCode) || `DEV_${referrerCode}`;
+    if (isDeviceBlacklisted(hashDevice(referrerDeviceId))) {
+      return { rewarded: false };
+    }
+
+    const existingRewards = referralRewardsStore.get(referrerCode) || [];
+    const cleanRef = activationRef ? String(activationRef).trim() : '';
+    if (cleanRef && existingRewards.some((r) => r.activationRef === cleanRef)) {
+      return { rewarded: false };
+    }
 
     // Update visit record
     const visits = referralVisitsStore.get(referrerCode) || [];
     const visitIndex = visits.findIndex(v => v.referredDeviceId === purchaserDeviceId);
+    const parsedMonths = Number(packageMonths) >= 12 ? 12 : Number(packageMonths) >= 6 ? 6 : Number(packageMonths) >= 2 ? 2 : 1;
     if (visitIndex >= 0) {
       visits[visitIndex].purchasedVip = true;
       visits[visitIndex].purchaseDate = new Date().toISOString();
+      visits[visitIndex].packageMonths = parsedMonths;
     }
     referralVisitsStore.set(referrerCode, visits);
 
-    const referrerDeviceId = referrerCodeToDeviceIdMap.get(referrerCode) || `DEV_${referrerCode}`;
+    const bonusDays = resolveWatchPartyReferralBonusDays(parsedMonths);
+    const rewardType = resolveWatchPartyRewardType(bonusDays);
 
-    // Rule 1: Grant 1-Week (7 Days) VIP Pass automatically without code entry
+    // Grant Watch-Party VIP Bonus (7 days standard, 10 days on 6M, 14 days on 12M) automatically
     const nowMs = Date.now();
-    const existingRewards = referralRewardsStore.get(referrerCode) || [];
-    
-    // Calculate expiry: if there's already an active reward expiring in the future, extend it by 7 days
     const currentActiveReward = existingRewards.find(r => r.status === 'active' && !isTimestampExpired(r.expiryDate, nowMs));
     const baseMs = currentActiveReward ? parseTimestampMs(currentActiveReward.expiryDate) : nowMs;
-    const newExpiry = new Date((Number.isFinite(baseMs) ? baseMs : nowMs) + 7 * 24 * 60 * 60 * 1000);
+    const newExpiry = new Date((Number.isFinite(baseMs) ? baseMs : nowMs) + bonusDays * 24 * 60 * 60 * 1000);
 
     const newReward: ReferralRewardRecord = {
-      id: `RWD_1WK_${Date.now()}_${randomBytes(3).toString('hex')}`,
+      id: `RWD_WP_${bonusDays}D_${Date.now()}_${randomBytes(3).toString('hex')}`,
       referrerCode,
       referrerDeviceId,
-      rewardType: '1_WEEK_VIP',
-      durationDays: 7,
+      rewardType,
+      durationDays: bonusDays,
       grantedAt: new Date(nowMs).toISOString(),
       expiryDate: newExpiry.toISOString(),
-      reason: `Referred friend (Device ${purchaserDeviceId.slice(0, 14)}...) purchased VIP Pass`,
+      reason: formatWatchPartyBonusReason(purchaserDeviceId, parsedMonths, bonusDays),
       aiConfirmed: true,
-      aiAuditSummary: `AI Stream Doctor verified authentic single-device purchase and granted 1 Week (7 Days) Free VIP Pass automatically.`,
-      status: 'active'
+      aiAuditSummary: `AI Stream Doctor verified authentic VIP activation (${parsedMonths}M) and granted ${bonusDays} Days Free VIP automatically.`,
+      status: 'active',
+      activationRef: cleanRef || undefined,
+      packageMonths: parsedMonths,
     };
 
     existingRewards.unshift(newReward);
     referralRewardsStore.set(referrerCode, existingRewards);
     referralRewardsStore.set(referrerDeviceId, existingRewards);
 
-    // Evaluate Mega Milestone Offer (10 Devices + 5 Users 30h+ + 3 VIP Purchases = 1 Month Free VIP)
+    // Evaluate Mega Milestone Offer
     evaluateReferralMilestoneOffer(referrerCode, referrerDeviceId);
 
     saveAppState();
-    console.log(`[Referral Reward] 🎁 1-Week Free VIP Pass granted to Referrer ${referrerCode} (Device: ${referrerDeviceId})`);
-    return { rewarded: true, reward: newReward };
+    console.log(`[Referral Reward] Watch-Party +${bonusDays}d VIP granted to Referrer ${referrerCode} (Plan: ${parsedMonths}M)`);
+    return { rewarded: true, reward: newReward, bonusDays };
   }
 
   function evaluateReferralMilestoneOffer(referrerCode: string, referrerDeviceId?: string): { milestoneCompleted: boolean; reward?: ReferralRewardRecord } {
@@ -7143,6 +7173,103 @@ M R S IPTV Team
       });
     } catch (e: any) {
       res.status(500).json({ success: false, message: e?.message || "Failed to apply referral code" });
+    }
+  });
+
+  // Record a verified paid VIP activation by a referred friend and grant Watch-Party bonus days to referrer
+  app.post("/api/referrals/record-vip-activation", sensitiveAuthLimiter, (req, res) => {
+    try {
+      const { deviceId, referredBy, durationMonths = 1, activationRef, token } = req.body || {};
+      const cleanDeviceId = String(deviceId || '').trim();
+      if (!cleanDeviceId || cleanDeviceId.length > 128) {
+        return res.status(400).json({ success: false, message: "Valid deviceId is required." });
+      }
+      const devHash = hashDevice(cleanDeviceId);
+      if (isDeviceBlacklisted(devHash)) {
+        return res.status(403).json({
+          success: false,
+          code: 'device_revoked',
+          message: "Referral rewards for this device have been revoked.",
+        });
+      }
+
+      // Server-side verification that this device genuinely holds an active paid VIP entitlement (never trust client alone)
+      const bearerHeader = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+      const candidateToken = String(token || bearerHeader || '').trim();
+      let verifiedPaidVip = false;
+      let resolvedMonths = Number(durationMonths) >= 12 ? 12 : Number(durationMonths) >= 6 ? 6 : Number(durationMonths) >= 2 ? 2 : 1;
+
+      if (candidateToken) {
+        const verified = verifyToken(candidateToken);
+        if (
+          verified?.valid &&
+          verified.kind === 'vip' &&
+          (!verified.deviceHash || verified.deviceHash === devHash)
+        ) {
+          verifiedPaidVip = true;
+          const m = Number(String(verified.plan || '').replace(/[^\d]/g, ''));
+          if (m === 1 || m === 2 || m === 6 || m === 12) resolvedMonths = m;
+        }
+      }
+
+      if (!verifiedPaidVip) {
+        const dbEnt = dbGet(
+          `SELECT e.plan, e.ends_at
+           FROM devices d
+           JOIN entitlements e ON e.id = d.entitlement_id
+           WHERE d.device_hash = ? AND e.active = 1 AND e.ends_at > ?
+           ORDER BY e.ends_at DESC LIMIT 1`,
+          devHash,
+          new Date().toISOString()
+        ) as { plan?: string; ends_at?: string } | undefined;
+        if (dbEnt?.ends_at) {
+          verifiedPaidVip = true;
+          const m = Number(String(dbEnt.plan || '').replace(/[^\d]/g, ''));
+          if (m === 1 || m === 2 || m === 6 || m === 12) resolvedMonths = m;
+        }
+      }
+
+      if (!verifiedPaidVip) {
+        const cleanCodeRef = String(activationRef || '').trim().toUpperCase();
+        const memRec = cleanCodeRef ? activatedCodesStore.get(cleanCodeRef) : null;
+        if (memRec && memRec.deviceId === cleanDeviceId && !isTimestampExpired(memRec.expiryDate)) {
+          verifiedPaidVip = true;
+          resolvedMonths = memRec.durationMonths || resolvedMonths;
+        }
+      }
+
+      if (!verifiedPaidVip) {
+        return res.status(403).json({
+          success: false,
+          code: 'vip_verification_required',
+          message: "Active paid VIP verification required before crediting referral bonus days.",
+        });
+      }
+
+      // Bind referral relation if provided and not yet mapped (still blocking self-referral)
+      if (!referredDeviceToReferrerMap.has(cleanDeviceId) && referredBy) {
+        let cleanRef = String(referredBy).trim().toUpperCase();
+        if (!cleanRef.startsWith('MRS-IPTV-')) {
+          cleanRef = cleanRef.replace(/^REF-/, '');
+          cleanRef = `MRS-IPTV-${cleanRef.replace(/[^A-Z0-9]/g, '')}`;
+        }
+        const ownerDevice = referrerCodeToDeviceIdMap.get(cleanRef);
+        if (cleanRef.startsWith('MRS-IPTV-') && cleanRef.length >= 12 && ownerDevice !== cleanDeviceId) {
+          referredDeviceToReferrerMap.set(cleanDeviceId, cleanRef);
+        }
+      }
+
+      const refKey = String(activationRef || `VIP_${cleanDeviceId}_${resolvedMonths}M`).trim();
+      const result = handleReferralVipPurchase(cleanDeviceId, resolvedMonths, refKey);
+      return res.json({
+        success: true,
+        rewarded: result.rewarded,
+        bonusDays: result.bonusDays || 0,
+        packageMonths: resolvedMonths,
+        referrerCode: referredDeviceToReferrerMap.get(cleanDeviceId) || null,
+      });
+    } catch (e: any) {
+      return res.status(500).json({ success: false, message: e?.message || "Failed to record referral VIP bonus" });
     }
   });
 
@@ -7424,6 +7551,10 @@ M R S IPTV Team
       const totalUniqueClicks = uniqueDevices.size;
       const qualified30hUsersCount = visits.filter(v => (v.totalStaySeconds || 0) >= 30 * 3600).length;
       const vipPurchasesCount = visits.filter(v => v.purchasedVip).length;
+      const seasonalReferralVipCount = visits.filter(v => v.purchasedVip && Number(v.packageMonths || 0) >= 6).length;
+      const watchPartyBonusDays = rewards
+        .filter(r => r.id.startsWith('RWD_WP_') || r.id.startsWith('RWD_1WK_'))
+        .reduce((sum, r) => sum + (Number(r.durationDays) || 0), 0);
 
       const isCompleted = totalUniqueClicks >= 10 && qualified30hUsersCount >= 5 && vipPurchasesCount >= 3;
 
@@ -7441,6 +7572,7 @@ M R S IPTV Team
         deviceIdPreview: v.referredDeviceId.length > 16 ? `${v.referredDeviceId.slice(0, 8)}...${v.referredDeviceId.slice(-4)}` : v.referredDeviceId,
         totalStayHours: Number(((v.totalStaySeconds || 0) / 3600).toFixed(1)),
         purchasedVip: !!v.purchasedVip,
+        packageMonths: v.packageMonths,
         lastActiveText: new Date(v.lastSeen).toLocaleDateString()
       }));
 
@@ -7468,6 +7600,8 @@ M R S IPTV Team
         totalUniqueClicks,
         qualified30hUsersCount,
         vipPurchasesCount,
+        watchPartyBonusDays,
+        seasonalReferralVipCount,
         activeVipReward: activeReward ? {
           isActive: true,
           rewardType: activeReward.rewardType,

@@ -11,6 +11,10 @@ import { PlayerCoachMarks } from './PlayerCoachMarks';
 import { PlayerHelpModal } from './PlayerHelpModal';
 import { ChannelListeningPanel, type GuidePlaybackStatus } from './ChannelListeningPanel';
 import { AdBannerUnit } from './AdBannerUnit';
+import { WatchAdVipButton } from './WatchAdVipButton';
+import { useAdGate } from '../lib/useAdGate';
+import { detectMatchIntermission } from '../lib/channelVip';
+import { getStoredAdFreeState } from '../lib/codes';
 import { sanitizeClientPlaybackError, type PlayerAdapter } from '../lib/playerAdapter';
 import {
   ArrowLeft, ArrowUp, ArrowDown, Play, Pause, SkipBack, SkipForward, Maximize, Minimize,
@@ -43,7 +47,7 @@ interface VideoPlayerProps {
   onChannelError?: (channelId: string) => void;
   adFreeState?: AdFreeState;
   onRewardedGranted?: (state: AdFreeState) => void;
-  onOpenVipModal?: () => void;
+  onOpenVipModal?: (months?: 1 | 2 | 6 | 12) => void;
   onPlaybackConfirmed?: (channel: Channel) => void;
   initialMode?: string;
   detectedLocation?: { country: string; region: string | null; regionLabel: string } | null;
@@ -168,6 +172,27 @@ export default function VideoPlayer({
   locationSource = 'unavailable'
 }: VideoPlayerProps) {
   const isVip = !!(adFreeState?.isActive || adFreeState?.isAdFree);
+  const { isFreeMode, userTier, adConfig } = useAdGate();
+  const intermissionInfo = useMemo(() => detectMatchIntermission(channel), [channel]);
+  const [intermissionDismissed, setIntermissionDismissed] = useState<boolean>(false);
+
+  useEffect(() => {
+    try {
+      const dismissed =
+        typeof window !== 'undefined' &&
+        window.sessionStorage.getItem(`mrs_intermission_nudge_dismissed_${channel.id}`) === '1';
+      setIntermissionDismissed(Boolean(dismissed));
+    } catch {
+      setIntermissionDismissed(false);
+    }
+  }, [channel.id]);
+
+  const handleDismissIntermissionNudge = useCallback(() => {
+    setIntermissionDismissed(true);
+    try {
+      window.sessionStorage.setItem(`mrs_intermission_nudge_dismissed_${channel.id}`, '1');
+    } catch {}
+  }, [channel.id]);
 
   // 1. Playback & Self-Healing State (confirmedPlayingChannelId updates strictly on genuine media settlement)
   const [isPlaying, setIsPlaying] = useState(true);
@@ -2052,6 +2077,69 @@ export default function VideoPlayer({
               </button>
             </div>
           </div>
+
+          {intermissionInfo &&
+            isFreeMode &&
+            !isVip &&
+            (userTier === 'none' || userTier === 'daily') &&
+            !intermissionDismissed && (
+              <div
+                data-intermission-trial-nudge="1"
+                className="mrs-free-upsell p-3 rounded-[12px] bg-amber-500/10 border border-amber-400/35 flex flex-wrap items-center justify-between gap-2.5 text-xs"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="px-2 py-0.5 rounded bg-amber-400/20 border border-amber-400/40 text-amber-200 font-mono text-[10px] font-bold uppercase shrink-0">
+                      {intermissionInfo.stageLabel}
+                    </span>
+                    <span className="font-bold text-white truncate">
+                      {intermissionInfo.matchTitle}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#E2E8F0]">
+                    {(adConfig.monetag?.rewardedEnabled || adConfig.rewards?.anyRewardedAvailable)
+                      ? 'Break time: unlock 60 min ad-free VIP with 1 short ad, or upgrade for the full season.'
+                      : 'Break time: lock in zero-ad VIP before live play resumes with 6M or 12M savings.'}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {(adConfig.monetag?.rewardedEnabled || adConfig.rewards?.anyRewardedAvailable) && (
+                    <WatchAdVipButton
+                      variant="header"
+                      trackingSource="intermission_nudge"
+                      adFreeState={adFreeState || getStoredAdFreeState()}
+                      onRewardedGranted={onRewardedGranted}
+                    />
+                  )}
+                  {onOpenVipModal && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onOpenVipModal(6)}
+                        className="min-h-[34px] px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-[11px] font-extrabold text-emerald-300 cursor-pointer whitespace-nowrap"
+                      >
+                        6M (-50 TK)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenVipModal(12)}
+                        className="min-h-[34px] px-2.5 py-1 rounded-lg btn-premium-gold text-[11px] font-extrabold text-white cursor-pointer whitespace-nowrap"
+                      >
+                        12M (-100 TK)
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    aria-label="Dismiss break trial suggestion"
+                    onClick={handleDismissIntermissionNudge}
+                    className="w-8 h-8 flex items-center justify-center rounded-lg text-white/60 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
         </div>
       )}
 

@@ -526,6 +526,158 @@ test('13. Sports switch tracking triggers seasonal 6M/12M bundle UI and Admin sa
   assert.ok(premiumSrc.includes('!isVipActive && (tournamentHighlight?.isMajorFinal || sportsSwitchCount >= 3'));
 });
 
+test('14. detectMatchIntermission identifies real halftime/innings breaks and below-player nudges exclude VIP/reward users', async () => {
+  const { detectMatchIntermission } = await import('../src/lib/channelVip.ts');
+
+  const cricketBreak = detectMatchIntermission({
+    id: 'tsports',
+    name: 'T Sports HD',
+    category: 'Sports',
+    currentProgram: 'BAN vs IND · Innings Break',
+    matchSnippet: { teams: 'BAN vs IND', eventStage: 'Innings Break' },
+  });
+  assert.ok(cricketBreak);
+  assert.equal(cricketBreak.isCricketBreak, true);
+  assert.equal(cricketBreak.isHalftime, false);
+  assert.match(cricketBreak.stageLabel, /Innings Break/i);
+
+  const footballHalftime = detectMatchIntermission({
+    id: 'sony-ten',
+    name: 'Sony Ten 2',
+    category: 'Sports',
+    currentProgram: 'UCL Quarter-Final - Half-Time',
+  });
+  assert.ok(footballHalftime);
+  assert.equal(footballHalftime.isHalftime, true);
+  assert.equal(footballHalftime.stageLabel, 'Halftime Break');
+
+  // Non-sports or active live play without break keywords must return null
+  assert.equal(
+    detectMatchIntermission({
+      id: 'news-tv',
+      name: 'Somoy TV',
+      category: 'News',
+      currentProgram: 'Half-time Bulletin',
+    }),
+    null
+  );
+  assert.equal(
+    detectMatchIntermission({
+      id: 'live-play',
+      name: 'Star Sports 1',
+      category: 'Sports',
+      currentProgram: 'IPL Live: Over 14.2',
+    }),
+    null
+  );
+
+  const playerSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'VideoPlayer.tsx'), 'utf8');
+  assert.ok(playerSrc.includes('data-intermission-trial-nudge="1"'));
+  assert.ok(playerSrc.includes('!isVip'));
+  assert.ok(playerSrc.includes("userTier === 'none' || userTier === 'daily'"));
+
+  const homeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'Home.tsx'), 'utf8');
+  assert.ok(homeSrc.includes('data-home-intermission-nudge="1"'));
+  assert.ok(homeSrc.includes('!adFreeState?.isActive && !adFreeState?.isAdFree'));
+});
+
+test('15. Watch-Party referral bonus awards tiered 7d/10d/14d days with server verification and ReferralModal summary', async () => {
+  const {
+    resolveWatchPartyReferralBonusDays,
+    resolveWatchPartyRewardType,
+    formatWatchPartyBonusReason,
+  } = await import('../server/referralPolicy.ts');
+
+  assert.equal(resolveWatchPartyReferralBonusDays(1), 7);
+  assert.equal(resolveWatchPartyReferralBonusDays(2), 7);
+  assert.equal(resolveWatchPartyReferralBonusDays(6), 10);
+  assert.equal(resolveWatchPartyReferralBonusDays(12), 14);
+  assert.equal(resolveWatchPartyRewardType(10), '1_WEEK_VIP');
+  assert.equal(resolveWatchPartyRewardType(14), '1_MONTH_VIP');
+  assert.match(formatWatchPartyBonusReason('dev_abc123', 12, 14), /\+14 Days VIP/);
+
+  const serverSrc = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8');
+  assert.ok(serverSrc.includes('/api/referrals/record-vip-activation'));
+  assert.ok(serverSrc.includes('vip_verification_required'));
+  assert.ok(serverSrc.includes('watchPartyBonusDays'));
+  assert.ok(serverSrc.includes('seasonalReferralVipCount'));
+
+  const referralLibSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'lib', 'referral.ts'), 'utf8');
+  assert.ok(referralLibSrc.includes('reportReferredVipActivation'));
+  assert.ok(referralLibSrc.includes('/api/referrals/record-vip-activation'));
+
+  const referralModalSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'components', 'ReferralModal.tsx'),
+    'utf8'
+  );
+  assert.ok(referralModalSrc.includes('data-watch-party-referral="1"'));
+  assert.ok(referralModalSrc.includes('+10 Days'));
+  assert.ok(referralModalSrc.includes('+14 Days'));
+});
+
+test('16. 48-hour VIP renewal window surfaces 1-click shortcuts in TopHeader and PremiumModal Redeem tab only for paid VIP', async () => {
+  const {
+    VIP_RENEWAL_WINDOW_SECONDS,
+    getPaidVipRenewalReminderState,
+  } = await import('../src/lib/rewardEntitlement.ts');
+
+  assert.equal(VIP_RENEWAL_WINDOW_SECONDS, 48 * 3600);
+
+  const nowMs = Date.UTC(2026, 11, 10, 12, 0, 0);
+  const in36HoursIso = new Date(nowMs + 36 * 3600 * 1000).toISOString();
+  const in60HoursIso = new Date(nowMs + 60 * 3600 * 1000).toISOString();
+
+  // Paid VIP expiring in 36h triggers the 48h window
+  const active36h = getPaidVipRenewalReminderState({
+    adFreeState: { isActive: true, code: 'MRS-6M-ABCD-EFGH-IJKL', expiryDate: in36HoursIso, durationMonths: 6 },
+    userTier: 'vip',
+    nowMs,
+  });
+  assert.equal(active36h.shouldShow, true);
+  assert.equal(active36h.isWithinRenewalWindow, true);
+  assert.equal(active36h.suggestedRenewalMonths, 6);
+
+  // Dismissed banner hides banner (shouldShow=false) while keeping 48h shortcut state true
+  const dismissed36h = getPaidVipRenewalReminderState({
+    adFreeState: { isActive: true, code: 'MRS-12M-ABCD-EFGH-IJKL', expiryDate: in36HoursIso, durationMonths: 12 },
+    userTier: 'vip',
+    dismissedExpiry: in36HoursIso,
+    nowMs,
+  });
+  assert.equal(dismissed36h.shouldShow, false);
+  assert.equal(dismissed36h.isWithinRenewalWindow, true);
+  assert.equal(dismissed36h.suggestedRenewalMonths, 12);
+
+  // Beyond 48h does not trigger renewal reminder
+  const far60h = getPaidVipRenewalReminderState({
+    adFreeState: { isActive: true, code: 'MRS-1M-ABCD-EFGH-IJKL', expiryDate: in60HoursIso, durationMonths: 1 },
+    userTier: 'vip',
+    nowMs,
+  });
+  assert.equal(far60h.shouldShow, false);
+  assert.equal(far60h.isWithinRenewalWindow, false);
+
+  // Temporary 1h reward users NEVER see paid renewal reminders
+  const tempReward = getPaidVipRenewalReminderState({
+    adFreeState: { isActive: true, code: 'REWARD-1H-XYZ', expiryDate: in36HoursIso, durationMonths: 0 },
+    cachedEntitlement: { kind: 'reward', plan: 'reward1h', expiresAt: in36HoursIso },
+    userTier: 'reward',
+    nowMs,
+  });
+  assert.equal(tempReward.shouldShow, false);
+  assert.equal(tempReward.isWithinRenewalWindow, false);
+
+  const headerSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'TopHeader.tsx'), 'utf8');
+  assert.ok(headerSrc.includes('data-header-renewal-shortcut="1"'));
+  assert.ok(headerSrc.includes('!vipCountdown.isTemporary'));
+
+  const premiumSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'PremiumModal.tsx'), 'utf8');
+  assert.ok(premiumSrc.includes('data-redeem-renewal-shortcut="1"'));
+  assert.ok(premiumSrc.includes('48h Renewal Window'));
+  assert.ok(premiumSrc.includes('reportReferredVipActivation'));
+});
+
+
 
 
 

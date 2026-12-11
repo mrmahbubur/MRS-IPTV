@@ -40,6 +40,8 @@ import { useRealtimeVipCountdown } from '../lib/adSystem';
 import { useAdGate } from '../lib/useAdGate';
 import { CaptchaChallengeWidget } from './CaptchaChallengeWidget';
 import { WatchAdVipButton } from './WatchAdVipButton';
+import { reportReferredVipActivation } from '../lib/referral';
+import { getPaidVipRenewalReminderState } from '../lib/rewardEntitlement';
 import {
   trackGaEvent,
   trackVipOrderCompleted,
@@ -169,7 +171,7 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
   // Copy feedback
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  const { isFreeMode, isVipLocked, adConfig } = useAdGate();
+  const { isFreeMode, isVipLocked, userTier, adConfig } = useAdGate();
   const vipCountdown = useRealtimeVipCountdown(adFreeState);
   const isVipActive = vipCountdown.isActive;
 
@@ -178,6 +180,17 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
   const cachedVipEntitlement = useMemo(
     () => (isOpen ? getCachedEntitlement() : null),
     [isOpen, adFreeState.expiryDate, adFreeState.isActive]
+  );
+  const redeemRenewalReminder = useMemo(
+    () =>
+      isOpen
+        ? getPaidVipRenewalReminderState({
+            adFreeState,
+            cachedEntitlement: cachedVipEntitlement,
+            userTier,
+          })
+        : null,
+    [isOpen, adFreeState, cachedVipEntitlement, userTier]
   );
   const tournamentHighlight = useMemo(
     () => (isOpen ? getRegionalTournamentHighlight(channels) : null),
@@ -259,6 +272,10 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
           trackGaEvent('vip_code_activated', {
             duration_months: claimedMonths,
             source: claimSource,
+          });
+          void reportReferredVipActivation({
+            durationMonths: claimedMonths,
+            activationRef: res.order?.orderId || getLastOrderId() || 'auto_order',
           });
           onStateChange({
             isActive: true,
@@ -655,16 +672,21 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
             }
             if (latest.status === 'verified' && latest.autoActivatedAt) {
               claimAutoActivatedOrder(order.orderId).then(async (ent) => {
+                const resolvedMonths = ent.months || selectedMonths;
                 trackGaEvent('vip_code_activated', {
-                  duration_months: ent.months || selectedMonths,
+                  duration_months: resolvedMonths,
                   source: effectiveSource,
+                });
+                void reportReferredVipActivation({
+                  durationMonths: resolvedMonths,
+                  activationRef: order.orderId,
                 });
                 onStateChange({
                   isActive: true,
                   isAdFree: true,
                   activatedAt: ent.activatedAt,
                   expiryDate: ent.expiresAt,
-                  durationMonths: ent.months,
+                  durationMonths: resolvedMonths,
                   code: 'VIP_PASS',
                   deviceId: localStorage.getItem('mrs_device_id') || ''
                 });
@@ -770,9 +792,14 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
       if (res.success && res.state) {
         setCooldownSecondsLeft(0);
         setRedeemResult(res);
+        const activatedMonths = res.durationMonths || res.state.durationMonths || detectedCodeDuration || selectedMonths;
         trackGaEvent('vip_code_activated', {
-          duration_months: res.durationMonths || res.state.durationMonths || detectedCodeDuration || selectedMonths,
+          duration_months: activatedMonths,
           source: effectiveSource,
+        });
+        void reportReferredVipActivation({
+          durationMonths: activatedMonths,
+          activationRef: trimmedCode,
         });
         broadcastVipStateChange(res.state);
         onStateChange(res.state);
@@ -1925,6 +1952,47 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
           {/* TAB 2: REDEEM CODE */}
           {activeTab === 'redeem' && (
             <div className="space-y-4">
+              {redeemRenewalReminder?.isWithinRenewalWindow && (
+                <div
+                  data-redeem-renewal-shortcut="1"
+                  className="rounded-xl bg-amber-500/10 border border-amber-400/40 p-3.5 flex flex-wrap items-center justify-between gap-2.5 text-xs"
+                >
+                  <div className="min-w-0">
+                    <p className="font-bold text-amber-200 flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                      <span>
+                        48h Renewal Window · Expires in {redeemRenewalReminder.remainingLabel}
+                      </span>
+                    </p>
+                    <p className="text-[11px] text-[#C9D1E0] mt-0.5">
+                      Need a fresh pass code? Switch straight to discounted 6M or 12M renewal checkout:
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedMonths(6);
+                        handleSelectTab('packages');
+                      }}
+                      className="min-h-[34px] px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-[11px] font-extrabold text-emerald-300 cursor-pointer whitespace-nowrap"
+                    >
+                      Renew 6M (-50 TK)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedMonths(12);
+                        handleSelectTab('packages');
+                      }}
+                      className="min-h-[34px] px-2.5 py-1 rounded-lg btn-premium-gold text-[11px] font-extrabold text-white cursor-pointer whitespace-nowrap"
+                    >
+                      Renew 12M (-100 TK)
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="premium-card rounded-xl p-4 space-y-2">
                 <p className="text-xs text-white">
                   Paste or enter the activation code sent to your email (<span className="font-mono text-[#F5B301]">MRS-1M-XXXX-XXXX-XXXX</span>).

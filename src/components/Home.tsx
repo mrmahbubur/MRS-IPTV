@@ -16,7 +16,7 @@ import { getStoredAdFreeState } from '../lib/codes';
 import { useBroadcastTheme } from '../lib/themeSystem';
 import { LegalPolicyModal } from './LegalPolicyModal';
 import { useAdGate } from '../lib/useAdGate';
-import { isVipChannel, getSportsMatchTeaser, isMajorMatchChannel, getPreKickoffMatchHighlight, getRegionalTournamentHighlight } from '../lib/channelVip';
+import { isVipChannel, getSportsMatchTeaser, isMajorMatchChannel, getPreKickoffMatchHighlight, getRegionalTournamentHighlight, detectMatchIntermission } from '../lib/channelVip';
 import { WatchAdVipButton } from './WatchAdVipButton';
 import type { ConversionFunnelSource } from '../lib/analytics';
 
@@ -522,6 +522,7 @@ export const Home: React.FC<HomeProps> = ({
   sportsSwitchCount = 0
 }) => {
   const [switchBannerDismissed, setSwitchBannerDismissed] = useState(false);
+  const [intermissionDismissed, setIntermissionDismissed] = useState(false);
   const mainHomeScrollRef = useRef<HTMLDivElement>(null);
   usePassiveTouchScroll(mainHomeScrollRef);
   const remoteConfig = useRemoteConfig();
@@ -781,6 +782,15 @@ export const Home: React.FC<HomeProps> = ({
     () => getRegionalTournamentHighlight(countryFilteredChannels.length > 0 ? countryFilteredChannels : channels),
     [countryFilteredChannels, channels]
   );
+
+  const intermissionHighlight = useMemo(() => {
+    const pool = countryFilteredChannels.length > 0 ? countryFilteredChannels : channels;
+    for (const ch of pool) {
+      const info = detectMatchIntermission(ch);
+      if (info) return { channel: ch, info };
+    }
+    return null;
+  }, [countryFilteredChannels, channels]);
 
   /* -------------------------------------------------------------------------- */
   /*                            Sub-Views Handling                              */
@@ -1665,6 +1675,68 @@ export const Home: React.FC<HomeProps> = ({
                     </div>
                   );
                 })()}
+
+              {isFreeMode &&
+                !adFreeState?.isActive &&
+                !adFreeState?.isAdFree &&
+                (userTier === 'none' || userTier === 'daily') &&
+                intermissionHighlight &&
+                !intermissionDismissed && (
+                  <div
+                    data-home-intermission-nudge="1"
+                    className="mrs-free-upsell rounded-xl bg-amber-500/10 border border-amber-400/35 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs"
+                  >
+                    <div className="min-w-0 flex items-center gap-2.5">
+                      <span className="px-2 py-0.5 rounded bg-amber-400/20 border border-amber-400/40 text-amber-200 font-mono text-[10px] font-bold uppercase shrink-0">
+                        {intermissionHighlight.info.stageLabel}
+                      </span>
+                      <p className="text-[#E2E8F0] truncate">
+                        <strong className="text-white font-bold">{intermissionHighlight.info.matchTitle}:</strong>{' '}
+                        <span className="text-amber-200">
+                          {(adConfig.monetag?.rewardedEnabled || adConfig.rewards?.anyRewardedAvailable)
+                            ? 'Match break right now — grab a 1h ad-free VIP trial before action resumes.'
+                            : 'Match break right now — switch to 6M/12M VIP for zero-ad play.'}
+                        </span>
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {(adConfig.monetag?.rewardedEnabled || adConfig.rewards?.anyRewardedAvailable) && (
+                        <WatchAdVipButton
+                          variant="header"
+                          trackingSource="home_intermission"
+                          adFreeState={adFreeState || getStoredAdFreeState()}
+                          onRewardedGranted={onRewardedGranted}
+                        />
+                      )}
+                      {onOpenVipModal && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onOpenVipModal(6, 'home_match_perks')}
+                            className="min-h-[32px] px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-[11px] font-extrabold text-emerald-300 cursor-pointer"
+                          >
+                            6M (-50 TK)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onOpenVipModal(12, 'home_match_perks')}
+                            className="min-h-[32px] px-2.5 py-1 rounded-lg btn-premium-gold text-[11px] font-extrabold text-white cursor-pointer"
+                          >
+                            12M (-100 TK)
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        aria-label="Dismiss match break notice"
+                        onClick={() => setIntermissionDismissed(true)}
+                        className="min-h-[32px] px-2 py-1 rounded-lg text-[#94A3B8] hover:text-white hover:bg-white/10 text-[11px] cursor-pointer"
+                      >
+                        Hide
+                      </button>
+                    </div>
+                  </div>
+                )}
 
               {isFreeMode &&
                 !adFreeState?.isActive &&

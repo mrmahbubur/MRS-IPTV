@@ -1,4 +1,5 @@
 import { getDeviceId, getBrowserFingerprint } from './codes';
+import { getCachedEntitlement } from './mrsVip';
 import { getRemainingTimestampSeconds, parseTimestampMs } from './rewardEntitlement';
 import { ReferralStats, AdFreeState } from '../types';
 
@@ -371,6 +372,46 @@ export async function applyReferralCodeManually(
       success: false,
       message: 'Network error while verifying referral code. Please try again.'
     };
+  }
+}
+
+/**
+ * Notifies the backend when a referred friend activates a paid VIP pass (1M/2M/6M/12M)
+ * so the referrer earns tiered Watch-Party bonus VIP days (+7d / +10d / +14d).
+ */
+export async function reportReferredVipActivation(opts: {
+  durationMonths: number;
+  activationRef?: string;
+}): Promise<{ rewarded: boolean; bonusDays: number }> {
+  if (typeof window === 'undefined') return { rewarded: false, bonusDays: 0 };
+  const referredBy = getReferredByCode();
+  if (!referredBy) return { rewarded: false, bonusDays: 0 };
+
+  const token = getCachedEntitlement()?.token || '';
+  const deviceId = getDeviceId();
+  try {
+    const res = await fetch('/api/referrals/record-vip-activation', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({
+        deviceId,
+        referredBy,
+        durationMonths: opts.durationMonths,
+        activationRef: opts.activationRef,
+        token: token || undefined,
+      }),
+    });
+    if (!res.ok) return { rewarded: false, bonusDays: 0 };
+    const data = await res.json();
+    return {
+      rewarded: Boolean(data?.rewarded),
+      bonusDays: Number(data?.bonusDays || 0),
+    };
+  } catch {
+    return { rewarded: false, bonusDays: 0 };
   }
 }
 

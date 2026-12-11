@@ -112,6 +112,7 @@ export interface ReferralVisit {
   totalStaySeconds: number;
   purchasedVip: boolean;
   purchaseDate?: string;
+  packageMonths?: number;
   deviceType?: string;
   browser?: string;
 }
@@ -128,6 +129,8 @@ export interface ReferralReward {
   aiConfirmed: boolean;
   aiAuditSummary: string;
   status: 'active' | 'expired';
+  activationRef?: string;
+  packageMonths?: number;
 }
 
 export interface ReferralStats {
@@ -139,6 +142,8 @@ export interface ReferralStats {
   totalUniqueClicks: number;
   qualified30hUsersCount: number;
   vipPurchasesCount: number;
+  watchPartyBonusDays?: number;
+  seasonalReferralVipCount?: number;
   activeVipReward: {
     isActive: boolean;
     rewardType?: '1_WEEK_VIP' | '1_MONTH_VIP';
@@ -161,6 +166,7 @@ export interface ReferralStats {
     deviceIdPreview: string;
     totalStayHours: number;
     purchasedVip: boolean;
+    packageMonths?: number;
     lastActiveText: string;
   }>;
   aiAuditVerdict: {

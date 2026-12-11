@@ -1668,6 +1668,11 @@ export default function App() {
           onOpenAccountModal={handleOpenAccountModal}
           searchHistory={searchHistory}
           onClearSearchHistory={clearSearchHistory}
+          renewalReminder={renewalReminder}
+          onQuickRenew={(months) => {
+            dismissRenewalReminder();
+            openVipModal(months, 'renewal_reminder', 'renewal_reminder', 'packages');
+          }}
         />}
 
         {/* First-Visit Free Access Utility Bar (Theme-Reactive Broadcast Strip) */}
@@ -1714,7 +1719,7 @@ export default function App() {
           </div>
         )}
 
-        {/* Automated Renewal Reminder Header Banner (24h before paid VIP expires, one-time per expiry cycle) */}
+        {/* Automated Renewal Reminder Header Banner (48h before paid VIP expires, one-time per expiry cycle) */}
         {(!selectedChannel || isAppPip) && renewalReminder.shouldShow && (
           <div
             data-vip-renewal-banner="1"
@@ -1747,6 +1752,18 @@ export default function App() {
                 >
                   Renew {renewalReminder.planMonths}M Pass
                 </button>
+                {renewalReminder.planMonths !== 6 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      dismissRenewalReminder();
+                      openVipModal(6, 'renewal_reminder', 'renewal_reminder');
+                    }}
+                    className="hidden sm:inline-flex items-center min-h-[36px] px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-[11px] font-extrabold text-emerald-300 cursor-pointer whitespace-nowrap"
+                  >
+                    6M (-50 TK)
+                  </button>
+                )}
                 <button
                   type="button"
                   aria-label="Dismiss VIP renewal reminder"
@@ -1913,7 +1930,7 @@ export default function App() {
                     onChannelError={markChannelOffline}
                     adFreeState={adFreeState}
                     onRewardedGranted={(newState) => setAdFreeState(newState)}
-                    onOpenVipModal={() => openVipModal(1, 'default', 'banner_player_below')}
+                    onOpenVipModal={(months = 1) => openVipModal(months, 'default', 'banner_player_below')}
                     onPlaybackConfirmed={(ch) => {
                       if (!confirmedPlaybackStartRef.current || confirmedPlaybackStartRef.current.channelId !== ch.id) {
                         confirmedPlaybackStartRef.current = { channelId: ch.id, startedAt: Date.now() };

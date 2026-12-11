@@ -851,7 +851,7 @@ export function cleanupExpiredOrRevokedRewardArtifacts(
 }
 
 export const VIP_RENEWAL_REMINDER_DISMISSED_KEY = 'mrs_vip_renewal_reminder_dismissed';
-export const VIP_RENEWAL_WINDOW_SECONDS = 24 * 3600;
+export const VIP_RENEWAL_WINDOW_SECONDS = 48 * 3600;
 
 export function resolveRenewalPlanMonths(durationMonths?: unknown, plan?: unknown): 1 | 2 | 6 | 12 {
   const num = Number(durationMonths);
@@ -879,6 +879,8 @@ export function formatRemainingExpiryLabel(remainingSeconds: number): string {
 
 export interface PaidVipRenewalReminderState {
   shouldShow: boolean;
+  isWithinRenewalWindow: boolean;
+  suggestedRenewalMonths: 6 | 12;
   remainingSeconds: number;
   remainingLabel: string;
   planMonths: 1 | 2 | 6 | 12;
@@ -894,6 +896,7 @@ export function getPaidVipRenewalReminderState(opts: {
 }): PaidVipRenewalReminderState {
   const { adFreeState, cachedEntitlement, userTier, dismissedExpiry, nowMs = Date.now() } = opts || {};
   const planMonths = resolveRenewalPlanMonths(adFreeState?.durationMonths, cachedEntitlement?.plan);
+  const suggestedRenewalMonths: 6 | 12 = planMonths === 12 ? 12 : 6;
   const expiryDate =
     (typeof adFreeState?.expiryDate === 'string' && adFreeState.expiryDate.trim()) ||
     (typeof cachedEntitlement?.expiresAt === 'string' && cachedEntitlement.expiresAt.trim()) ||
@@ -901,6 +904,8 @@ export function getPaidVipRenewalReminderState(opts: {
 
   const empty: PaidVipRenewalReminderState = {
     shouldShow: false,
+    isWithinRenewalWindow: false,
+    suggestedRenewalMonths,
     remainingSeconds: 0,
     remainingLabel: '',
     planMonths,
@@ -922,18 +927,23 @@ export function getPaidVipRenewalReminderState(opts: {
     return empty;
   }
 
+  const remainingLabel = formatRemainingExpiryLabel(remainingSeconds);
+
   if (dismissedExpiry && dismissedExpiry === expiryDate) {
     return {
       ...empty,
+      isWithinRenewalWindow: true,
       remainingSeconds,
-      remainingLabel: formatRemainingExpiryLabel(remainingSeconds),
+      remainingLabel,
     };
   }
 
   return {
     shouldShow: true,
+    isWithinRenewalWindow: true,
+    suggestedRenewalMonths,
     remainingSeconds,
-    remainingLabel: formatRemainingExpiryLabel(remainingSeconds),
+    remainingLabel,
     planMonths,
     expiryDate,
   };

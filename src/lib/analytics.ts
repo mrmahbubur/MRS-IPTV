@@ -3,6 +3,8 @@ export const GA_MEASUREMENT_ID = 'G-L1NB0LV3VX';
 export type ConversionFunnelSource =
   | 'home_match_perks'
   | 'pre_kickoff_match'
+  | 'home_intermission'
+  | 'intermission_nudge'
   | 'reward_expired'
   | 'plan_expired'
   | 'renewal_reminder'
@@ -25,6 +27,8 @@ export type ConversionFunnelSource =
 const CONVERSION_FUNNEL_SOURCES: ReadonlySet<string> = new Set<ConversionFunnelSource>([
   'home_match_perks',
   'pre_kickoff_match',
+  'home_intermission',
+  'intermission_nudge',
   'reward_expired',
   'plan_expired',
   'renewal_reminder',
