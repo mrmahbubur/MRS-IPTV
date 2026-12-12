@@ -890,6 +890,74 @@ export function claimOrderVip({ orderId, deviceId }) {
   });
 }
 
+export function computeOrderClaimProof(order) {
+  if (!order || !order.public_id || !order.email || !order.created_at) return null;
+  const input = `order-claim:${String(order.public_id).trim().toUpperCase()}:${String(order.email).trim().toLowerCase()}:${String(order.created_at)}`;
+  return createHmac('sha256', config.tokenSecret).update(input).digest('hex');
+}
+
+function safeHexEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const ba = Buffer.from(a.trim().toLowerCase(), 'utf8');
+  const bb = Buffer.from(b.trim().toLowerCase(), 'utf8');
+  if (ba.length === 0 || ba.length !== bb.length) return false;
+  return timingSafeEqual(ba, bb);
+}
+
+/**
+ * 1-tap instant VIP activation from the live checkout drawer once an order is verified,
+ * authenticated by the cryptographic claimSecret issued to the submitting browser session.
+ */
+export function claimVerifiedOrderPass({ orderId, claimSecret, deviceId, deviceLabel = 'Web Browser' }) {
+  const cleanOrderId = String(orderId ?? '').trim().toUpperCase();
+  if (!cleanOrderId) return fail(400, 'invalid_order', 'Order ID is required.');
+  const cleanDeviceId = sanitizeDeviceId(deviceId);
+  if (!cleanDeviceId) return fail(400, 'invalid_device', 'Missing device identifier.');
+
+  const order = get('SELECT * FROM orders WHERE public_id=?', cleanOrderId);
+  if (!order) return fail(404, 'not_found', 'Order not found.');
+
+  const expectedProof = computeOrderClaimProof(order);
+  if (!expectedProof || !safeHexEqual(String(claimSecret ?? ''), expectedProof)) {
+    return fail(403, 'invalid_claim_secret', 'Browser checkout session proof could not be verified. Enter the code sent to your email.');
+  }
+
+  if (order.status !== 'verified' || !order.code_id) {
+    return fail(409, 'not_verified', 'Payment is not verified yet.');
+  }
+
+  const codeRow = get('SELECT * FROM codes WHERE id=?', order.code_id);
+  if (!codeRow) return fail(404, 'not_found', 'Assigned VIP pass code not found.');
+  if (codeRow.status === 'revoked') {
+    const rowPlan = PLANS[codeRow.plan] || PLANS['1m'];
+    return fail(403, 'revoked', 'This code has been disabled. Contact support.', 'REVOKED', {
+      plan: codeRow.plan,
+      planLabel: rowPlan?.label,
+    });
+  }
+
+  const result = activatePass({
+    code: codeRow.code,
+    email: order.email,
+    deviceId: cleanDeviceId,
+    deviceLabel,
+  });
+
+  if (!result.ok) {
+    if (order.auto_activated_at && result.code === 'ALREADY_USED') {
+      return claimOrderVip({ orderId: cleanOrderId, deviceId: cleanDeviceId });
+    }
+    return result;
+  }
+
+  audit('user', 'order_verified_instant_claim', order.id, { plan: order.plan, extended: Boolean(result.extended) });
+  return {
+    ...result,
+    instantClaim: true,
+    orderId: order.public_id,
+  };
+}
+
 const DEVICE_HASH_RE = /^[a-f0-9]{16,64}$/i;
 
 export function getDeviceBlacklistEntry(deviceHash) {

@@ -428,6 +428,29 @@ export function detectMatchIntermission(
   };
 }
 
+export interface SportsFailoverTipParams {
+  channel: Partial<Channel> | null | undefined;
+  failoverCount: number;
+  isVip: boolean;
+  isFreeMode: boolean;
+  userTier: string;
+  dismissed?: boolean;
+}
 
-
-
+/**
+ * Determines whether to show a subtle, dismissible below-player VIP priority route tip
+ * only to free/daily viewers experiencing >= 2 stream stalls or failovers on a sports channel.
+ */
+export function shouldShowSportsFailoverVipTip({
+  channel,
+  failoverCount,
+  isVip,
+  isFreeMode,
+  userTier,
+  dismissed = false,
+}: SportsFailoverTipParams): boolean {
+  if (!channel || !isFreeMode || isVip || dismissed) return false;
+  if (userTier !== 'none' && userTier !== 'daily') return false;
+  if (!isMajorMatchChannel(channel)) return false;
+  return Number.isFinite(failoverCount) && failoverCount >= 2;
+}

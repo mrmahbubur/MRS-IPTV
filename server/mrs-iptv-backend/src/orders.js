@@ -33,6 +33,7 @@ export function publicOrder(order) {
     copyEmailStatus: order.copy_email_status || null,
     autoActivateAt: order.auto_activate_at || null,
     autoActivatedAt: order.auto_activated_at || null,
+    readyForInstantClaim: Boolean(order.status === 'verified' && order.code_id),
     createdAt: order.created_at,
     updatedAt: order.updated_at || order.created_at,
   };

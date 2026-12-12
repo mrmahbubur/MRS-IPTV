@@ -13,7 +13,7 @@ import { ChannelListeningPanel, type GuidePlaybackStatus } from './ChannelListen
 import { AdBannerUnit } from './AdBannerUnit';
 import { WatchAdVipButton } from './WatchAdVipButton';
 import { useAdGate } from '../lib/useAdGate';
-import { detectMatchIntermission } from '../lib/channelVip';
+import { detectMatchIntermission, shouldShowSportsFailoverVipTip } from '../lib/channelVip';
 import { getStoredAdFreeState } from '../lib/codes';
 import { sanitizeClientPlaybackError, type PlayerAdapter } from '../lib/playerAdapter';
 import {
@@ -22,7 +22,7 @@ import {
   Tv, SlidersHorizontal, Lock, Unlock, Minimize2,
   Sun, ExternalLink, ShieldAlert, Trophy, Film, Newspaper,
   Music, Globe, Smile, Compass, Tv2, Grid, ChevronDown, Star, LayoutGrid,
-  MoreVertical, Radio, Signal, HelpCircle, Check, Info
+  MoreVertical, Radio, Signal, HelpCircle, Check, Info, Crown
 } from 'lucide-react';
 import {
   isMobileDevice,
@@ -175,6 +175,8 @@ export default function VideoPlayer({
   const { isFreeMode, userTier, adConfig } = useAdGate();
   const intermissionInfo = useMemo(() => detectMatchIntermission(channel), [channel]);
   const [intermissionDismissed, setIntermissionDismissed] = useState<boolean>(false);
+  const [failoverStallCount, setFailoverStallCount] = useState<number>(0);
+  const [failoverTipDismissed, setFailoverTipDismissed] = useState<boolean>(false);
 
   useEffect(() => {
     try {
@@ -182,8 +184,13 @@ export default function VideoPlayer({
         typeof window !== 'undefined' &&
         window.sessionStorage.getItem(`mrs_intermission_nudge_dismissed_${channel.id}`) === '1';
       setIntermissionDismissed(Boolean(dismissed));
+      const failoverDismissed =
+        typeof window !== 'undefined' &&
+        window.sessionStorage.getItem(`mrs_failover_vip_tip_dismissed_${channel.id}`) === '1';
+      setFailoverTipDismissed(Boolean(failoverDismissed));
     } catch {
       setIntermissionDismissed(false);
+      setFailoverTipDismissed(false);
     }
   }, [channel.id]);
 
@@ -193,6 +200,26 @@ export default function VideoPlayer({
       window.sessionStorage.setItem(`mrs_intermission_nudge_dismissed_${channel.id}`, '1');
     } catch {}
   }, [channel.id]);
+
+  const handleDismissFailoverTip = useCallback(() => {
+    setFailoverTipDismissed(true);
+    try {
+      window.sessionStorage.setItem(`mrs_failover_vip_tip_dismissed_${channel.id}`, '1');
+    } catch {}
+  }, [channel.id]);
+
+  const showSportsFailoverVipTip = useMemo(
+    () =>
+      shouldShowSportsFailoverVipTip({
+        channel,
+        failoverCount: failoverStallCount,
+        isVip,
+        isFreeMode,
+        userTier,
+        dismissed: failoverTipDismissed,
+      }),
+    [channel, failoverStallCount, isVip, isFreeMode, userTier, failoverTipDismissed]
+  );
 
   // 1. Playback & Self-Healing State (confirmedPlayingChannelId updates strictly on genuine media settlement)
   const [isPlaying, setIsPlaying] = useState(true);
@@ -398,6 +425,7 @@ export default function VideoPlayer({
     const timer = setTimeout(() => {
       if (isBuffering && !hasError) {
         setStallToast(true);
+        setFailoverStallCount((c) => c + 1);
       }
     }, 10000);
     return () => clearTimeout(timer);
@@ -415,6 +443,7 @@ export default function VideoPlayer({
     setAutoHealAttempt(0);
     setAutoHealStatus(null);
     setStallToast(false);
+    setFailoverStallCount(0);
   }, [channel.id, channel.m3u8Url, channel.name]);
 
   const showToastHud = useCallback((type: 'volume' | 'brightness' | 'info', text: string) => {
@@ -910,6 +939,7 @@ export default function VideoPlayer({
     if (candidateUrls.length > 1 && activeMirrorIdx < candidateUrls.length - 1) {
       const nextMirror = activeMirrorIdx + 1;
       setActiveMirrorIdx(nextMirror);
+      setFailoverStallCount((c) => c + 1);
       setAutoHealStatus(`Auto-switching to backup live mirror line ${nextMirror + 1} of ${candidateUrls.length}...`);
       setIsBuffering(true);
       setGuidePlaybackStatus('connecting');
@@ -921,6 +951,7 @@ export default function VideoPlayer({
     if (autoHealAttempt < 4) {
       const nextAttempt = autoHealAttempt + 1;
       setAutoHealAttempt(nextAttempt);
+      setFailoverStallCount((c) => c + 1);
       const fallbackProfiles: ProxyMode[] = ['chrome', 'vlc', 'smarters', 'smarttv'];
       const nextProfile = fallbackProfiles[(nextAttempt - 1) % fallbackProfiles.length];
 
@@ -2140,6 +2171,65 @@ export default function VideoPlayer({
                 </div>
               </div>
             )}
+
+          {showSportsFailoverVipTip && (
+            <div
+              data-sports-failover-vip-tip="1"
+              className="mrs-free-upsell p-3 rounded-[12px] bg-[#0B1430] border border-[#00D9FF]/35 flex flex-wrap items-center justify-between gap-2.5 text-xs"
+            >
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="px-2 py-0.5 rounded bg-[#00D9FF]/15 border border-[#00D9FF]/35 text-[#7CEEFF] font-mono text-[10px] font-bold uppercase shrink-0 flex items-center gap-1">
+                    <Zap className="w-3 h-3 shrink-0" />
+                    <span>Multi-CDN VIP Priority Routes</span>
+                  </span>
+                  <span className="font-bold text-white truncate">
+                    Free mirror switched {failoverStallCount}× during {channel.name}
+                  </span>
+                </div>
+                <p className="text-[11px] text-[#C9D1E0]">
+                  Multi-CDN VIP priority routes stay smoother during peak live matches without free-mirror congestion.
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {(adConfig.monetag?.rewardedEnabled || adConfig.rewards?.anyRewardedAvailable) && (
+                  <WatchAdVipButton
+                    variant="header"
+                    trackingSource="sports_failover_tip"
+                    adFreeState={adFreeState || getStoredAdFreeState()}
+                    onRewardedGranted={onRewardedGranted}
+                  />
+                )}
+                {onOpenVipModal && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onOpenVipModal(6)}
+                      className="min-h-[34px] px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-[11px] font-extrabold text-emerald-300 cursor-pointer whitespace-nowrap"
+                    >
+                      6M (-50 TK)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenVipModal(12)}
+                      className="min-h-[34px] px-2.5 py-1 rounded-lg btn-premium-gold text-[11px] font-extrabold text-white cursor-pointer whitespace-nowrap inline-flex items-center gap-1"
+                    >
+                      <Crown className="w-3 h-3 shrink-0" />
+                      <span>12M (-100 TK)</span>
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  aria-label="Dismiss priority route tip"
+                  onClick={handleDismissFailoverTip}
+                  className="w-8 h-8 flex items-center justify-center rounded-lg text-white/60 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

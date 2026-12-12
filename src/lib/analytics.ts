@@ -5,6 +5,7 @@ export type ConversionFunnelSource =
   | 'pre_kickoff_match'
   | 'home_intermission'
   | 'intermission_nudge'
+  | 'sports_failover_tip'
   | 'reward_expired'
   | 'plan_expired'
   | 'renewal_reminder'
@@ -29,6 +30,7 @@ const CONVERSION_FUNNEL_SOURCES: ReadonlySet<string> = new Set<ConversionFunnelS
   'pre_kickoff_match',
   'home_intermission',
   'intermission_nudge',
+  'sports_failover_tip',
   'reward_expired',
   'plan_expired',
   'renewal_reminder',

@@ -147,3 +147,76 @@ export function clearCheckoutPrefs(storage?: Pick<Storage, 'removeItem'> | null)
     // Ignore storage removal errors
   }
 }
+
+export interface GroupBulkPassQuote {
+  passCount: number;
+  months: 6 | 12;
+  currencyTab: CheckoutCurrencyTab;
+  totalDevices: number;
+  unitPriceLabel: string;
+  totalPriceLabel: string;
+  totalSavingsTk: number;
+  totalSavingsLabel: string;
+}
+
+export function calculateGroupBulkPassQuote({
+  passCount = 2,
+  months = 6,
+  currencyTab = 'bd',
+}: {
+  passCount?: number;
+  months?: 6 | 12;
+  currencyTab?: CheckoutCurrencyTab;
+}): GroupBulkPassQuote {
+  const safeCount = Math.min(5, Math.max(2, Math.round(Number(passCount) || 2)));
+  const safeMonths: 6 | 12 = Number(months) === 12 ? 12 : 6;
+  const safeCurrency: CheckoutCurrencyTab = currencyTab === 'intl' ? 'intl' : 'bd';
+
+  const unitBd = safeMonths === 12 ? 1220 : 610;
+  const unitUsd = safeMonths === 12 ? 12 : 6;
+  const unitSavingsTk = safeMonths === 12 ? 100 : 50;
+  const totalSavingsTk = unitSavingsTk * safeCount;
+
+  const unitPriceLabel = safeCurrency === 'bd' ? `${unitBd} TK` : `$${unitUsd}`;
+  const totalPriceLabel =
+    safeCurrency === 'bd'
+      ? `${(unitBd * safeCount).toLocaleString()} TK`
+      : `$${unitUsd * safeCount}`;
+
+  return {
+    passCount: safeCount,
+    months: safeMonths,
+    currencyTab: safeCurrency,
+    totalDevices: safeCount * 2,
+    unitPriceLabel,
+    totalPriceLabel,
+    totalSavingsTk,
+    totalSavingsLabel: `Save ${totalSavingsTk} TK`,
+  };
+}
+
+export function buildBulkPassWhatsAppUrl({
+  whatsappPhone = '8801810853282',
+  passCount = 2,
+  months = 6,
+  currencyTab = 'bd',
+  email = '',
+}: {
+  whatsappPhone?: string;
+  passCount?: number;
+  months?: 6 | 12;
+  currencyTab?: CheckoutCurrencyTab;
+  email?: string;
+}): string {
+  const cleanPhone = String(whatsappPhone || '8801810853282').replace(/[^\d]/g, '') || '8801810853282';
+  const quote = calculateGroupBulkPassQuote({ passCount, months, currencyTab });
+  const lines = [
+    `Hello Admin, I want to order a Group / Watch-Party Bulk VIP Bundle (${quote.passCount} passes × ${quote.months} Months).`,
+    `📺 Coverage: ${quote.passCount} separate codes (up to ${quote.totalDevices} devices total)`,
+    `💳 Total Estimate: ${quote.totalPriceLabel} (${quote.totalSavingsLabel})`,
+    email && email.trim() ? `✉️ Delivery Email: ${email.trim()}` : '',
+    `Please share payment confirmation details so we can activate together.`,
+  ].filter(Boolean);
+  return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(lines.join('\n'))}`;
+}
+

@@ -21,6 +21,8 @@ import {
   checkEntitlement,
   resetDevice,
   claimOrderVip,
+  computeOrderClaimProof,
+  claimVerifiedOrderPass,
   checkActivationLockout,
   recordActivationAttempt,
   formatApiError,
@@ -185,7 +187,11 @@ export function createPaymentRouter(options: { channelLookup?: (targetUrl: strin
       ip: clientIp,
       userAgent: req.get('user-agent'),
     });
-    res.status(created ? 201 : 200).json(publicOrder(order));
+    const claimSecret = computeOrderClaimProof(order);
+    res.status(created ? 201 : 200).json({
+      ...publicOrder(order),
+      ...(claimSecret ? { claimSecret } : {}),
+    });
   });
 
   router.post('/orders', limiter(3600_000, config.production ? 20 : 1000), upload.single('screenshot'), submitOrderHandler);
@@ -210,6 +216,18 @@ export function createPaymentRouter(options: { channelLookup?: (targetUrl: strin
     if (!r.ok) return res.status(r.status).json({ error: formatApiError(r) });
     const { ok, ...rest } = r;
     res.json(rest);
+  });
+
+  router.post('/orders/:id/activate-verified', limiter(60_000, 30), (req: Request, res: Response) => {
+    const r = claimVerifiedOrderPass({
+      orderId: req.params.id,
+      claimSecret: req.body?.claimSecret,
+      deviceId: req.body?.deviceId,
+      deviceLabel: req.body?.deviceLabel || req.get('user-agent')?.slice(0, 48),
+    });
+    if (!r.ok) return res.status(r.status).json({ ok: false, error: formatApiError(r) });
+    const { ok, ...rest } = r;
+    res.json({ ok: true, ...rest });
   });
 
   router.post('/redeem', limiter(15 * 60_000, config.production ? 12 : 1000, { skipSuccessfulRequests: true }), (req: Request, res: Response) => {

@@ -853,8 +853,239 @@ test('19. Regional payment quick-fill persists non-sensitive preferences, exclud
   assert.ok(premiumSrc.includes('clearCheckoutPrefs'));
 });
 
+test('20. Live payment ledger auto-claim proof activates verified orders without leaking raw VIP codes on GET endpoints', async () => {
+  const { run, get } = await import('../server/mrs-iptv-backend/src/db.js');
+  const { randomCode } = await import('../server/mrs-iptv-backend/src/codes.js');
+  const { publicOrder } = await import('../server/mrs-iptv-backend/src/orders.js');
+  const { computeOrderClaimProof, claimVerifiedOrderPass } = await import('../server/mrs-iptv-backend/src/redeem.js');
 
+  const tag = `t20_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const publicId = `MRS-T20-${tag.toUpperCase().slice(-6)}`;
+  const email = `${tag}@example.com`;
+  const testCode = randomCode('6m');
+  const deviceId = `device_${tag}_1234567890abcdef`;
+  const createdAt = new Date().toISOString();
 
+  let codeId = 0;
+  let orderId = 0;
 
+  try {
+    const codeInsert = run(
+      `INSERT INTO codes(code, plan, status, issued_at, created_at)
+       VALUES (?, '6m', 'issued', ?, ?)`,
+      testCode,
+      createdAt,
+      createdAt
+    );
+    codeId = Number(codeInsert.lastInsertRowid);
 
+    const orderInsert = run(
+      `INSERT INTO orders(public_id, status, plan, region, channel, currency, expected_minor, customer_name, email, phone, trx_id, trx_kind, code_id, verification_method, created_at, updated_at, verified_at)
+       VALUES (?, 'verified', '6m', 'BD', 'bkash', 'BDT', 61000, 'Test Buyer', ?, '+8801711000222', ?, 'bkash_trx', ?, 'ledger_test', ?, ?, ?)`,
+      publicId,
+      email,
+      `TRX${Date.now().toString(36).toUpperCase()}`,
+      codeId,
+      createdAt,
+      createdAt,
+      createdAt
+    );
+    orderId = Number(orderInsert.lastInsertRowid);
+    run('UPDATE codes SET order_id=? WHERE id=?', orderId, codeId);
+
+    const orderRow = get('SELECT * FROM orders WHERE id=?', orderId);
+    const pub = publicOrder(orderRow);
+    assert.equal(pub.readyForInstantClaim, true);
+    assert.ok(!JSON.stringify(pub).includes(testCode), 'publicOrder must never leak raw VIP codes');
+
+    const claimSecret = computeOrderClaimProof(orderRow);
+    assert.ok(claimSecret && claimSecret.length >= 32);
+
+    const badRes = claimVerifiedOrderPass({
+      orderId: publicId,
+      claimSecret: '0'.repeat(64),
+      deviceId,
+      deviceLabel: 'Test Browser',
+    });
+    assert.equal(badRes.ok, false);
+    assert.equal(badRes.status, 403);
+    assert.equal(badRes.code, 'invalid_claim_secret');
+
+    const goodRes = claimVerifiedOrderPass({
+      orderId: publicId,
+      claimSecret,
+      deviceId,
+      deviceLabel: 'Test Browser',
+    });
+    assert.equal(goodRes.ok, true);
+    assert.equal(goodRes.instantClaim, true);
+    assert.equal(goodRes.orderId, publicId);
+    assert.ok(typeof goodRes.token === 'string' && goodRes.token.length > 20);
+  } finally {
+    const userRow = get('SELECT id FROM users WHERE email=?', email);
+    if (orderId) {
+      run(`DELETE FROM audit_log WHERE detail LIKE ? OR order_id = ?`, `%${tag}%`, orderId);
+    }
+    if (userRow?.id) {
+      run(
+        `DELETE FROM devices WHERE entitlement_id IN (SELECT id FROM entitlements WHERE user_id=?) OR code_id=?`,
+        userRow.id,
+        codeId
+      );
+      run(`DELETE FROM entitlements WHERE user_id=?`, userRow.id);
+      run(`DELETE FROM users WHERE id=?`, userRow.id);
+    }
+    if (orderId) run(`DELETE FROM orders WHERE id=?`, orderId);
+    if (codeId) run(`DELETE FROM codes WHERE id=?`, codeId);
+  }
+
+  const routerSrc = fs.readFileSync(path.join(process.cwd(), 'server', 'paymentRouter.ts'), 'utf8');
+  assert.ok(routerSrc.includes('/orders/:id/activate-verified'));
+  assert.ok(routerSrc.includes('computeOrderClaimProof'));
+
+  const sdkSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'lib', 'mrsVip.ts'), 'utf8');
+  assert.ok(sdkSrc.includes('claimVerifiedOrder'));
+  assert.ok(sdkSrc.includes('hasOrderClaimSecret'));
+
+  const premiumSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'PremiumModal.tsx'), 'utf8');
+  assert.ok(premiumSrc.includes('data-live-ledger-autoclaim-toast="1"'));
+  assert.ok(premiumSrc.includes('data-instant-claim-vip-btn="1"'));
+  assert.ok(premiumSrc.includes('Activate VIP Now'));
+});
+
+test('21. Smart channel-outage failover tip targets only free/daily users on sports channels after repeated stalls', async () => {
+  const { shouldShowSportsFailoverVipTip } = await import('../src/lib/channelVip.ts');
+
+  const sportsCh = {
+    id: 'sp-fail-1',
+    name: 'T Sports HD',
+    category: 'Sports',
+    currentProgram: 'BPL T20 Live: Dhaka vs Comilla',
+  };
+  const newsCh = {
+    id: 'news-fail-1',
+    name: 'Somoy TV',
+    category: 'News',
+    currentProgram: 'Evening Bulletin',
+  };
+
+  assert.equal(
+    shouldShowSportsFailoverVipTip({
+      channel: sportsCh,
+      failoverCount: 1,
+      isVip: false,
+      isFreeMode: true,
+      userTier: 'none',
+    }),
+    false
+  );
+  assert.equal(
+    shouldShowSportsFailoverVipTip({
+      channel: newsCh,
+      failoverCount: 4,
+      isVip: false,
+      isFreeMode: true,
+      userTier: 'none',
+    }),
+    false
+  );
+  assert.equal(
+    shouldShowSportsFailoverVipTip({
+      channel: sportsCh,
+      failoverCount: 3,
+      isVip: true,
+      isFreeMode: true,
+      userTier: 'vip',
+    }),
+    false
+  );
+  assert.equal(
+    shouldShowSportsFailoverVipTip({
+      channel: sportsCh,
+      failoverCount: 3,
+      isVip: false,
+      isFreeMode: true,
+      userTier: 'reward',
+    }),
+    false
+  );
+  assert.equal(
+    shouldShowSportsFailoverVipTip({
+      channel: sportsCh,
+      failoverCount: 3,
+      isVip: false,
+      isFreeMode: true,
+      userTier: 'none',
+      dismissed: true,
+    }),
+    false
+  );
+  assert.equal(
+    shouldShowSportsFailoverVipTip({
+      channel: sportsCh,
+      failoverCount: 2,
+      isVip: false,
+      isFreeMode: true,
+      userTier: 'none',
+    }),
+    true
+  );
+  assert.equal(
+    shouldShowSportsFailoverVipTip({
+      channel: sportsCh,
+      failoverCount: 3,
+      isVip: false,
+      isFreeMode: true,
+      userTier: 'daily',
+    }),
+    true
+  );
+
+  const playerSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'VideoPlayer.tsx'), 'utf8');
+  assert.ok(playerSrc.includes('shouldShowSportsFailoverVipTip'));
+  assert.ok(playerSrc.includes('data-sports-failover-vip-tip="1"'));
+  assert.ok(playerSrc.includes('Multi-CDN VIP Priority Routes'));
+});
+
+test('22. Group / Watch-Party bulk pass calculator computes 2-5 pass pricing and WhatsApp inquiry URL', async () => {
+  const { calculateGroupBulkPassQuote, buildBulkPassWhatsAppUrl } = await import('../src/lib/checkoutPrefs.ts');
+
+  const q2 = calculateGroupBulkPassQuote({ passCount: 2, months: 6, currencyTab: 'bd' });
+  assert.equal(q2.passCount, 2);
+  assert.equal(q2.totalDevices, 4);
+  assert.equal(q2.totalPriceLabel, '1,220 TK');
+  assert.equal(q2.totalSavingsTk, 100);
+  assert.equal(q2.totalSavingsLabel, 'Save 100 TK');
+
+  const q5 = calculateGroupBulkPassQuote({ passCount: 5, months: 12, currencyTab: 'bd' });
+  assert.equal(q5.passCount, 5);
+  assert.equal(q5.totalDevices, 10);
+  assert.equal(q5.totalPriceLabel, '6,100 TK');
+  assert.equal(q5.totalSavingsTk, 500);
+
+  const qIntl = calculateGroupBulkPassQuote({ passCount: 3, months: 12, currencyTab: 'intl' });
+  assert.equal(qIntl.totalDevices, 6);
+  assert.equal(qIntl.totalPriceLabel, '$36');
+  assert.equal(qIntl.totalSavingsTk, 300);
+
+  const waUrl = buildBulkPassWhatsAppUrl({
+    whatsappPhone: '+8801810853282',
+    passCount: 4,
+    months: 12,
+    currencyTab: 'bd',
+    email: 'group@example.com',
+  });
+  assert.ok(waUrl.startsWith('https://wa.me/8801810853282?text='));
+  const decoded = decodeURIComponent(waUrl.split('?text=')[1] || '');
+  assert.ok(decoded.includes('4 passes'));
+  assert.ok(decoded.includes('8 devices'));
+  assert.ok(decoded.includes('Save 400 TK'));
+  assert.ok(decoded.includes('group@example.com'));
+
+  const premiumSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'PremiumModal.tsx'), 'utf8');
+  assert.ok(premiumSrc.includes('data-group-bulk-calculator="1"'));
+  assert.ok(premiumSrc.includes('calculateGroupBulkPassQuote'));
+  assert.ok(premiumSrc.includes('buildBulkPassWhatsAppUrl'));
+  assert.ok(premiumSrc.includes('Inquire Bulk Order on WhatsApp'));
+});
 

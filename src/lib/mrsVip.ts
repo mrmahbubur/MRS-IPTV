@@ -376,13 +376,22 @@ export interface OrderResponse {
   copyEmailStatus?: string | null;
   autoActivateAt?: string | null;
   autoActivatedAt?: string | null;
+  readyForInstantClaim?: boolean;
+  claimSecret?: string;
   createdAt?: string;
 }
 
 const LAST_ORDER_KEY = 'mrs_last_order_id';
+const ORDER_CLAIM_SECRET_PREFIX = 'mrs_order_claim_secret_';
 
 export function getLastOrderId(): string | null {
   return store.get(LAST_ORDER_KEY);
+}
+
+export function hasOrderClaimSecret(orderId?: string | null): boolean {
+  const cleanId = String(orderId || '').trim().toUpperCase();
+  if (!cleanId) return false;
+  return Boolean(store.get(`${ORDER_CLAIM_SECRET_PREFIX}${cleanId}`));
 }
 
 /**
@@ -429,6 +438,9 @@ export async function submitOrder({
   const order: OrderResponse = await api('/api/payments/submit', { method: 'POST', body: fd });
   if (order?.orderId) {
     store.set(LAST_ORDER_KEY, order.orderId);
+    if (order.claimSecret) {
+      store.set(`${ORDER_CLAIM_SECRET_PREFIX}${order.orderId.toUpperCase()}`, order.claimSecret);
+    }
   }
   return order;
 }
@@ -886,6 +898,8 @@ export async function redeemCode(code: string): Promise<RedeemResponse> {
 
 export interface ClaimOrderResponse extends RedeemResponse {
   autoActivated?: boolean;
+  instantClaim?: boolean;
+  extended?: boolean;
 }
 
 /** Claim a 12-hour automatically activated order pass and bind it to this device. */
@@ -894,6 +908,26 @@ export async function claimAutoActivatedOrder(orderId: string): Promise<ClaimOrd
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ deviceId: getDeviceId() }),
+  });
+  save(r);
+  return r;
+}
+
+/** 1-tap activate a verified order immediately inside checkout using the browser session claimSecret. */
+export async function claimVerifiedOrder(orderId: string): Promise<ClaimOrderResponse> {
+  const cleanId = String(orderId || '').trim().toUpperCase();
+  const claimSecret = store.get(`${ORDER_CLAIM_SECRET_PREFIX}${cleanId}`) || '';
+  if (!claimSecret) {
+    return claimAutoActivatedOrder(cleanId);
+  }
+  const r: ClaimOrderResponse = await api(`/api/orders/${encodeURIComponent(cleanId)}/activate-verified`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      claimSecret,
+      deviceId: getDeviceId(),
+      deviceLabel: getDeviceLabel(),
+    }),
   });
   save(r);
   return r;

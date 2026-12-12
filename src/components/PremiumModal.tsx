@@ -16,12 +16,14 @@ import {
   type ActivateCodeResult,
   type VipDeepLinkTarget,
 } from '../lib/codes';
-import { 
-  submitOrder, 
-  waitForVerification, 
-  planFromMonths, 
-  regionFromTab, 
+import {
+  submitOrder,
+  waitForVerification,
+  planFromMonths,
+  regionFromTab,
   claimAutoActivatedOrder,
+  claimVerifiedOrder,
+  hasOrderClaimSecret,
   syncPendingOrderVip,
   getLastOrderId,
   getPaymentMethods,
@@ -32,7 +34,7 @@ import {
   broadcastVipStateChange,
   CheckoutChallenge,
   PaymentMethodConfig,
-  OrderResponse 
+  OrderResponse,
 } from '../lib/mrsVip';
 import { AdFreeState, Channel } from '../types';
 import { getRegionalTournamentHighlight, getRecommendedSeasonalBundleMonths } from '../lib/channelVip';
@@ -53,6 +55,8 @@ import {
   saveCheckoutPrefs,
   clearCheckoutPrefs,
   normalizePaymentChannelForCurrency,
+  calculateGroupBulkPassQuote,
+  buildBulkPassWhatsAppUrl,
   type CheckoutPaymentChannel,
 } from '../lib/checkoutPrefs';
 
@@ -149,6 +153,10 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [orderSuccess, setOrderSuccess] = useState<any | null>(null);
   const [verificationStatus, setVerificationStatus] = useState<OrderResponse | null>(null);
+  const [isClaimingVerifiedOrder, setIsClaimingVerifiedOrder] = useState(false);
+  const [verifiedClaimError, setVerifiedClaimError] = useState('');
+  const [bulkPassCount, setBulkPassCount] = useState<2 | 3 | 4 | 5>(2);
+  const [bulkMonths, setBulkMonths] = useState<6 | 12>(6);
   const [formError, setFormError] = useState('');
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [paymentMethods, setPaymentMethods] = useState<PaymentMethodConfig[]>([]);
@@ -680,8 +688,12 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
         screenshotFileName: screenshotFileName,
         channelTitle: activeInfo.title,
         copyEmailStatus: order.copyEmailStatus || 'queued',
+        autoActivateAt: order.autoActivateAt || null,
+        autoActivatedAt: order.autoActivatedAt || null,
+        readyForInstantClaim: order.readyForInstantClaim ?? (order.status === 'verified'),
       };
 
+      setVerifiedClaimError('');
       setOrderSuccess(successData);
       setVerificationStatus(order);
       saveCheckoutPrefs({
@@ -728,7 +740,8 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
               aiSummary: latest.aiSummary || prev.aiSummary,
               copyEmailStatus: latest.copyEmailStatus ?? prev.copyEmailStatus,
               autoActivateAt: latest.autoActivateAt || prev.autoActivateAt,
-              autoActivatedAt: latest.autoActivatedAt || prev.autoActivatedAt
+              autoActivatedAt: latest.autoActivatedAt || prev.autoActivatedAt,
+              readyForInstantClaim: latest.readyForInstantClaim ?? (latest.status === 'verified'),
             } : null);
             if (latest.status === 'verified') {
               trackVipOrderCompleted({
@@ -779,6 +792,43 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
         setFieldErrors(err.fields);
       }
       setFormError(err.message || 'Failed to submit order. Please check the fields and try again.');
+    }
+  };
+
+  const handleInstantClaimVerifiedOrder = async (orderId: string) => {
+    if (!orderId || isClaimingVerifiedOrder) return;
+    setVerifiedClaimError('');
+    setIsClaimingVerifiedOrder(true);
+    try {
+      const ent = await claimVerifiedOrder(orderId);
+      const resolvedMonths = ent.months || orderSuccess?.packageMonths || selectedMonths;
+      trackGaEvent('vip_code_activated', {
+        duration_months: resolvedMonths,
+        source: effectiveSource,
+        method: 'instant_ledger_claim',
+      });
+      void reportReferredVipActivation({
+        durationMonths: resolvedMonths,
+        activationRef: orderId,
+      });
+      const nextState: AdFreeState = {
+        isActive: true,
+        isAdFree: true,
+        activatedAt: ent.activatedAt || new Date().toISOString(),
+        expiryDate: ent.expiresAt,
+        durationMonths: resolvedMonths,
+        code: 'VIP_PASS',
+        deviceId: localStorage.getItem('mrs_device_id') || '',
+      };
+      broadcastVipStateChange(nextState);
+      onStateChange(nextState);
+      await finalizeVipActivationReload(ent.expiresAt);
+    } catch (err: any) {
+      setVerifiedClaimError(
+        err?.message || 'Instant activation is unavailable on this session — please enter the code emailed to you on the Redeem tab.'
+      );
+    } finally {
+      setIsClaimingVerifiedOrder(false);
     }
   };
 
@@ -1806,6 +1856,40 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                     })}
                   </div>
 
+                  {/* LIVE PAYMENT LEDGER AUTO-CLAIM TOAST */}
+                  {orderSuccess.status === 'verified' &&
+                    (hasOrderClaimSecret(orderSuccess.orderId) || orderSuccess.autoActivatedAt) && (
+                      <div
+                        data-live-ledger-autoclaim-toast="1"
+                        role="status"
+                        className="rounded-xl p-3.5 bg-gradient-to-r from-emerald-500/20 via-[#00D9FF]/15 to-emerald-500/20 border border-emerald-400/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-left shadow-[0_0_24px_rgba(52,211,153,0.2)]"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-[11px] font-black text-emerald-300 uppercase tracking-wider flex items-center gap-1.5">
+                            <Sparkles className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                            <span>Payment Ledger Verified · Instant VIP Unlock</span>
+                          </p>
+                          <p className="text-xs text-white/90 mt-0.5 leading-snug">
+                            Your {orderSuccess.packageMonths}-Month pass is ready—unlock ad-free VIP on this device now without opening your inbox.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          data-instant-claim-vip-btn="1"
+                          disabled={isClaimingVerifiedOrder}
+                          onClick={() => handleInstantClaimVerifiedOrder(orderSuccess.orderId)}
+                          className="min-h-[42px] px-4 rounded-xl btn-premium-emerald text-white font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shrink-0 cursor-pointer disabled:opacity-60 shadow-[0_0_18px_rgba(52,211,153,0.35)]"
+                        >
+                          {isClaimingVerifiedOrder ? (
+                            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                          ) : (
+                            <Crown className="w-4 h-4 text-amber-300 shrink-0" />
+                          )}
+                          <span>{isClaimingVerifiedOrder ? 'Activating VIP...' : 'Activate VIP Now'}</span>
+                        </button>
+                      </div>
+                    )}
+
                   {/* LIVE STATUS CARD */}
                   {orderSuccess.status === 'verified' ? (
                     <div className="premium-card rounded-xl p-5 text-center space-y-3 border-2 border-emerald-400 bg-emerald-950/30">
@@ -1826,14 +1910,35 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                         </p>
                       </div>
 
-                      <div className="pt-2 flex justify-center">
+                      {verifiedClaimError && (
+                        <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-400/35 rounded-lg px-3 py-2 max-w-md mx-auto">
+                          {verifiedClaimError}
+                        </p>
+                      )}
+
+                      <div className="pt-2 flex flex-wrap gap-2 justify-center">
+                        {(hasOrderClaimSecret(orderSuccess.orderId) || orderSuccess.autoActivatedAt) && (
+                          <button
+                            type="button"
+                            disabled={isClaimingVerifiedOrder}
+                            onClick={() => handleInstantClaimVerifiedOrder(orderSuccess.orderId)}
+                            className="min-h-[44px] px-6 rounded-xl btn-premium-emerald text-white font-black text-xs uppercase tracking-wider flex items-center gap-2 cursor-pointer disabled:opacity-60 shadow-[0_0_18px_rgba(52,211,153,0.35)]"
+                          >
+                            {isClaimingVerifiedOrder ? (
+                              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                            ) : (
+                              <Zap className="w-4 h-4 text-amber-300 shrink-0" />
+                            )}
+                            <span>{isClaimingVerifiedOrder ? 'Activating...' : 'Activate VIP Now'}</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
                             setRedeemEmail(orderSuccess.email || '');
                             handleSelectTab('redeem');
                           }}
-                          className="min-h-[44px] px-6 rounded-xl btn-premium-primary text-white font-black text-xs uppercase tracking-wider flex items-center gap-2 cursor-pointer shadow-[0_0_16px_rgba(0,217,255,0.35)]"
+                          className="min-h-[44px] px-5 rounded-xl btn-premium-primary text-white font-black text-xs uppercase tracking-wider flex items-center gap-2 cursor-pointer shadow-[0_0_16px_rgba(0,217,255,0.35)]"
                         >
                           <Key className="w-4 h-4 text-[#00D9FF] shrink-0" />
                           <span>Enter Code from Email</span>
@@ -2588,6 +2693,128 @@ export const PremiumModal: React.FC<PremiumModalProps> = ({
                   </tbody>
                 </table>
               </div>
+
+              {/* Group / Watch-Party Bulk Pass Calculator */}
+              {(() => {
+                const quote = calculateGroupBulkPassQuote({
+                  passCount: bulkPassCount,
+                  months: bulkMonths,
+                  currencyTab,
+                });
+                const bulkWaHref = buildBulkPassWhatsAppUrl({
+                  whatsappPhone: supportMeta.whatsapp,
+                  passCount: bulkPassCount,
+                  months: bulkMonths,
+                  currencyTab,
+                  email: email || redeemEmail,
+                });
+                return (
+                  <div
+                    data-group-bulk-calculator="1"
+                    className="rounded-xl border border-[#00D9FF]/30 bg-[#070D24] p-4 space-y-3"
+                  >
+                    <div className="flex items-start justify-between gap-2 flex-wrap">
+                      <div className="min-w-0">
+                        <p className="text-xs font-black text-white flex items-center gap-1.5">
+                          <Tv className="w-4 h-4 text-[#00D9FF] shrink-0" />
+                          <span>Group &amp; Watch-Party Bulk Pass Calculator</span>
+                        </p>
+                        <p className="text-[11px] text-[#C9D1E0] mt-0.5">
+                          Sharing across household TVs or friends? Each pass covers 2 devices with full discount savings.
+                        </p>
+                      </div>
+                      <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 text-[10px] font-mono font-bold shrink-0">
+                        {quote.totalDevices} Devices
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-[#94A3B8] block mb-1">
+                          Number of Passes (2–5)
+                        </span>
+                        <div className="grid grid-cols-4 gap-1.5">
+                          {([2, 3, 4, 5] as const).map((cnt) => (
+                            <button
+                              key={cnt}
+                              type="button"
+                              onClick={() => setBulkPassCount(cnt)}
+                              className={`min-h-[36px] rounded-lg border text-xs font-bold tabular-nums cursor-pointer transition-all ${
+                                bulkPassCount === cnt
+                                  ? 'bg-[#00D9FF]/20 border-[#00D9FF] text-white'
+                                  : 'bg-[#050816] border-white/10 text-[#C9D1E0] hover:text-white'
+                              }`}
+                            >
+                              {cnt}×
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-[#94A3B8] block mb-1">
+                          Pass Duration
+                        </span>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {([6, 12] as const).map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => setBulkMonths(m)}
+                              className={`min-h-[36px] rounded-lg border text-xs font-bold cursor-pointer transition-all ${
+                                bulkMonths === m
+                                  ? 'bg-amber-400/20 border-amber-400 text-amber-200'
+                                  : 'bg-[#050816] border-white/10 text-[#C9D1E0] hover:text-white'
+                              }`}
+                            >
+                              {m} Months ({m === 12 ? '-100 TK/pass' : '-50 TK/pass'})
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="rounded-lg bg-[#050816] border border-white/10 p-3 flex items-center justify-between gap-2 flex-wrap">
+                      <div>
+                        <p className="text-[11px] text-[#C9D1E0]">
+                          {quote.passCount} × {quote.months}M Passes ({quote.unitPriceLabel} each ·{' '}
+                          <strong className="text-white">{quote.totalDevices} devices</strong>)
+                        </p>
+                        <p className="text-[11px] font-bold text-emerald-400 mt-0.5">{quote.totalSavingsLabel}</p>
+                      </div>
+                      <div className="text-right">
+                        <span className="text-[10px] uppercase tracking-wider text-[#94A3B8] block">Group Total</span>
+                        <span className="text-base font-black text-white tabular-nums">{quote.totalPriceLabel}</span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <a
+                        href={bulkWaHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex-1 min-h-[40px] px-3.5 rounded-xl btn-premium-emerald text-white font-bold text-xs inline-flex items-center justify-center gap-1.5"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                        <span>Inquire Bulk Order on WhatsApp</span>
+                        <ExternalLink className="w-3 h-3 shrink-0" />
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedMonths(bulkMonths);
+                          handleSelectTab('packages');
+                        }}
+                        className="min-h-[40px] px-4 rounded-xl btn-premium-gold text-white font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Crown className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                        <span>Order {bulkMonths}M Pass Now</span>
+                        <ArrowRight className="w-3 h-3 shrink-0" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* FAQ Accordion */}
               <div className="space-y-1.5">
