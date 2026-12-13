@@ -12,8 +12,6 @@ import { Sidebar } from './components/Sidebar';
 import { BottomNav } from './components/BottomNav';
 import { TopHeader } from './components/TopHeader';
 import { Home } from './components/Home';
-import { SmartTvPlayer } from './components/SmartTvPlayer';
-import { MinimalTvPlayer } from './components/MinimalTvPlayer';
 import { PremiumModal, type PremiumModalTab } from './components/PremiumModal';
 import { ReferralModal } from './components/ReferralModal';
 import { RewardedAdInterstitial } from './components/RewardedAdInterstitial';
@@ -88,6 +86,8 @@ const DEFAULT_APP_DESCRIPTION =
 
 
 const VideoPlayer = lazy(() => import('./components/VideoPlayer'));
+const SmartTvPlayer = lazy(() => import('./components/SmartTvPlayer'));
+const MinimalTvPlayer = lazy(() => import('./components/MinimalTvPlayer'));
 
 export default function App() {
   useSpatialNavigation();
@@ -1366,30 +1366,34 @@ export default function App() {
 
   if (activeView === 'smart-tv' || activeView === 'play-android-tv') {
     return (
-      <SmartTvPlayer 
-        channels={sortedChannels} 
-        onClose={() => {
-          setTvModeExited(true);
-          setActiveView('home');
-        }} 
-        favorites={favorites} 
-        setFavorites={setFavorites} 
-        onChannelError={markChannelOffline}
-        detectedLocation={detectedLocation}
-        locationSource={locationSource}
-      />
+      <Suspense fallback={<div className="min-h-screen bg-[#070A11]" />}>
+        <SmartTvPlayer 
+          channels={sortedChannels} 
+          onClose={() => {
+            setTvModeExited(true);
+            setActiveView('home');
+          }} 
+          favorites={favorites} 
+          setFavorites={setFavorites} 
+          onChannelError={markChannelOffline}
+          detectedLocation={detectedLocation}
+          locationSource={locationSource}
+        />
+      </Suspense>
     );
   }
 
   if (activeView === 'minimal-tv') {
     return (
-      <MinimalTvPlayer
-        channels={sortedChannels}
-        onClose={() => setActiveView('home')}
-        onChannelError={markChannelOffline}
-        detectedLocation={detectedLocation}
-        locationSource={locationSource}
-      />
+      <Suspense fallback={<div className="min-h-screen bg-[#070A11]" />}>
+        <MinimalTvPlayer
+          channels={sortedChannels}
+          onClose={() => setActiveView('home')}
+          onChannelError={markChannelOffline}
+          detectedLocation={detectedLocation}
+          locationSource={locationSource}
+        />
+      </Suspense>
     );
   }
 

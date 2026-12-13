@@ -778,10 +778,9 @@ async function startServer() {
       let lastError: any = null;
 
       for (const profile of profilesToTry) {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 7000);
         try {
-          const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 7000);
-
           const headers: Record<string, string> = {
             "User-Agent": profile.ua,
             "Accept": "*/*",
@@ -834,25 +833,31 @@ async function startServer() {
                         signal: controller.signal
                       });
                       if (retryRes.ok || retryRes.status === 206) {
+                        await attemptRes.body?.cancel().catch(() => {});
                         attemptRes = retryRes;
+                      } else {
+                        await retryRes.body?.cancel().catch(() => {});
                       }
                     }
                   }
+                } else {
+                  await vRes.body?.cancel().catch(() => {});
                 }
-              } catch (e) {}
+              } catch {}
             }
           }
-
-          clearTimeout(timeoutId);
 
           if (attemptRes.ok || attemptRes.status === 206) {
             response = attemptRes;
             break;
           } else {
             lastError = `Status ${attemptRes.status}`;
+            await attemptRes.body?.cancel().catch(() => {});
           }
         } catch (err: any) {
           lastError = err?.message || err;
+        } finally {
+          clearTimeout(timeoutId);
         }
       }
 
@@ -8002,6 +8007,11 @@ M R S IPTV Team
 
   // Static assets from public folder
   app.use(express.static(path.join(process.cwd(), 'public')));
+
+  // Ensure unmatched /api/* endpoints return JSON 404 instead of falling through to the SPA HTML shell
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ ok: false, error: 'API endpoint not found' });
+  });
 
   // Vite middleware for development vs static asset serving for production
   const isProduction = process.env.NODE_ENV === "production" || !isDevSandbox;

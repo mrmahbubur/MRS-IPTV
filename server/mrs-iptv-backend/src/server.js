@@ -606,7 +606,6 @@ export function createApp() {
 
   // ------------------------------ errors ----------------------------------
   app.use((req, res) => res.status(404).json({ error: { code: 'not_found', message: 'Not found' } }));
-  // eslint-disable-next-line no-unused-vars
   app.use((err, _req, res, _next) => {
     if (err instanceof ApiError) return res.status(err.status).json({ error: { code: err.code, message: err.message, fields: err.fields } });
     if (err?.name === 'MulterError') return res.status(400).json({ error: { code: 'upload_failed', message: err.code === 'LIMIT_FILE_SIZE' ? 'Screenshot is too large (max 3 MB)' : 'Upload failed', fields: { screenshot: 'Upload failed' } } });

@@ -300,11 +300,28 @@ export const AiCopilotView: React.FC<AiCopilotViewProps> = ({
     try {
       const res = await fetch('/api/ai/send-monthly-email', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ isSample: true })
       });
-      const data = await res.json();
-      
+      const data = await res.json().catch(() => ({}));
+
+      if (!res.ok) {
+        const errText =
+          res.status === 401 || res.status === 403
+            ? 'Admin sign-in via #admin required to dispatch monthly executive report emails.'
+            : data?.error || `Failed to dispatch sample email (HTTP ${res.status}).`;
+        setEmailStatusMessage(errText);
+        setMessages(prev => [...prev, {
+          id: Date.now().toString(),
+          sender: 'ai',
+          text: res.status === 401 || res.status === 403
+            ? `🔒 **Admin Authorization Required**: ${errText}`
+            : `⚠️ **Email Dispatch Failed**: ${errText}`,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        }]);
+        return;
+      }
+
       const successMsg = data.message || `Sample monthly executive email prepared for M R S (${data.recipient || 'mr216873@gmail.com'})!`;
       setEmailStatusMessage(successMsg);
 
