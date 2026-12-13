@@ -63,28 +63,54 @@ async function requireAdminAuth(req: Request, res: Response, next: NextFunction)
 }
 
 async function verifyGoogleTokenWithGoogle(token: string) {
-  const res = await fetch(
-    `https://www.googleapis.com/oauth2/v3/tokeninfo?access_token=${encodeURIComponent(token)}`
-  );
-  if (!res.ok) {
-    return { valid: false as const, error: 'Google OAuth token is invalid or expired.' };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  let res: Response | null = null;
+  try {
+    res = await fetch(
+      `https://www.googleapis.com/oauth2/v3/tokeninfo?access_token=${encodeURIComponent(token)}`,
+      { signal: controller.signal }
+    );
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      return { valid: false as const, error: 'Google OAuth token is invalid or expired.' };
+    }
+    const info: any = await res.json();
+    return {
+      valid: true as const,
+      email: String(info.email || ''),
+      expiresIn: Number(info.expires_in || 0),
+      scopes: String(info.scope || '').split(/\s+/).filter(Boolean),
+    };
+  } catch {
+    try { controller.abort(); } catch {}
+    if (res?.body && !res.bodyUsed && !res.body.locked) {
+      await res.body.cancel().catch(() => {});
+    }
+    return { valid: false as const, error: 'Failed to verify Google OAuth token.' };
+  } finally {
+    clearTimeout(timer);
   }
-  const info: any = await res.json();
-  return {
-    valid: true as const,
-    email: String(info.email || ''),
-    expiresIn: Number(info.expires_in || 0),
-    scopes: String(info.scope || '').split(/\s+/).filter(Boolean),
-  };
 }
 
 async function googleApiFetch(url: string, token: string, init: RequestInit = {}) {
   const headers = new Headers(init.headers || {});
   headers.set('Authorization', `Bearer ${token}`);
 
-  const response = await fetch(url, { ...init, headers });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  let response: Response | null = null;
+  try {
+    response = await fetch(url, { ...init, headers, signal: init.signal || controller.signal });
+  } catch (err) {
+    try { controller.abort(); } catch {}
+    clearTimeout(timer);
+    throw err;
+  }
+  clearTimeout(timer);
 
   if (response.status === 401) {
+    await response.body?.cancel().catch(() => {});
     const err = new Error('Your Google Workspace session expired. Please sign in again.') as any;
     err.status = 401;
     err.code = 'NEEDS_AUTH';
@@ -99,7 +125,9 @@ async function googleApiFetch(url: string, token: string, init: RequestInit = {}
         detail = errJson.error.message;
       }
     } catch {
-      // ignore non-JSON body
+      if (response.body && !response.bodyUsed && !response.body.locked) {
+        await response.body.cancel().catch(() => {});
+      }
     }
     const err = new Error(detail) as any;
     err.status = response.status >= 400 && response.status < 500 ? response.status : 502;

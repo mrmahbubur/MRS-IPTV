@@ -169,7 +169,7 @@ export async function assertPublic(urlStr: string, allowPrivate: boolean): Promi
   return u;
 }
 
-async function fetchLimited(
+export async function fetchLimited(
   urlStr: string,
   {
     headers = {},
@@ -191,10 +191,17 @@ async function fetchLimited(
     await assertPublic(url, allowPrivate);
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), timeoutMs);
+    let res: Response | null = null;
     try {
-      const res = await fetch(url, { headers: currentHeaders, redirect: 'manual', signal: ctl.signal });
+      res = await fetch(url, { headers: currentHeaders, redirect: 'manual', signal: ctl.signal });
       if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
-        const nextUrl = new URL(res.headers.get('location')!, url).toString();
+        let nextUrl: string;
+        try {
+          nextUrl = new URL(res.headers.get('location')!, url).toString();
+        } catch (err) {
+          await res.body?.cancel().catch(() => {});
+          throw err;
+        }
         if (new URL(nextUrl).origin !== new URL(url).origin) {
           for (const key of Object.keys(currentHeaders)) {
             if (key.toLowerCase() === 'authorization' || key.toLowerCase() === 'cookie') {
@@ -215,19 +222,27 @@ async function fetchLimited(
       let size = 0;
       if (res.body) {
         const reader = res.body.getReader();
-        while (size < maxBytes) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value) {
-            const buf = Buffer.from(value);
-            chunks.push(buf);
-            size += buf.length;
-          }
-        }
         try {
-          await reader.cancel();
-        } catch {
-          // ignore
+          while (size < maxBytes) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+              const buf = Buffer.from(value);
+              chunks.push(buf);
+              size += buf.length;
+            }
+          }
+        } finally {
+          try {
+            await reader.cancel();
+          } catch {
+            // ignore
+          }
+          try {
+            reader.releaseLock();
+          } catch {
+            // ignore
+          }
         }
       }
       return {
@@ -236,6 +251,16 @@ async function fetchLimited(
         body: Buffer.concat(chunks),
         finalUrl: url,
       };
+    } catch (err) {
+      try {
+        ctl.abort();
+      } catch {
+        // ignore
+      }
+      if (res?.body && !res.bodyUsed && !res.body.locked) {
+        await res.body.cancel().catch(() => {});
+      }
+      throw err;
     } finally {
       clearTimeout(timer);
     }

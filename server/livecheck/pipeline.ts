@@ -349,10 +349,11 @@ async function fetchRemoteM3uWithSkyFallback(rawUrl: string, prefix?: string): P
       ? 'go.skym3u.top'
       : '';
   const skyRef = skyDomain ? `https://${skyDomain.replace('go.', 'www.')}/` : undefined;
+  let r: Response | null = null;
   try {
     const headers: Record<string, string> = { 'User-Agent': PROFILE_USER_AGENTS.vlc };
     if (skyRef) headers['Referer'] = skyRef;
-    const r = await safeFetchWithSsrfGuard(rawUrl, { signal: ctl.signal, headers });
+    r = await safeFetchWithSsrfGuard(rawUrl, { signal: ctl.signal, headers });
     if (r.ok) {
       const txt = await r.text();
       if (txt && txt.includes('#EXTINF')) return txt;
@@ -360,7 +361,10 @@ async function fetchRemoteM3uWithSkyFallback(rawUrl: string, prefix?: string): P
       await r.body?.cancel().catch(() => {});
     }
   } catch {
-    // fallback below for SkyM3U
+    try { ctl.abort(); } catch {}
+    if (r?.body && !r.bodyUsed && !r.body.locked) {
+      await r.body.cancel().catch(() => {});
+    }
   } finally {
     clearTimeout(t);
   }
@@ -372,8 +376,9 @@ async function fetchRemoteM3uWithSkyFallback(rawUrl: string, prefix?: string): P
       const token = Buffer.from(`${Date.now()}_skym3u_pass_${skyId}`).toString('base64');
       const vCtl = new AbortController();
       const vTimer = setTimeout(() => vCtl.abort(), 10000);
+      let vRes: Response | null = null;
       try {
-        const vRes = await safeFetchWithSsrfGuard(`https://${skyDomain}/verify?id=${skyId}&token=${encodeURIComponent(token)}`, {
+        vRes = await safeFetchWithSsrfGuard(`https://${skyDomain}/verify?id=${skyId}&token=${encodeURIComponent(token)}`, {
           signal: vCtl.signal,
           headers: {
             'User-Agent': PROFILE_USER_AGENTS.chrome,
@@ -386,8 +391,9 @@ async function fetchRemoteM3uWithSkyFallback(rawUrl: string, prefix?: string): P
           if (typeof freshUrl === 'string' && freshUrl.startsWith('http')) {
             const mCtl = new AbortController();
             const mTimer = setTimeout(() => mCtl.abort(), 12000);
+            let mRes: Response | null = null;
             try {
-              const mRes = await safeFetchWithSsrfGuard(freshUrl, {
+              mRes = await safeFetchWithSsrfGuard(freshUrl, {
                 signal: mCtl.signal,
                 headers: {
                   'User-Agent': PROFILE_USER_AGENTS.chrome,
@@ -400,6 +406,12 @@ async function fetchRemoteM3uWithSkyFallback(rawUrl: string, prefix?: string): P
               } else {
                 await mRes.body?.cancel().catch(() => {});
               }
+            } catch (mErr) {
+              try { mCtl.abort(); } catch {}
+              if (mRes?.body && !mRes.bodyUsed && !mRes.body.locked) {
+                await mRes.body.cancel().catch(() => {});
+              }
+              throw mErr;
             } finally {
               clearTimeout(mTimer);
             }
@@ -408,7 +420,10 @@ async function fetchRemoteM3uWithSkyFallback(rawUrl: string, prefix?: string): P
           await vRes.body?.cancel().catch(() => {});
         }
       } catch {
-        // upstream unavailable
+        try { vCtl.abort(); } catch {}
+        if (vRes?.body && !vRes.bodyUsed && !vRes.body.locked) {
+          await vRes.body.cancel().catch(() => {});
+        }
       } finally {
         clearTimeout(vTimer);
       }

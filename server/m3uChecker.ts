@@ -201,40 +201,65 @@ export async function fetchM3uContent(url: string): Promise<string> {
       } catch {}
     }
 
+    const vController = new AbortController();
+    const vTimer = setTimeout(() => vController.abort(), 9000);
     try {
       const token = Buffer.from(`${Date.now()}_skym3u_pass_${skyId}`).toString('base64');
       const vRes = await safeFetchWithSsrfGuard(`https://${skyDomain}/verify?id=${skyId}&token=${encodeURIComponent(token)}`, {
+        signal: vController.signal,
         headers: { 'User-Agent': PROXY_USER_AGENTS.chrome, 'Referer': `https://${skyRefDomain}/p/dedicated.html` }
       });
       if (vRes.ok) {
         const vJson: any = await vRes.json();
         const freshUrl = vJson?.data || vJson;
         if (freshUrl && typeof freshUrl === 'string' && freshUrl.startsWith('http')) {
-          const mRes = await safeFetchWithSsrfGuard(freshUrl, {
-            headers: { 'User-Agent': PROXY_USER_AGENTS.vlc, 'Referer': `https://${skyRefDomain}/p/dedicated.html` }
-          });
-          if (mRes.ok) {
-            const mText = await mRes.text();
-            if (mText.includes('#EXTINF:')) return mText;
+          const mController = new AbortController();
+          const mTimer = setTimeout(() => mController.abort(), 9000);
+          let mRes: Response | null = null;
+          try {
+            mRes = await safeFetchWithSsrfGuard(freshUrl, {
+              signal: mController.signal,
+              headers: { 'User-Agent': PROXY_USER_AGENTS.vlc, 'Referer': `https://${skyRefDomain}/p/dedicated.html` }
+            });
+            if (mRes.ok) {
+              const mText = await mRes.text();
+              if (mText.includes('#EXTINF:')) return mText;
+            } else {
+              await mRes.body?.cancel().catch(() => {});
+            }
+          } catch {
+            try { mController.abort(); } catch {}
+            if (mRes?.body && !mRes.bodyUsed && !mRes.body.locked) {
+              await mRes.body.cancel().catch(() => {});
+            }
+          } finally {
+            clearTimeout(mTimer);
           }
         }
+      } else {
+        await vRes.body?.cancel().catch(() => {});
       }
-    } catch {}
+    } catch {
+      try { vController.abort(); } catch {}
+    } finally {
+      clearTimeout(vTimer);
+    }
   }
 
   // Standard fetch guarded against SSRF & internal redirects
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 9000);
+  let res: Response | null = null;
   try {
-    const res = await safeFetchWithSsrfGuard(cleanUrl, {
+    res = await safeFetchWithSsrfGuard(cleanUrl, {
       signal: controller.signal,
       headers: {
         'User-Agent': PROXY_USER_AGENTS.vlc,
         'Accept': '*/*'
       }
     });
-    clearTimeout(timer);
     if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
       throw new Error(`Failed to fetch M3U: HTTP ${res.status} (${res.statusText})`);
     }
     const text = await res.text();
@@ -243,8 +268,13 @@ export async function fetchM3uContent(url: string): Promise<string> {
     }
     return text;
   } catch (err: any) {
-    clearTimeout(timer);
+    try { controller.abort(); } catch {}
+    if (res?.body && !res.bodyUsed && !res.body.locked) {
+      await res.body.cancel().catch(() => {});
+    }
     throw new Error(err.message || "Failed to download M3U playlist");
+  } finally {
+    clearTimeout(timer);
   }
 }
 

@@ -692,7 +692,7 @@ export function createM3uDoctorRouter(doctor: M3uDoctorService): express.Router 
           }
           const ctrl = new AbortController();
           const timer = setTimeout(() => ctrl.abort(), 9000);
-          let upstream: Response;
+          let upstream: Response | null = null;
           try {
             upstream = await safeFetchWithSsrfGuard(u, {
               signal: ctrl.signal,
@@ -701,22 +701,28 @@ export function createM3uDoctorRouter(doctor: M3uDoctorService): express.Router 
                 Accept: '*/*',
               },
             });
+
+            if (!upstream.ok) {
+              await upstream.body?.cancel().catch(() => {});
+              results.push({
+                url: u,
+                added: false,
+                valid: false,
+                httpStatus: upstream.status,
+                reason: `HTTP ${upstream.status} from upstream source`,
+              });
+              continue;
+            }
+            bodyContent = await upstream.text();
+          } catch (readErr) {
+            try { ctrl.abort(); } catch {}
+            if (upstream?.body && !upstream.bodyUsed && !upstream.body.locked) {
+              await upstream.body.cancel().catch(() => {});
+            }
+            throw readErr;
           } finally {
             clearTimeout(timer);
           }
-
-          if (!upstream.ok) {
-            await upstream.body?.cancel().catch(() => {});
-            results.push({
-              url: u,
-              added: false,
-              valid: false,
-              httpStatus: upstream.status,
-              reason: `HTTP ${upstream.status} from upstream source`,
-            });
-            continue;
-          }
-          bodyContent = await upstream.text();
         }
       } catch (err: any) {
         const isTimeout = err?.name === 'AbortError' || err?.message?.includes('abort');

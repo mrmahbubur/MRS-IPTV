@@ -775,26 +775,52 @@ async function startServer() {
       }));
 
       let response: Response | null = null;
+      let responseController: AbortController | null = null;
       let lastError: any = null;
       let clientDisconnected = false;
       let activeController: AbortController | null = null;
+      let activeNodeStream: Readable | null = null;
+
+      const cancelUnreadResponseBody = async (resObj: Response | null) => {
+        if (!resObj?.body || resObj.bodyUsed || resObj.body.locked) return;
+        await resObj.body.cancel().catch(() => {});
+      };
 
       const onClientDisconnect = () => {
+        if (clientDisconnected) return;
         clientDisconnected = true;
         try { activeController?.abort(); } catch {}
-      };
-      req.once("close", onClientDisconnect);
-      res.once("close", () => {
-        if (!res.writableFinished) {
-          onClientDisconnect();
+        try { responseController?.abort(); } catch {}
+        if (activeNodeStream && !activeNodeStream.destroyed) {
+          try { activeNodeStream.destroy(); } catch {}
         }
-      });
+        if (response && (!response.bodyUsed && !response.body?.locked)) {
+          void response.body?.cancel().catch(() => {});
+        }
+      };
+      const onReqClose = () => {
+        if (!res.writableFinished) onClientDisconnect();
+      };
+      const onResClose = () => {
+        if (!res.writableFinished) onClientDisconnect();
+      };
+      const detachDisconnectListeners = () => {
+        req.off("aborted", onClientDisconnect);
+        req.off("close", onReqClose);
+        res.off("close", onResClose);
+      };
+      req.once("aborted", onClientDisconnect);
+      req.once("close", onReqClose);
+      res.once("close", onResClose);
+      res.once("finish", detachDisconnectListeners);
 
+      try {
       for (const profile of profilesToTry) {
         if (clientDisconnected) break;
         const controller = new AbortController();
         activeController = controller;
         const timeoutId = setTimeout(() => controller.abort(), 7000);
+        let selectedThisAttempt = false;
         try {
           const headers: Record<string, string> = {
             "User-Agent": profile.ua,
@@ -849,15 +875,15 @@ async function startServer() {
                         signal: controller.signal
                       });
                       if (retryRes.ok || retryRes.status === 206) {
-                        await attemptRes.body?.cancel().catch(() => {});
+                        await cancelUnreadResponseBody(attemptRes);
                         attemptRes = retryRes;
                       } else {
-                        await retryRes.body?.cancel().catch(() => {});
+                        await cancelUnreadResponseBody(retryRes);
                       }
                     }
                   }
                 } else {
-                  await vRes.body?.cancel().catch(() => {});
+                  await cancelUnreadResponseBody(vRes);
                 }
               } catch {}
             }
@@ -865,25 +891,32 @@ async function startServer() {
 
           if (attemptRes.ok || attemptRes.status === 206) {
             if (clientDisconnected) {
-              await attemptRes.body?.cancel().catch(() => {});
+              await cancelUnreadResponseBody(attemptRes);
+              try { controller.abort(); } catch {}
               break;
             }
             response = attemptRes;
+            responseController = controller;
+            selectedThisAttempt = true;
             break;
           } else {
             lastError = `Status ${attemptRes.status}`;
-            await attemptRes.body?.cancel().catch(() => {});
+            await cancelUnreadResponseBody(attemptRes);
           }
         } catch (err: any) {
           lastError = err?.message || err;
         } finally {
           clearTimeout(timeoutId);
-          if (activeController === controller) activeController = null;
+          if (!selectedThisAttempt && activeController === controller) {
+            activeController = null;
+          }
         }
       }
 
       if (clientDisconnected) {
-        if (response) await response.body?.cancel().catch(() => {});
+        await cancelUnreadResponseBody(response);
+        try { responseController?.abort(); } catch {}
+        detachDisconnectListeners();
         return;
       }
 
@@ -892,6 +925,9 @@ async function startServer() {
       res.setHeader("Access-Control-Allow-Headers", "*");
 
       if (!response || (!response.ok && response.status !== 206)) {
+        await cancelUnreadResponseBody(response);
+        try { responseController?.abort(); } catch {}
+        detachDisconnectListeners();
         return res.status(502).send(`Bad Gateway: Stream unavailable across proxy profiles (${lastError || 'Unreachable'})`);
       }
 
@@ -900,7 +936,9 @@ async function startServer() {
       }
 
       if (req.method === "HEAD") {
-        await response.body?.cancel().catch(() => {});
+        await cancelUnreadResponseBody(response);
+        try { responseController?.abort(); } catch {}
+        detachDisconnectListeners();
         return res.status(response.status).end();
       }
 
@@ -919,7 +957,23 @@ async function startServer() {
         finalUrl.toLowerCase().includes(".m3u");
 
       if (isM3u) {
-        const text = await response.text();
+        const bodyTimeout = setTimeout(() => {
+          try { responseController?.abort(); } catch {}
+        }, 12000);
+        let text: string;
+        try {
+          text = await response.text();
+        } catch (readErr) {
+          await cancelUnreadResponseBody(response);
+          try { responseController?.abort(); } catch {}
+          throw readErr;
+        } finally {
+          clearTimeout(bodyTimeout);
+        }
+        if (clientDisconnected || res.writableEnded || res.destroyed) {
+          detachDisconnectListeners();
+          return;
+        }
         const baseUrlForSegments = response.url || targetUrl;
         contentTypeToUse = "application/vnd.apple.mpegurl";
         dataToCache = rewriteM3uPlaylist(text, targetUrl, baseUrlForSegments, requestedMode, customReferer, rawSearch);
@@ -938,33 +992,54 @@ async function startServer() {
           targetUrl.toLowerCase().includes(".aac")
         )
       ) {
-        // Direct stream piping for TS / MP4 / AAC segments with backpressure safety
+        // Direct stream piping for TS / MP4 / AAC segments with backpressure & abort safety
         if (contentType) res.setHeader("Content-Type", contentType);
         if (response.headers.get("content-length")) res.setHeader("Content-Length", response.headers.get("content-length")!);
         if (response.headers.get("content-range")) res.setHeader("Content-Range", response.headers.get("content-range")!);
         res.setHeader("Accept-Ranges", "bytes");
         res.setHeader("X-Cache", "BYPASS-STREAM");
 
+        let streamCleaned = false;
         try {
           const nodeStream = Readable.fromWeb(response.body as any);
+          activeNodeStream = nodeStream;
           const cleanupStream = () => {
+            if (streamCleaned) return;
+            streamCleaned = true;
+            try { responseController?.abort(); } catch {}
             if (!nodeStream.destroyed) {
               try { nodeStream.destroy(); } catch {}
             }
+            if (activeNodeStream === nodeStream) activeNodeStream = null;
+          };
+          const onPipeResClose = () => {
+            if (!res.writableFinished) cleanupStream();
+          };
+          const onStreamComplete = () => {
+            res.off("error", cleanupStream);
+            res.off("close", onPipeResClose);
+            req.off("aborted", cleanupStream);
+            if (activeNodeStream === nodeStream) activeNodeStream = null;
+            detachDisconnectListeners();
           };
           nodeStream.on("error", () => {
+            cleanupStream();
             if (!res.writableEnded && !res.destroyed) {
               try { res.destroy(); } catch {}
             }
+            onStreamComplete();
           });
-          res.on("error", cleanupStream);
-          req.on("close", cleanupStream);
-          res.on("close", () => {
-            if (!res.writableFinished) cleanupStream();
-          });
+          nodeStream.once("end", onStreamComplete);
+          nodeStream.once("close", onStreamComplete);
+          res.once("error", cleanupStream);
+          res.once("close", onPipeResClose);
+          req.once("aborted", cleanupStream);
+          res.once("finish", onStreamComplete);
           nodeStream.pipe(res);
         } catch {
-          await response.body?.cancel().catch(() => {});
+          try { responseController?.abort(); } catch {}
+          await cancelUnreadResponseBody(response);
+          detachDisconnectListeners();
           if (!res.writableEnded && !res.destroyed) {
             try { res.end(); } catch {}
           }
@@ -975,7 +1050,23 @@ async function startServer() {
           contentTypeToUse = contentType;
           res.setHeader("Content-Type", contentTypeToUse);
         }
-        const arrayBuffer = await response.arrayBuffer();
+        const bodyTimeout = setTimeout(() => {
+          try { responseController?.abort(); } catch {}
+        }, 12000);
+        let arrayBuffer: ArrayBuffer;
+        try {
+          arrayBuffer = await response.arrayBuffer();
+        } catch (readErr) {
+          await cancelUnreadResponseBody(response);
+          try { responseController?.abort(); } catch {}
+          throw readErr;
+        } finally {
+          clearTimeout(bodyTimeout);
+        }
+        if (clientDisconnected || res.writableEnded || res.destroyed) {
+          detachDisconnectListeners();
+          return;
+        }
         dataToCache = Buffer.from(arrayBuffer);
 
         res.setHeader("X-Cache", "MISS");
@@ -1000,6 +1091,17 @@ async function startServer() {
             expiresAt: Date.now() + ttl
           });
         }
+      }
+      detachDisconnectListeners();
+      } catch (proxyRunErr) {
+        detachDisconnectListeners();
+        try { activeController?.abort(); } catch {}
+        try { responseController?.abort(); } catch {}
+        if (activeNodeStream && !activeNodeStream.destroyed) {
+          try { activeNodeStream.destroy(); } catch {}
+        }
+        await cancelUnreadResponseBody(response);
+        throw proxyRunErr;
       }
     } catch (error: any) {
       if (res.headersSent || res.writableEnded) return;
@@ -1097,7 +1199,8 @@ async function startServer() {
 
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 5000);
-      let epgRes: Response;
+      let epgRes: Response | null = null;
+      let xml = "";
       try {
         epgRes = await safeFetchWithSsrfGuard(targetUrl, {
           method: "GET",
@@ -1107,21 +1210,27 @@ async function startServer() {
           },
           signal: controller.signal
         });
+
+        if (!epgRes.ok) {
+          await epgRes.body?.cancel().catch(() => {});
+          return res.status(502).json({ error: `Upstream EPG returned status ${epgRes.status}` });
+        }
+        const epgLength = Number(epgRes.headers.get("content-length") || "0");
+        if (epgLength > 5 * 1024 * 1024) {
+          await epgRes.body?.cancel().catch(() => {});
+          return res.status(413).json({ error: "EPG payload too large" });
+        }
+
+        xml = await epgRes.text();
+      } catch (readErr) {
+        try { controller.abort(); } catch {}
+        if (epgRes?.body && !epgRes.bodyUsed && !epgRes.body.locked) {
+          await epgRes.body.cancel().catch(() => {});
+        }
+        throw readErr;
       } finally {
         clearTimeout(timeout);
       }
-
-      if (!epgRes.ok) {
-        await epgRes.body?.cancel().catch(() => {});
-        return res.status(502).json({ error: `Upstream EPG returned status ${epgRes.status}` });
-      }
-      const epgLength = Number(epgRes.headers.get("content-length") || "0");
-      if (epgLength > 5 * 1024 * 1024) {
-        await epgRes.body?.cancel().catch(() => {});
-        return res.status(413).json({ error: "EPG payload too large" });
-      }
-
-      const xml = await epgRes.text();
       if (Buffer.byteLength(xml, "utf8") > 5 * 1024 * 1024) {
         return res.status(413).json({ error: "EPG payload too large" });
       }
@@ -1835,7 +1944,9 @@ async function startServer() {
       const timer = setTimeout(() => controller.abort(), 6000);
 
       // Clean browser headers to bypass hotlink protection (e.g. 1000logos.net, amazonaws, imgur)
-      let upstream: Response;
+      let upstream: Response | null = null;
+      let rawType = '';
+      let arrayBuffer: ArrayBuffer;
       try {
         upstream = await safeFetchWithSsrfGuard(targetUrl, {
           signal: controller.signal,
@@ -1845,32 +1956,39 @@ async function startServer() {
             'Referer': targetUrl.includes('1000logos') ? 'https://1000logos.net/' : 'https://www.google.com/'
           }
         });
+
+        if (!upstream.ok) {
+          await upstream.body?.cancel().catch(() => {});
+          return res.redirect('/logo.png');
+        }
+
+        rawType = (upstream.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+        const allowedImageTypes = new Set([
+          'image/png', 'image/jpeg', 'image/jpg', 'image/webp',
+          'image/gif', 'image/avif', 'image/x-icon', 'image/vnd.microsoft.icon'
+        ]);
+        if (!allowedImageTypes.has(rawType)) {
+          await upstream.body?.cancel().catch(() => {});
+          return res.redirect('/logo.png');
+        }
+
+        const contentLength = Number(upstream.headers.get('content-length') || '0');
+        if (contentLength > 2 * 1024 * 1024) {
+          await upstream.body?.cancel().catch(() => {});
+          return res.redirect('/logo.png');
+        }
+
+        arrayBuffer = await upstream.arrayBuffer();
+      } catch (err) {
+        try { controller.abort(); } catch {}
+        if (upstream?.body && !upstream.bodyUsed && !upstream.body.locked) {
+          await upstream.body.cancel().catch(() => {});
+        }
+        throw err;
       } finally {
         clearTimeout(timer);
       }
 
-      if (!upstream.ok) {
-        await upstream.body?.cancel().catch(() => {});
-        return res.redirect('/logo.png');
-      }
-
-      const rawType = (upstream.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-      const allowedImageTypes = new Set([
-        'image/png', 'image/jpeg', 'image/jpg', 'image/webp',
-        'image/gif', 'image/avif', 'image/x-icon', 'image/vnd.microsoft.icon'
-      ]);
-      if (!allowedImageTypes.has(rawType)) {
-        await upstream.body?.cancel().catch(() => {});
-        return res.redirect('/logo.png');
-      }
-
-      const contentLength = Number(upstream.headers.get('content-length') || '0');
-      if (contentLength > 2 * 1024 * 1024) {
-        await upstream.body?.cancel().catch(() => {});
-        return res.redirect('/logo.png');
-      }
-
-      const arrayBuffer = await upstream.arrayBuffer();
       if (arrayBuffer.byteLength > 2 * 1024 * 1024) {
         return res.redirect('/logo.png');
       }
@@ -2149,22 +2267,28 @@ async function startServer() {
           if (!text && src.url.startsWith('http')) {
             const controller = new AbortController();
             const timer = setTimeout(() => controller.abort(), 10000);
-            let res: Response;
+            let resObj: Response | null = null;
             try {
-              res = await safeFetchWithSsrfGuard(src.url, {
+              resObj = await safeFetchWithSsrfGuard(src.url, {
                 signal: controller.signal,
                 headers: { 'User-Agent': PROXY_USER_AGENTS.vlc }
               });
+              if (!resObj.ok) {
+                await resObj.body?.cancel().catch(() => {});
+                return [];
+              }
+              const downloaded = await resObj.text();
+              if (!downloaded || !downloaded.includes('#EXTINF:')) return [];
+              text = downloaded;
+            } catch (err) {
+              try { controller.abort(); } catch {}
+              if (resObj?.body && !resObj.bodyUsed && !resObj.body.locked) {
+                await resObj.body.cancel().catch(() => {});
+              }
+              throw err;
             } finally {
               clearTimeout(timer);
             }
-            if (!res.ok) {
-              await res.body?.cancel().catch(() => {});
-              return [];
-            }
-            const downloaded = await res.text();
-            if (!downloaded || !downloaded.includes('#EXTINF:')) return [];
-            text = downloaded;
           }
 
           if (!text.includes('#EXTINF:')) return [];
@@ -5432,25 +5556,31 @@ async function startServer() {
       if (!text) {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 7000);
-        let testRes: Response;
+        let testRes: Response | null = null;
         try {
           testRes = await safeFetchWithSsrfGuard(url, {
             signal: controller.signal,
             headers: { 'User-Agent': PROXY_USER_AGENTS.vlc }
           });
+
+          if (!testRes.ok) {
+            await testRes.body?.cancel().catch(() => {});
+            return res.status(testRes.status).json({
+              valid: false,
+              status: testRes.status,
+              message: `Server returned HTTP ${testRes.status}`
+            });
+          }
+          text = await testRes.text();
+        } catch (err) {
+          try { controller.abort(); } catch {}
+          if (testRes?.body && !testRes.bodyUsed && !testRes.body.locked) {
+            await testRes.body.cancel().catch(() => {});
+          }
+          throw err;
         } finally {
           clearTimeout(timer);
         }
-
-        if (!testRes.ok) {
-          await testRes.body?.cancel().catch(() => {});
-          return res.status(testRes.status).json({
-            valid: false,
-            status: testRes.status,
-            message: `Server returned HTTP ${testRes.status}`
-          });
-        }
-        text = await testRes.text();
       }
 
       const extInfCount = (text.match(/#EXTINF:/g) || []).length;
@@ -8042,19 +8172,28 @@ M R S IPTV Team
       }
       const controller = new AbortController();
       const t = setTimeout(() => controller.abort(), 4500);
-      let upstream: Response;
+      let upstream: Response | null = null;
+      let rawList: any = null;
       try {
         upstream = await safeFetchWithSsrfGuard('https://raw.githubusercontent.com/mrmahbubur/APPS-STORE/main/data/apps.json', {
           signal: controller.signal,
           headers: { 'Accept': 'application/json' }
         });
+        if (!upstream.ok) {
+          await upstream.body?.cancel().catch(() => {});
+        } else {
+          rawList = await upstream.json();
+        }
+      } catch (err) {
+        try { controller.abort(); } catch {}
+        if (upstream?.body && !upstream.bodyUsed && !upstream.body.locked) {
+          await upstream.body.cancel().catch(() => {});
+        }
+        throw err;
       } finally {
         clearTimeout(t);
       }
-      if (!upstream.ok) {
-        await upstream.body?.cancel().catch(() => {});
-      } else {
-        const rawList = await upstream.json();
+      if (rawList) {
         if (Array.isArray(rawList) && rawList.length > 0) {
           const mapped = rawList
             .filter((item: any) => ALLOWED_IPTV_APP_IDS.has(String(item.id || '').toLowerCase()))

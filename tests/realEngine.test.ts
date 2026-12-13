@@ -1089,3 +1089,103 @@ test('22. Group / Watch-Party bulk pass calculator computes 2-5 pass pricing and
   assert.ok(premiumSrc.includes('Inquire Bulk Order on WhatsApp'));
 });
 
+test('23. Proxy & pipeline HTTP cleanup cancels unread/redirect bodies and aborts stalled or disconnected streams', async () => {
+  const http = await import('node:http');
+  const { fetchLimited } = await import('../server/livecheck/checker.ts');
+  const { safeFetchWithSsrfGuard } = await import('../server/security.ts');
+
+  const openSockets = new Set<any>();
+  let slowStreamClosed = false;
+  let redirectHits = 0;
+
+  const srv = http.createServer((req, res) => {
+    if (req.url === '/redirect-hop') {
+      redirectHits += 1;
+      res.writeHead(302, { Location: '/final-ok' });
+      res.end('redirecting body payload that must be cancelled');
+      return;
+    }
+    if (req.url === '/final-ok') {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('ok');
+      return;
+    }
+    if (req.url === '/bad-redirect') {
+      res.writeHead(302, { Location: 'http://[::1' });
+      res.end('malformed redirect body');
+      return;
+    }
+    if (req.url === '/slow-stream') {
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+      res.write(Buffer.alloc(1024, 0x47));
+      const iv = setInterval(() => {
+        if (!res.destroyed && !res.writableEnded) {
+          res.write(Buffer.alloc(1024, 0x47));
+        }
+      }, 40);
+      req.on('close', () => {
+        clearInterval(iv);
+        slowStreamClosed = true;
+      });
+      res.on('close', () => {
+        clearInterval(iv);
+        slowStreamClosed = true;
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end('not found');
+  });
+
+  srv.on('connection', (sock) => {
+    openSockets.add(sock);
+    sock.on('close', () => openSockets.delete(sock));
+  });
+
+  await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
+  const addr = srv.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    // 1. Redirect body cancellation & hop resolution
+    const hopRes = await safeFetchWithSsrfGuard(`${baseUrl}/redirect-hop`, { allowPrivate: true });
+    assert.equal(hopRes.status, 200);
+    assert.equal(await hopRes.text(), 'ok');
+    assert.equal(redirectHits, 1);
+
+    // 2. Malformed redirect cancels body before throwing
+    await assert.rejects(
+      () => safeFetchWithSsrfGuard(`${baseUrl}/bad-redirect`, { allowPrivate: true })
+    );
+
+    // 3. Stalled/infinite stream stops cleanly at maxBytes and closes upstream socket
+    const limitedRes = await fetchLimited(`${baseUrl}/slow-stream`, {
+      timeoutMs: 2500,
+      maxBytes: 2048,
+      allowPrivate: true,
+    });
+    assert.equal(limitedRes.status, 200);
+    assert.ok(limitedRes.body.length >= 1024);
+
+    // Give TCP FIN a moment to settle
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(slowStreamClosed, true);
+
+    // 4. Static checks confirming proxy disconnect abort & reader.releaseLock / body.cancel hardening
+    const serverSrc = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8');
+    const checkerSrc = fs.readFileSync(path.join(process.cwd(), 'server', 'livecheck', 'checker.ts'), 'utf8');
+    const m3uCheckerSrc = fs.readFileSync(path.join(process.cwd(), 'server', 'm3uChecker.ts'), 'utf8');
+
+    assert.ok(serverSrc.includes('responseController?.abort()'));
+    assert.ok(serverSrc.includes('detachDisconnectListeners()'));
+    assert.ok(checkerSrc.includes('reader.releaseLock()'));
+    assert.ok(m3uCheckerSrc.includes('await res.body?.cancel().catch'));
+  } finally {
+    for (const sock of openSockets) {
+      try { sock.destroy(); } catch {}
+    }
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+  }
+});
+
+

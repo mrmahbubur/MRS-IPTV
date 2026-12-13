@@ -627,14 +627,15 @@ export function createInternalRouter(channelLookupFn = null) {
       const started = Date.now();
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), 4000);
+      let resp = null;
       try {
-        const resp = await fetch(targetUrl, {
+        resp = await fetch(targetUrl, {
           signal: ctrl.signal,
           headers: { 'User-Agent': 'VLC/3.0.18 LibVLC/3.0.18', Accept: '*/*' },
         });
-        clearTimeout(t);
         const latencyMs = Date.now() - started;
         if (!resp.ok) {
+          await resp.body?.cancel().catch(() => {});
           return { live: false, httpStatus: resp.status, latencyMs, reason: `HTTP ${resp.status}`, stage: 1 };
         }
         const text = await resp.text();
@@ -643,8 +644,13 @@ export function createInternalRouter(channelLookupFn = null) {
         }
         return { live: true, httpStatus: resp.status, latencyMs, reason: 'verified hls manifest', stage: 3 };
       } catch (err) {
-        clearTimeout(t);
+        try { ctrl.abort(); } catch {}
+        if (resp?.body && !resp.bodyUsed && !resp.body.locked) {
+          await resp.body.cancel().catch(() => {});
+        }
         return { live: false, latencyMs: Date.now() - started, reason: err?.name === 'AbortError' ? 'Timeout' : (err?.message || 'Network error'), stage: 1 };
+      } finally {
+        clearTimeout(t);
       }
     };
 
