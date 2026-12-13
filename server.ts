@@ -776,9 +776,24 @@ async function startServer() {
 
       let response: Response | null = null;
       let lastError: any = null;
+      let clientDisconnected = false;
+      let activeController: AbortController | null = null;
+
+      const onClientDisconnect = () => {
+        clientDisconnected = true;
+        try { activeController?.abort(); } catch {}
+      };
+      req.once("close", onClientDisconnect);
+      res.once("close", () => {
+        if (!res.writableFinished) {
+          onClientDisconnect();
+        }
+      });
 
       for (const profile of profilesToTry) {
+        if (clientDisconnected) break;
         const controller = new AbortController();
+        activeController = controller;
         const timeoutId = setTimeout(() => controller.abort(), 7000);
         try {
           const headers: Record<string, string> = {
@@ -815,6 +830,7 @@ async function startServer() {
               try {
                 const token = Buffer.from(`${Date.now()}_skym3u_pass_${skyId}`).toString('base64');
                 const vRes = await safeFetchWithSsrfGuard(`https://go.skym3u.dev/verify?id=${skyId}&token=${encodeURIComponent(token)}`, {
+                  signal: controller.signal,
                   headers: {
                     'User-Agent': PROXY_USER_AGENTS.chrome,
                     'Referer': 'https://www.skym3u.dev/p/dedicated.html'
@@ -848,6 +864,10 @@ async function startServer() {
           }
 
           if (attemptRes.ok || attemptRes.status === 206) {
+            if (clientDisconnected) {
+              await attemptRes.body?.cancel().catch(() => {});
+              break;
+            }
             response = attemptRes;
             break;
           } else {
@@ -858,7 +878,13 @@ async function startServer() {
           lastError = err?.message || err;
         } finally {
           clearTimeout(timeoutId);
+          if (activeController === controller) activeController = null;
         }
+      }
+
+      if (clientDisconnected) {
+        if (response) await response.body?.cancel().catch(() => {});
+        return;
       }
 
       res.setHeader("Access-Control-Allow-Origin", "*");
@@ -874,6 +900,7 @@ async function startServer() {
       }
 
       if (req.method === "HEAD") {
+        await response.body?.cancel().catch(() => {});
         return res.status(response.status).end();
       }
 
@@ -920,18 +947,26 @@ async function startServer() {
 
         try {
           const nodeStream = Readable.fromWeb(response.body as any);
+          const cleanupStream = () => {
+            if (!nodeStream.destroyed) {
+              try { nodeStream.destroy(); } catch {}
+            }
+          };
           nodeStream.on("error", () => {
             if (!res.writableEnded && !res.destroyed) {
-              try { res.destroy(); } catch (e) {}
+              try { res.destroy(); } catch {}
             }
           });
-          req.on("close", () => {
-            try { nodeStream.destroy(); } catch (e) {}
+          res.on("error", cleanupStream);
+          req.on("close", cleanupStream);
+          res.on("close", () => {
+            if (!res.writableFinished) cleanupStream();
           });
           nodeStream.pipe(res);
-        } catch (streamErr) {
+        } catch {
+          await response.body?.cancel().catch(() => {});
           if (!res.writableEnded && !res.destroyed) {
-            try { res.end(); } catch (e) {}
+            try { res.end(); } catch {}
           }
         }
         return;
@@ -1007,15 +1042,20 @@ async function startServer() {
       const startTime = Date.now();
 
       const testUa = requestedMode in PROXY_USER_AGENTS ? PROXY_USER_AGENTS[requestedMode] : PROXY_USER_AGENTS.vlc;
-      const probeRes = await safeFetchWithSsrfGuard(targetUrl, {
-        method: "HEAD",
-        headers: {
-          "User-Agent": testUa,
-          "Accept": "*/*"
-        },
-        signal: controller.signal
-      });
-      clearTimeout(timeout);
+      let probeRes: Response;
+      try {
+        probeRes = await safeFetchWithSsrfGuard(targetUrl, {
+          method: "HEAD",
+          headers: {
+            "User-Agent": testUa,
+            "Accept": "*/*"
+          },
+          signal: controller.signal
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
+      await probeRes.body?.cancel().catch(() => {});
 
       const latencyMs = Date.now() - startTime;
       return res.json({
@@ -1072,7 +1112,13 @@ async function startServer() {
       }
 
       if (!epgRes.ok) {
+        await epgRes.body?.cancel().catch(() => {});
         return res.status(502).json({ error: `Upstream EPG returned status ${epgRes.status}` });
+      }
+      const epgLength = Number(epgRes.headers.get("content-length") || "0");
+      if (epgLength > 5 * 1024 * 1024) {
+        await epgRes.body?.cancel().catch(() => {});
+        return res.status(413).json({ error: "EPG payload too large" });
       }
 
       const xml = await epgRes.text();
@@ -1789,17 +1835,22 @@ async function startServer() {
       const timer = setTimeout(() => controller.abort(), 6000);
 
       // Clean browser headers to bypass hotlink protection (e.g. 1000logos.net, amazonaws, imgur)
-      const upstream = await safeFetchWithSsrfGuard(targetUrl, {
-        signal: controller.signal,
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-          'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
-          'Referer': targetUrl.includes('1000logos') ? 'https://1000logos.net/' : 'https://www.google.com/'
-        }
-      });
-      clearTimeout(timer);
+      let upstream: Response;
+      try {
+        upstream = await safeFetchWithSsrfGuard(targetUrl, {
+          signal: controller.signal,
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+            'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+            'Referer': targetUrl.includes('1000logos') ? 'https://1000logos.net/' : 'https://www.google.com/'
+          }
+        });
+      } finally {
+        clearTimeout(timer);
+      }
 
       if (!upstream.ok) {
+        await upstream.body?.cancel().catch(() => {});
         return res.redirect('/logo.png');
       }
 
@@ -1809,11 +1860,13 @@ async function startServer() {
         'image/gif', 'image/avif', 'image/x-icon', 'image/vnd.microsoft.icon'
       ]);
       if (!allowedImageTypes.has(rawType)) {
+        await upstream.body?.cancel().catch(() => {});
         return res.redirect('/logo.png');
       }
 
       const contentLength = Number(upstream.headers.get('content-length') || '0');
       if (contentLength > 2 * 1024 * 1024) {
+        await upstream.body?.cancel().catch(() => {});
         return res.redirect('/logo.png');
       }
 
@@ -1952,14 +2005,13 @@ async function startServer() {
             if (isFreshIptv && cachedIptv) {
               text = cachedIptv;
             } else {
+              const controller = new AbortController();
+              const timer = setTimeout(() => controller.abort(), 12000);
               try {
-                const controller = new AbortController();
-                const timer = setTimeout(() => controller.abort(), 12000);
                 const upstreamRes = await safeFetchWithSsrfGuard(src.url, {
                   signal: controller.signal,
                   headers: { 'User-Agent': PROXY_USER_AGENTS.vlc }
                 });
-                clearTimeout(timer);
                 if (upstreamRes.ok) {
                   const downloaded = await upstreamRes.text();
                   if (downloaded && downloaded.includes('#EXTINF:')) {
@@ -1969,8 +2021,12 @@ async function startServer() {
                       fs.writeFileSync(localIptvPath, text, 'utf-8');
                     } catch {}
                   }
+                } else {
+                  await upstreamRes.body?.cancel().catch(() => {});
                 }
-              } catch {}
+              } catch {} finally {
+                clearTimeout(timer);
+              }
               if (!text && cachedIptv) {
                 text = cachedIptv;
               }
@@ -2012,9 +2068,9 @@ async function startServer() {
 
             // 2. Fetch directly first (works for signed ?s= URLs & open SkyM3U feeds)
             if (!text || text.length < 200) {
+              const controller = new AbortController();
+              const timer = setTimeout(() => controller.abort(), 10000);
               try {
-                const controller = new AbortController();
-                const timer = setTimeout(() => controller.abort(), 10000);
                 const directRes = await safeFetchWithSsrfGuard(src.url, {
                   signal: controller.signal,
                   headers: {
@@ -2022,7 +2078,6 @@ async function startServer() {
                     'Referer': `https://${skyRefDomain}/`,
                   },
                 });
-                clearTimeout(timer);
                 if (directRes.ok) {
                   const downloaded = await directRes.text();
                   if (downloaded && downloaded.includes('#EXTINF:')) {
@@ -2032,37 +2087,57 @@ async function startServer() {
                       fs.writeFileSync(localM3uPath, text, 'utf-8');
                     } catch {}
                   }
+                } else {
+                  await directRes.body?.cancel().catch(() => {});
                 }
-              } catch {}
+              } catch {} finally {
+                clearTimeout(timer);
+              }
             }
 
             // 3. Dynamically unlock a fresh signed playlist from SkyM3U worker if direct fetch didn't return #EXTINF:
             if (!text || !text.includes('#EXTINF:')) {
+              const vCtrl = new AbortController();
+              const vTimer = setTimeout(() => vCtrl.abort(), 10000);
               try {
                 const token = Buffer.from(`${Date.now()}_skym3u_pass_${skyId}`).toString('base64');
                 const vRes = await safeFetchWithSsrfGuard(`https://${skyDomain}/verify?id=${skyId}&token=${encodeURIComponent(token)}`, {
+                  signal: vCtrl.signal,
                   headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36', 'Referer': `https://${skyRefDomain}/p/dedicated.html` }
                 });
                 if (vRes.ok) {
                   const vJson: any = await vRes.json();
                   const freshUrl = vJson?.data || vJson;
                   if (freshUrl && typeof freshUrl === 'string' && freshUrl.startsWith('http')) {
-                    const mRes = await safeFetchWithSsrfGuard(freshUrl, {
-                      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36', 'Referer': `https://${skyRefDomain}/p/dedicated.html` }
-                    });
-                    if (mRes.ok) {
-                      const downloaded = await mRes.text();
-                      if (downloaded && downloaded.includes('#EXTINF:')) {
-                        text = downloaded;
-                        try {
-                          fs.mkdirSync(path.dirname(localM3uPath), { recursive: true });
-                          fs.writeFileSync(localM3uPath, text, 'utf-8');
-                        } catch {}
+                    const mCtrl = new AbortController();
+                    const mTimer = setTimeout(() => mCtrl.abort(), 10000);
+                    try {
+                      const mRes = await safeFetchWithSsrfGuard(freshUrl, {
+                        signal: mCtrl.signal,
+                        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36', 'Referer': `https://${skyRefDomain}/p/dedicated.html` }
+                      });
+                      if (mRes.ok) {
+                        const downloaded = await mRes.text();
+                        if (downloaded && downloaded.includes('#EXTINF:')) {
+                          text = downloaded;
+                          try {
+                            fs.mkdirSync(path.dirname(localM3uPath), { recursive: true });
+                            fs.writeFileSync(localM3uPath, text, 'utf-8');
+                          } catch {}
+                        }
+                      } else {
+                        await mRes.body?.cancel().catch(() => {});
                       }
+                    } finally {
+                      clearTimeout(mTimer);
                     }
                   }
+                } else {
+                  await vRes.body?.cancel().catch(() => {});
                 }
-              } catch {}
+              } catch {} finally {
+                clearTimeout(vTimer);
+              }
             }
 
             // 4. Fallback to local cache only if upstream refresh failed
@@ -2074,12 +2149,19 @@ async function startServer() {
           if (!text && src.url.startsWith('http')) {
             const controller = new AbortController();
             const timer = setTimeout(() => controller.abort(), 10000);
-            const res = await safeFetchWithSsrfGuard(src.url, {
-              signal: controller.signal,
-              headers: { 'User-Agent': PROXY_USER_AGENTS.vlc }
-            });
-            clearTimeout(timer);
-            if (!res.ok) return [];
+            let res: Response;
+            try {
+              res = await safeFetchWithSsrfGuard(src.url, {
+                signal: controller.signal,
+                headers: { 'User-Agent': PROXY_USER_AGENTS.vlc }
+              });
+            } finally {
+              clearTimeout(timer);
+            }
+            if (!res.ok) {
+              await res.body?.cancel().catch(() => {});
+              return [];
+            }
             const downloaded = await res.text();
             if (!downloaded || !downloaded.includes('#EXTINF:')) return [];
             text = downloaded;
@@ -3341,15 +3423,15 @@ async function startServer() {
           activeSources.push(source);
           continue;
         }
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 6000);
         try {
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 6000);
           const res = await safeFetchWithSsrfGuard(source.url, {
             method: 'HEAD',
             signal: controller.signal,
             headers: { 'User-Agent': PROXY_USER_AGENTS.vlc }
           });
-          clearTimeout(timer);
+          await res.body?.cancel().catch(() => {});
 
           if (res.ok || res.status === 405 || res.status === 403) {
             activeSources.push(source);
@@ -3358,9 +3440,11 @@ async function startServer() {
             fixedErrorsCount++;
             activeSources.push(source);
           }
-        } catch (err) {
+        } catch {
           console.warn(`[Daily Maintenance] Transient check timeout for source: ${source.name}`);
           activeSources.push(source);
+        } finally {
+          clearTimeout(timer);
         }
       }
 
@@ -4562,6 +4646,9 @@ async function startServer() {
           } finally {
             clearTimeout(to);
           }
+          if (pRes) {
+            await pRes.body?.cancel().catch(() => {});
+          }
           if (pRes && (pRes.ok || pRes.status === 206)) {
             activeWorkingCount++;
             return;
@@ -4584,7 +4671,7 @@ async function startServer() {
                 headers: { 'User-Agent': PROXY_USER_AGENTS.vlc },
                 signal: mCtrl.signal
               });
-              clearTimeout(mTo);
+              await mRes.body?.cancel().catch(() => {});
               if (mRes.ok || mRes.status === 206) {
                 const promotedProxy = mirrorCandidate.startsWith('/api/proxy')
                   ? mirrorCandidate
@@ -4598,6 +4685,8 @@ async function startServer() {
                 break;
               }
             } catch {
+              // mirror probe failed
+            } finally {
               clearTimeout(mTo);
             }
           }
@@ -5304,22 +5393,37 @@ async function startServer() {
         const skyDomain = url.includes('go.skym3u.dev') ? 'go.skym3u.dev' : 'go.skym3u.top';
         const skyRefDomain = skyDomain.replace('go.', 'www.');
         const localM3uPath = resolveSafeDataFile(`${skyId}.m3u`);
+        const vCtrl = new AbortController();
+        const vTimer = setTimeout(() => vCtrl.abort(), 7000);
         try {
           const token = Buffer.from(`${Date.now()}_skym3u_pass_${skyId}`).toString('base64');
           const vRes = await safeFetchWithSsrfGuard(`https://${skyDomain}/verify?id=${skyId}&token=${encodeURIComponent(token)}`, {
+            signal: vCtrl.signal,
             headers: { 'User-Agent': 'Mozilla/5.0', 'Referer': `https://${skyRefDomain}/p/dedicated.html` }
           });
           if (vRes.ok) {
             const vJson: any = await vRes.json();
             const freshUrl = vJson?.data || vJson;
             if (freshUrl && typeof freshUrl === 'string' && freshUrl.startsWith('http')) {
-              const mRes = await safeFetchWithSsrfGuard(freshUrl, {
-                headers: { 'User-Agent': 'Mozilla/5.0', 'Referer': `https://${skyRefDomain}/p/dedicated.html` }
-              });
-              if (mRes.ok) text = await mRes.text();
+              const mCtrl = new AbortController();
+              const mTimer = setTimeout(() => mCtrl.abort(), 7000);
+              try {
+                const mRes = await safeFetchWithSsrfGuard(freshUrl, {
+                  signal: mCtrl.signal,
+                  headers: { 'User-Agent': 'Mozilla/5.0', 'Referer': `https://${skyRefDomain}/p/dedicated.html` }
+                });
+                if (mRes.ok) text = await mRes.text();
+                else await mRes.body?.cancel().catch(() => {});
+              } finally {
+                clearTimeout(mTimer);
+              }
             }
+          } else {
+            await vRes.body?.cancel().catch(() => {});
           }
-        } catch {}
+        } catch {} finally {
+          clearTimeout(vTimer);
+        }
         if (!text && fs.existsSync(localM3uPath)) {
           try { text = fs.readFileSync(localM3uPath, 'utf-8'); } catch {}
         }
@@ -5328,13 +5432,18 @@ async function startServer() {
       if (!text) {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 7000);
-        const testRes = await safeFetchWithSsrfGuard(url, {
-          signal: controller.signal,
-          headers: { 'User-Agent': PROXY_USER_AGENTS.vlc }
-        });
-        clearTimeout(timer);
+        let testRes: Response;
+        try {
+          testRes = await safeFetchWithSsrfGuard(url, {
+            signal: controller.signal,
+            headers: { 'User-Agent': PROXY_USER_AGENTS.vlc }
+          });
+        } finally {
+          clearTimeout(timer);
+        }
 
         if (!testRes.ok) {
+          await testRes.body?.cancel().catch(() => {});
           return res.status(testRes.status).json({
             valid: false,
             status: testRes.status,
@@ -5757,11 +5866,13 @@ Do you grant permission to include these channels in the official M R S IPTV cat
                 headers: { 'User-Agent': PROXY_USER_AGENTS[profile], 'Accept': '*/*' },
                 signal: controller.signal
               });
-              clearTimeout(timer);
+              await res.body?.cancel().catch(() => {});
               if (res.ok || res.status === 206) {
                 profileLatencies[profile].push(Date.now() - t0);
               }
             } catch {
+              // ignore benchmark probe error
+            } finally {
               clearTimeout(timer);
             }
           })
@@ -5824,7 +5935,6 @@ Do you grant permission to include these channels in the official M R S IPTV cat
             },
             signal: ctrl.signal
           });
-          clearTimeout(timer);
           if (res.ok) {
             const manifestText = await res.text();
             if (Buffer.byteLength(manifestText, 'utf8') <= 1024 * 1024 && manifestText.includes('#EXTM3U')) {
@@ -5843,8 +5953,12 @@ Do you grant permission to include these channels in the official M R S IPTV cat
               });
               warmedCount++;
             }
+          } else {
+            await res.body?.cancel().catch(() => {});
           }
         } catch {
+          // ignore pre-warm error
+        } finally {
           clearTimeout(timer);
         }
       }
@@ -7928,12 +8042,18 @@ M R S IPTV Team
       }
       const controller = new AbortController();
       const t = setTimeout(() => controller.abort(), 4500);
-      const upstream = await safeFetchWithSsrfGuard('https://raw.githubusercontent.com/mrmahbubur/APPS-STORE/main/data/apps.json', {
-        signal: controller.signal,
-        headers: { 'Accept': 'application/json' }
-      });
-      clearTimeout(t);
-      if (upstream.ok) {
+      let upstream: Response;
+      try {
+        upstream = await safeFetchWithSsrfGuard('https://raw.githubusercontent.com/mrmahbubur/APPS-STORE/main/data/apps.json', {
+          signal: controller.signal,
+          headers: { 'Accept': 'application/json' }
+        });
+      } finally {
+        clearTimeout(t);
+      }
+      if (!upstream.ok) {
+        await upstream.body?.cancel().catch(() => {});
+      } else {
         const rawList = await upstream.json();
         if (Array.isArray(rawList) && rawList.length > 0) {
           const mapped = rawList

@@ -524,7 +524,14 @@ export async function safeFetchWithSsrfGuard(
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get('location');
       if (!location) return res;
-      const nextUrl = new URL(location, currentUrl).toString();
+      let nextUrl: string;
+      try {
+        nextUrl = new URL(location, currentUrl).toString();
+      } catch (err) {
+        await res.body?.cancel().catch(() => {});
+        throw err;
+      }
+      await res.body?.cancel().catch(() => {});
       if (new URL(nextUrl).origin !== new URL(currentUrl).origin) {
         currentHeaders.delete('authorization');
         currentHeaders.delete('cookie');

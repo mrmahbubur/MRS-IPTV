@@ -46,7 +46,6 @@ import { applyEPGToChannels } from './lib/epg';
 import { useSpatialNavigation } from './useSpatialNavigation';
 import { normalizeChannelsList } from './lib/channelCategorizer';
 import { shouldAutoOpenAndroidTvMode, setTvModeExited, isAndroidTvDevice, isMobileDevice } from './lib/screenDimensions';
-import { AndroidTvVipGate } from './components/AndroidTvVipGate';
 import { setBackendDetectedCountry } from './lib/geoChannelNumbering';
 import { useRemoteConfig } from './hooks/useRemoteConfig';
 import { useBroadcastTheme } from './lib/themeSystem';
@@ -88,6 +87,7 @@ const DEFAULT_APP_DESCRIPTION =
 const VideoPlayer = lazy(() => import('./components/VideoPlayer'));
 const SmartTvPlayer = lazy(() => import('./components/SmartTvPlayer'));
 const MinimalTvPlayer = lazy(() => import('./components/MinimalTvPlayer'));
+const AndroidTvVipGate = lazy(() => import('./components/AndroidTvVipGate').then((m) => ({ default: m.AndroidTvVipGate })));
 
 export default function App() {
   useSpatialNavigation();
@@ -1356,11 +1356,13 @@ export default function App() {
 
   if (isAndroidTv && !adFreeState.isActive && !adFreeState.isAdFree) {
     return (
-      <AndroidTvVipGate 
-        onActivated={(newState) => {
-          setAdFreeState(newState);
-        }}
-      />
+      <Suspense fallback={<div className="min-h-screen bg-[#070A11]" />}>
+        <AndroidTvVipGate
+          onActivated={(newState) => {
+            setAdFreeState(newState);
+          }}
+        />
+      </Suspense>
     );
   }
 

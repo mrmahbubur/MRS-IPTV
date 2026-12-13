@@ -6,7 +6,7 @@ import {
   Layers, Flame
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { getAdminAuthHeaders } from '../lib/adminAuth';
+import { getAdminAuthHeadersAsync } from '../lib/adminAuth';
 
 interface MonthlyReportData {
   success: boolean;
@@ -74,7 +74,7 @@ export const MonthlyReportModal: React.FC<MonthlyReportModalProps> = ({ isOpen, 
       const res = await fetch(endpoint, {
         method,
         headers: refresh
-          ? getAdminAuthHeaders({ 'Content-Type': 'application/json' })
+          ? await getAdminAuthHeadersAsync({ 'Content-Type': 'application/json' })
           : { 'Content-Type': 'application/json' }
       });
       if (res.ok) {
@@ -106,7 +106,7 @@ export const MonthlyReportModal: React.FC<MonthlyReportModalProps> = ({ isOpen, 
     try {
       const res = await fetch('/api/ai/send-monthly-email', {
         method: 'POST',
-        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+        headers: await getAdminAuthHeadersAsync({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           email: recipientEmail,
           isSample: true

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Bot, X, TrendingUp, Zap, RefreshCw, ShieldCheck, Activity, Cpu, CheckCircle2, Clock, ArrowRight, ExternalLink, Radio } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { getAdminAuthHeaders } from '../lib/adminAuth';
+import { getAdminAuthHeadersAsync } from '../lib/adminAuth';
 
 interface AutoDevEntry {
   runId: string;
@@ -85,7 +85,7 @@ export const CamelliaAutoDevModal: React.FC<CamelliaAutoDevModalProps> = ({ isOp
       setCycleSuccessMsg(null);
       const res = await fetch('/api/camellia/auto-develop', {
         method: 'POST',
-        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+        headers: await getAdminAuthHeadersAsync({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ trigger: "M R S Interactive Trigger from UI" })
       });
       const data = await res.json();

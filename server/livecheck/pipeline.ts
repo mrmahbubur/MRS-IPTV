@@ -356,6 +356,8 @@ async function fetchRemoteM3uWithSkyFallback(rawUrl: string, prefix?: string): P
     if (r.ok) {
       const txt = await r.text();
       if (txt && txt.includes('#EXTINF')) return txt;
+    } else {
+      await r.body?.cancel().catch(() => {});
     }
   } catch {
     // fallback below for SkyM3U
@@ -368,27 +370,47 @@ async function fetchRemoteM3uWithSkyFallback(rawUrl: string, prefix?: string): P
     const skyId = idMatch && /^[a-zA-Z0-9_-]+$/.test(idMatch[1]) ? idMatch[1].toLowerCase() : sanitizePrefixSegment(prefix || '', '');
     if (skyId) {
       const token = Buffer.from(`${Date.now()}_skym3u_pass_${skyId}`).toString('base64');
-      const vRes = await safeFetchWithSsrfGuard(`https://${skyDomain}/verify?id=${skyId}&token=${encodeURIComponent(token)}`, {
-        headers: {
-          'User-Agent': PROFILE_USER_AGENTS.chrome,
-          'Referer': `https://${skyDomain.replace('go.', 'www.')}/p/dedicated.html`,
-        },
-      });
-      if (vRes.ok) {
-        const vJson: any = await vRes.json();
-        const freshUrl = vJson?.data || vJson;
-        if (typeof freshUrl === 'string' && freshUrl.startsWith('http')) {
-          const mRes = await safeFetchWithSsrfGuard(freshUrl, {
-            headers: {
-              'User-Agent': PROFILE_USER_AGENTS.chrome,
-              'Referer': `https://${skyDomain.replace('go.', 'www.')}/p/dedicated.html`,
-            },
-          });
-          if (mRes.ok) {
-            const txt = await mRes.text();
-            if (txt && txt.includes('#EXTINF')) return txt;
+      const vCtl = new AbortController();
+      const vTimer = setTimeout(() => vCtl.abort(), 10000);
+      try {
+        const vRes = await safeFetchWithSsrfGuard(`https://${skyDomain}/verify?id=${skyId}&token=${encodeURIComponent(token)}`, {
+          signal: vCtl.signal,
+          headers: {
+            'User-Agent': PROFILE_USER_AGENTS.chrome,
+            'Referer': `https://${skyDomain.replace('go.', 'www.')}/p/dedicated.html`,
+          },
+        });
+        if (vRes.ok) {
+          const vJson: any = await vRes.json();
+          const freshUrl = vJson?.data || vJson;
+          if (typeof freshUrl === 'string' && freshUrl.startsWith('http')) {
+            const mCtl = new AbortController();
+            const mTimer = setTimeout(() => mCtl.abort(), 12000);
+            try {
+              const mRes = await safeFetchWithSsrfGuard(freshUrl, {
+                signal: mCtl.signal,
+                headers: {
+                  'User-Agent': PROFILE_USER_AGENTS.chrome,
+                  'Referer': `https://${skyDomain.replace('go.', 'www.')}/p/dedicated.html`,
+                },
+              });
+              if (mRes.ok) {
+                const txt = await mRes.text();
+                if (txt && txt.includes('#EXTINF')) return txt;
+              } else {
+                await mRes.body?.cancel().catch(() => {});
+              }
+            } finally {
+              clearTimeout(mTimer);
+            }
           }
+        } else {
+          await vRes.body?.cancel().catch(() => {});
         }
+      } catch {
+        // upstream unavailable
+      } finally {
+        clearTimeout(vTimer);
       }
     }
   }

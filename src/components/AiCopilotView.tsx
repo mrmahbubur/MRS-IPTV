@@ -23,7 +23,7 @@ import {
   Trash2
 } from 'lucide-react';
 import { Channel } from '../types';
-import { getAdminAuthHeaders } from '../lib/adminAuth';
+import { getAdminAuthHeadersAsync } from '../lib/adminAuth';
 
 interface AiCopilotViewProps {
   channels: Channel[];
@@ -95,7 +95,7 @@ export const AiCopilotView: React.FC<AiCopilotViewProps> = ({
 
       const res = await fetch('/api/ai/chat', {
         method: 'POST',
-        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+        headers: await getAdminAuthHeadersAsync({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           message: query,
           history: historyFormatted,
@@ -156,7 +156,7 @@ export const AiCopilotView: React.FC<AiCopilotViewProps> = ({
     try {
       const res = await fetch('/api/camellia/action', {
         method: 'POST',
-        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+        headers: await getAdminAuthHeadersAsync({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ action })
       });
       const data = await res.json();
@@ -300,7 +300,7 @@ export const AiCopilotView: React.FC<AiCopilotViewProps> = ({
     try {
       const res = await fetch('/api/ai/send-monthly-email', {
         method: 'POST',
-        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+        headers: await getAdminAuthHeadersAsync({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ isSample: true })
       });
       const data = await res.json().catch(() => ({}));

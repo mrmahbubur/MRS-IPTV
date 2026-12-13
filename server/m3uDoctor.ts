@@ -692,16 +692,21 @@ export function createM3uDoctorRouter(doctor: M3uDoctorService): express.Router 
           }
           const ctrl = new AbortController();
           const timer = setTimeout(() => ctrl.abort(), 9000);
-          const upstream = await safeFetchWithSsrfGuard(u, {
-            signal: ctrl.signal,
-            headers: {
-              'User-Agent': 'VLC/3.0.18 LibVLC/3.0.18',
-              Accept: '*/*',
-            },
-          });
-          clearTimeout(timer);
+          let upstream: Response;
+          try {
+            upstream = await safeFetchWithSsrfGuard(u, {
+              signal: ctrl.signal,
+              headers: {
+                'User-Agent': 'VLC/3.0.18 LibVLC/3.0.18',
+                Accept: '*/*',
+              },
+            });
+          } finally {
+            clearTimeout(timer);
+          }
 
           if (!upstream.ok) {
+            await upstream.body?.cancel().catch(() => {});
             results.push({
               url: u,
               added: false,

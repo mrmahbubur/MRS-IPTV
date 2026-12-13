@@ -28,7 +28,7 @@ import {
   Check,
   Play
 } from 'lucide-react';
-import { getAdminAuthHeaders } from '../lib/adminAuth';
+import { getAdminAuthHeadersAsync } from '../lib/adminAuth';
 
 interface M3uSource {
   name: string;
@@ -68,7 +68,7 @@ export const M3uManagerModal: React.FC<M3uManagerModalProps> = ({
     setIsFetchingAnalytics(true);
     try {
       const res = await fetch('/api/admin/analytics', {
-        headers: getAdminAuthHeaders()
+        headers: await getAdminAuthHeadersAsync()
       });
       if (res.ok) {
         const data = await res.json();
@@ -132,7 +132,7 @@ export const M3uManagerModal: React.FC<M3uManagerModalProps> = ({
   const fetchMaintenanceStatus = async () => {
     try {
       const res = await fetch('/api/admin/maintenance/status', {
-        headers: getAdminAuthHeaders()
+        headers: await getAdminAuthHeadersAsync()
       });
       if (res.ok) {
         const data = await res.json();
@@ -148,7 +148,7 @@ export const M3uManagerModal: React.FC<M3uManagerModalProps> = ({
     try {
       const res = await fetch('/api/admin/maintenance/run', { 
         method: 'POST',
-        headers: getAdminAuthHeaders()
+        headers: await getAdminAuthHeadersAsync()
       });
       const data = await res.json();
       if (res.ok && data.success) {
@@ -190,7 +190,7 @@ export const M3uManagerModal: React.FC<M3uManagerModalProps> = ({
     try {
       const res = await fetch('/api/m3u-doctor/run', {
         method: 'POST',
-        headers: getAdminAuthHeaders()
+        headers: await getAdminAuthHeadersAsync()
       });
       const data = await res.json();
       if (res.ok) {
@@ -215,7 +215,7 @@ export const M3uManagerModal: React.FC<M3uManagerModalProps> = ({
     try {
       const res = await fetch('/api/m3u-doctor/revive', {
         method: 'POST',
-        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+        headers: await getAdminAuthHeadersAsync({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ url })
       });
       const data = await res.json();
@@ -319,7 +319,7 @@ export const M3uManagerModal: React.FC<M3uManagerModalProps> = ({
     try {
       const res = await fetch('/api/m3u/commit-batch', {
         method: 'POST',
-        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+        headers: await getAdminAuthHeadersAsync({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           batchId: inspectionResult.batchId,
           mode,
@@ -357,7 +357,7 @@ export const M3uManagerModal: React.FC<M3uManagerModalProps> = ({
     try {
       const res = await fetch('/api/m3u/sources', {
         method: 'POST',
-        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+        headers: await getAdminAuthHeadersAsync({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           name: newSourceName.trim() || undefined,
           url: newSourceUrl.trim()
@@ -390,7 +390,7 @@ export const M3uManagerModal: React.FC<M3uManagerModalProps> = ({
     try {
       const res = await fetch(`/api/m3u/sources/${prefix}`, {
         method: 'DELETE',
-        headers: getAdminAuthHeaders()
+        headers: await getAdminAuthHeadersAsync()
       });
       const data = await res.json();
       if (res.ok && data.success) {
@@ -414,7 +414,7 @@ export const M3uManagerModal: React.FC<M3uManagerModalProps> = ({
     try {
       const res = await fetch('/api/m3u/refresh', {
         method: 'POST',
-        headers: getAdminAuthHeaders()
+        headers: await getAdminAuthHeadersAsync()
       });
       const data = await res.json();
       if (res.ok && data.success) {

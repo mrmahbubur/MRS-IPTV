@@ -4,7 +4,7 @@ import {
   Wrench, Trash2, RefreshCw, Mail, BarChart3, Film, Globe, Newspaper, Trophy, Smile
 } from 'lucide-react';
 import { Channel } from '../types';
-import { getAdminAuthHeaders } from '../lib/adminAuth';
+import { getAdminAuthHeadersAsync } from '../lib/adminAuth';
 
 interface AiAssistantModalProps {
   isOpen: boolean;
@@ -74,7 +74,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     try {
       const res = await fetch('/api/ai/chat', {
         method: 'POST',
-        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+        headers: await getAdminAuthHeadersAsync({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           message: query,
           currentChannel: selectedChannel ? { name: selectedChannel.name, category: selectedChannel.category, m3u8Url: selectedChannel.m3u8Url } : null
@@ -116,7 +116,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     try {
       const res = await fetch('/api/m3u/commit-batch', {
         method: 'POST',
-        headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+        headers: await getAdminAuthHeadersAsync({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ batchId, mode })
       });
       const data = await res.json();

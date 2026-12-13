@@ -1274,18 +1274,19 @@ export async function handleAiDiagnoseStream(reqBody: {
           },
           signal: controller.signal
         });
-        clearTimeout(timer);
         const latency = Date.now() - t0;
         const isOk = res.ok || res.status === 206;
         testedProfiles[profile] = { status: res.status, ok: isOk, latencyMs: latency };
+        await res.body?.cancel().catch(() => {});
         if (isOk && (!isStreamAlive || latency < bestLatencyMs)) {
           isStreamAlive = true;
           bestWorkingProfile = profile;
           bestLatencyMs = latency;
         }
-      } catch (e: any) {
-        clearTimeout(timer);
+      } catch {
         testedProfiles[profile] = { status: 'ERR', message: 'Probe failed' };
+      } finally {
+        clearTimeout(timer);
       }
     })
   );
