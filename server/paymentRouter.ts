@@ -97,7 +97,7 @@ export function createPaymentRouter(options: { channelLookup?: (targetUrl: strin
   // Auto-ensure minimum 1200 available codes per plan on boot
   try {
     const created = ensureStock(1200, `boot-${Date.now()}`);
-    const totalCreated = Object.values(created).reduce((s: number, arr: any) => s + arr.length, 0);
+    const totalCreated = Object.values(created).reduce<number>((s, arr: any) => s + (Array.isArray(arr) ? arr.length : 0), 0);
     if (totalCreated > 0) {
       console.log(`[Payment] Topped up ${totalCreated} activation codes (1200+ target per plan).`);
     }
@@ -476,8 +476,9 @@ export function createPaymentRouter(options: { channelLookup?: (targetUrl: strin
 
   admin.get('/orders/:id/screenshot', (req: Request, res: Response) => {
     const o = get('SELECT screenshot_path FROM orders WHERE id=?', Number(req.params.id));
-    if (!o?.screenshot_path || !fs.existsSync(o.screenshot_path)) return res.status(404).end();
-    res.set('Cache-Control', 'no-store').sendFile(fs.realpathSync(o.screenshot_path));
+    const ssPath = typeof o?.screenshot_path === 'string' ? o.screenshot_path : '';
+    if (!ssPath || !fs.existsSync(ssPath)) return res.status(404).end();
+    res.set('Cache-Control', 'no-store').sendFile(fs.realpathSync(ssPath));
   });
 
   const orderId = (req: Request) => get('SELECT id FROM orders WHERE id=? OR public_id=?', Number(req.params.id) || -1, req.params.id)?.id;
@@ -512,9 +513,10 @@ export function createPaymentRouter(options: { channelLookup?: (targetUrl: strin
     res.json({ ok: true });
   }));
 
-  admin.get('/ledger', (req: Request, res: Response) =>
-    res.json(listLedger({ claimed: req.query.claimed === undefined ? undefined : req.query.claimed === '1', limit: Math.min(Number(req.query.limit) || 100, 500) }))
-  );
+  admin.get('/ledger', (req: Request, res: Response) => {
+    const queryLedger = listLedger as (opts?: { claimed?: boolean; limit?: number }) => unknown;
+    res.json(queryLedger({ claimed: req.query.claimed === undefined ? undefined : req.query.claimed === '1', limit: Math.min(Number(req.query.limit) || 100, 500) }));
+  });
 
   admin.post('/ledger', (req: Request, res: Response) => {
     const b = req.body || {};

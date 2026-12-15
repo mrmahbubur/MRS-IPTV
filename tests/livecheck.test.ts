@@ -238,6 +238,27 @@ test('M3U parser: attrs, VLC options, ignores junk', () => {
   assert.equal(list[1].name, 'B');
 });
 
+test('M3U parser: strips URL fragments, domain userinfo tags, and malformed #EXTVLCOPT names', () => {
+  const list = parseM3u(
+    [
+      '#EXTM3U',
+      '#EXTINF:-1 tvg-name="#EXTVLCOPT:http-user-agent=DevM3U-Player" tvg-logo="https://img/a.png",#EXTVLCOPT:http-user-agent=DevM3U-Player',
+      'https://cdn.example.com/deeptotv/index.m3u8#skym3u.dev',
+      '#EXTINF:-1 tvg-name="#https://bad.example.com/a.m3u8",#https://bad.example.com/a.m3u8',
+      'http://103.135.253.32:8080/PTV-SPORTS/mono.m3u8#skym3u.dev',
+      '#EXTINF:-1,Jalwa TV',
+      'https://tiger-hub.vercel.app@vodzong.mjunoon.tv:8087/streamtest/JalwaTV-135/playlist.m3u8',
+    ].join('\n')
+  );
+  assert.equal(list.length, 3);
+  assert.equal(list[0].name, 'deeptotv');
+  assert.equal(list[0].userAgent, 'DevM3U-Player');
+  assert.equal(list[0].url, 'https://cdn.example.com/deeptotv/index.m3u8');
+  assert.equal(list[1].name, 'PTV SPORTS');
+  assert.equal(list[1].url, 'http://103.135.253.32:8080/PTV-SPORTS/mono.m3u8');
+  assert.equal(list[2].url, 'https://vodzong.mjunoon.tv:8087/streamtest/JalwaTV-135/playlist.m3u8');
+});
+
 test('pipeline end to end: only live channels are served, dead ones hidden, flaky ones survive a blip', async () => {
   const file = path.join(dir, 'list.m3u');
   fs.writeFileSync(

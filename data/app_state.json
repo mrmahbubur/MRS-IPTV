@@ -163,9 +163,10 @@
       "2404:1c40:3c4:ef2f:18ea:886:1c07:36ec_Mozilla/5.0 (Linux; Android 10",
       "103.159.173.124_Mozilla/5.0 (Windows NT 10.0; ",
       "103.159.173.125_Mozilla/5.0 (Windows NT 10.0; ",
-      "103.159.173.124_Mozilla/5.0 (Linux; Android 10"
+      "103.159.173.124_Mozilla/5.0 (Linux; Android 10",
+      "2404:1c40:1cf:223f:18f1:5710:3f68:6cf3_Mozilla/5.0 (Linux; Android 10"
     ],
-    "totalPageViews": 1895,
+    "totalPageViews": 1931,
     "totalStreamSessions": 172
   },
   "monthlyReportDispatch": {

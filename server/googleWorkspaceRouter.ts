@@ -65,7 +65,7 @@ async function requireAdminAuth(req: Request, res: Response, next: NextFunction)
 async function verifyGoogleTokenWithGoogle(token: string) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
-  let res: Response | null = null;
+  let res: globalThis.Response | null = null;
   try {
     res = await fetch(
       `https://www.googleapis.com/oauth2/v3/tokeninfo?access_token=${encodeURIComponent(token)}`,
@@ -99,7 +99,7 @@ async function googleApiFetch(url: string, token: string, init: RequestInit = {}
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15000);
-  let response: Response | null = null;
+  let response: globalThis.Response | null = null;
   try {
     response = await fetch(url, { ...init, headers, signal: init.signal || controller.signal });
   } catch (err) {
@@ -900,11 +900,11 @@ export function createGoogleWorkspaceRouter(options: WorkspaceRouterOptions = {}
             ? get('SELECT email FROM orders WHERE id=?', m.order_id)
             : null;
           const raw = buildRawRfc2822Email({
-            to: m.to_email,
-            subject: m.subject,
-            body: m.text_body || '',
-            html: m.html_body || undefined,
-            replyTo: orderRow?.email || undefined,
+            to: String(m.to_email || ''),
+            subject: String(m.subject || ''),
+            body: String(m.text_body || ''),
+            html: m.html_body ? String(m.html_body) : undefined,
+            replyTo: orderRow?.email ? String(orderRow.email) : undefined,
           });
           await googleApiFetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', token, {
             method: 'POST',
@@ -926,7 +926,7 @@ export function createGoogleWorkspaceRouter(options: WorkspaceRouterOptions = {}
         } catch (err: any) {
           failed++;
           const msg = String(err?.message || 'Gmail API send failed').slice(0, 300);
-          errors.push({ id: m.id, error: msg });
+          errors.push({ id: Number(m.id), error: msg });
           run(
             "UPDATE email_outbox SET attempts=attempts+1, last_error=? WHERE id=?",
             msg,

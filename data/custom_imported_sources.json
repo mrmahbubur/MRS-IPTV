@@ -14,5 +14,29 @@
     "channelCount": 1,
     "importedAt": "2026-11-01T18:47:55.640Z",
     "mode": "working_only"
+  },
+  {
+    "prefix": "imp_black_m3u",
+    "name": "Uploaded Black M3U",
+    "url": "local:imp_black_m3u.m3u",
+    "channelCount": 732,
+    "importedAt": "2026-12-15T05:56:00.000Z",
+    "mode": "working_only"
+  },
+  {
+    "prefix": "imp_bright_m3u",
+    "name": "Uploaded Bright M3U",
+    "url": "local:imp_bright_m3u.m3u",
+    "channelCount": 492,
+    "importedAt": "2026-12-15T05:56:00.000Z",
+    "mode": "working_only"
+  },
+  {
+    "prefix": "imp_xtream_live",
+    "name": "Uploaded Xtream Live",
+    "url": "local:imp_xtream_live.m3u",
+    "channelCount": 95,
+    "importedAt": "2026-12-15T05:56:00.000Z",
+    "mode": "working_only"
   }
 ]

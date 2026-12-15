@@ -279,7 +279,7 @@ async function startServer() {
     let stockSummary: Record<string, unknown> | undefined;
     let livecheckSummary: Record<string, unknown> | undefined;
     try {
-      stockSummary = getCodeStock();
+      stockSummary = getCodeStock() as Record<string, unknown>;
     } catch {
       // Keep health probe resilient even if SQLite is recovering
     }
@@ -402,7 +402,8 @@ async function startServer() {
     return next();
   };
 
-  const apiCorsMiddleware = cors((req, callback) => {
+  const apiCorsMiddleware = cors((rawReq, callback) => {
+    const req = rawReq as express.Request;
     const origin = req.get('origin');
     if (!origin) {
       return callback(null, { origin: false });
@@ -518,7 +519,9 @@ async function startServer() {
   }
 
   function getLiveVerifiedChannels() {
-    return (cachedAllChannelsStore || []).filter((ch: any) => ch.liveVerified === true);
+    return (cachedAllChannelsStore || []).filter(
+      (ch: any) => ch.liveVerified === true && ch.kind !== 'mpegts'
+    );
   }
 
   // Helper function to check if target URL belongs to IPTV channel catalog (SECURITY.md T4)
@@ -2333,6 +2336,9 @@ async function startServer() {
               }
 
               const exactGroup = groupTitleMatch ? groupTitleMatch[1].trim() : '';
+              if (/^#EXTVLCOPT:/i.test(rawName) || /^#https?:\/\//i.test(rawName)) {
+                rawName = '';
+              }
               // Skip promotional ad entries in M3U playlists
               if (
                 exactGroup.toLowerCase().includes('promo') ||
@@ -2345,7 +2351,7 @@ async function startServer() {
                 continue;
               }
 
-              current.name = rawName;
+              current.name = rawName || 'Channel';
               const rawCategory = exactGroup.toLowerCase();
               const nameLower = current.name.toLowerCase();
 
@@ -2557,9 +2563,24 @@ async function startServer() {
               current.currentProgram = isWorldCup ? 'Live: World Cup Match Action' : 'Live Broadcast';
               current.nextProgram = isWorldCup ? 'World Cup Analysis & highlights' : 'Upcoming Program';
               current.provider = 'Live Ultra HD';
+            } else if (/^#EXTVLCOPT:/i.test(line.trim()) && current) {
+              continue;
             } else if (line.trim().length > 0 && !line.trim().startsWith('#') && current) {
-              const streamUrl = line.trim();
-              if (streamUrl.startsWith('http://') || streamUrl.startsWith('https://') || streamUrl.startsWith('/api/proxy')) {
+              let streamUrl = line.trim().replace(/#.*$/, '').trim();
+              streamUrl = streamUrl.replace(/^(https?:\/\/)[^/@\s:]+\.[^/@\s:]+@/i, '$1');
+              const lowerStream = streamUrl.toLowerCase();
+              const isUnplayable =
+                /\.mpd(\?|$)/i.test(lowerStream) ||
+                /\.mp3(\?|$)/i.test(lowerStream) ||
+                lowerStream.includes('hls_cmaf_drm');
+              if (!isUnplayable && (streamUrl.startsWith('http://') || streamUrl.startsWith('https://') || streamUrl.startsWith('/api/proxy'))) {
+                if (current.name === 'Channel') {
+                  try {
+                    const segs = new URL(streamUrl, 'http://localhost').pathname.split('/').filter(Boolean);
+                    const slug = [...segs].reverse().find((s) => !/^(index|playlist|mono|tracks|master)/i.test(s) && s.length < 24);
+                    if (slug) current.name = slug.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[_-]+/g, ' ').trim();
+                  } catch {}
+                }
                 current.m3u8Url = streamUrl.startsWith('/api/proxy') ? streamUrl : '/api/proxy?url=' + encodeURIComponent(streamUrl);
                 parsed.push(current);
               }
@@ -3305,7 +3326,7 @@ async function startServer() {
       totalChannels: cachedAllChannelsStore.length,
       totalSources: m3uPlaylistSources.length,
       uptimeHours,
-      channelsRepaired: dailyMaintenanceState.channelsRepaired || (healthFixesRow?.n ?? 0),
+      channelsRepaired: Number(dailyMaintenanceState.channelsRepaired || (healthFixesRow?.n ?? 0)),
       errorsFixed: dailyMaintenanceState.errorsFixed || 0,
       cacheEntries: proxyCache.size,
       proxyFailoversResolved: proxyFailoverEvents
@@ -3314,9 +3335,9 @@ async function startServer() {
     // Real SQLite & in-memory Premium / VIP statistics (zero fake fallbacks)
     const monthPrefix = `${reportDate.getFullYear()}-${String(reportDate.getMonth() + 1).padStart(2, '0')}`;
     const sqlRedeemedCodes = dbAll("SELECT plan, device_id, activated_at, expires_at FROM codes WHERE status='redeemed'") as any[];
-    const sqlVerifiedOrdersThisMonth = dbGet("SELECT COUNT(*) n FROM orders WHERE status='verified' AND verified_at LIKE ?", `${monthPrefix}%`)?.n || 0;
+    const sqlVerifiedOrdersThisMonth = Number(dbGet("SELECT COUNT(*) n FROM orders WHERE status='verified' AND verified_at LIKE ?", `${monthPrefix}%`)?.n || 0);
     const sqlRevenueRows = dbAll("SELECT currency, SUM(expected_minor) AS total_minor FROM orders WHERE status='verified'") as any[];
-    const sqlExpiredPurgedCount = dbGet("SELECT COUNT(*) n FROM codes WHERE status='revoked' OR (expires_at IS NOT NULL AND expires_at < ?)", new Date().toISOString())?.n || 0;
+    const sqlExpiredPurgedCount = Number(dbGet("SELECT COUNT(*) n FROM codes WHERE status='revoked' OR (expires_at IS NOT NULL AND expires_at < ?)", new Date().toISOString())?.n || 0);
 
     const activePackagesBreakdown: Record<string, number> = { '1-Month': 0, '2-Months': 0, '6-Months': 0, '12-Months': 0 };
     const planLabelMap: Record<string, string> = { '1m': '1-Month', '2m': '2-Months', '6m': '6-Months', '12m': '12-Months' };
@@ -4418,6 +4439,7 @@ async function startServer() {
     delete copy.streamUrl;
     delete copy.m3u8Url;
     delete copy.mirrors;
+    delete copy.backupUrls;
     return copy;
   }
 
@@ -5809,7 +5831,8 @@ Do you grant permission to include these channels in the official M R S IPTV cat
       if (isPermissionConfirmation && pendingM3uBatches.size > 0) {
         const chatAdminAuth = await verifyAdminCredentials(req);
         if (!chatAdminAuth.ok) {
-          return res.status(chatAdminAuth.status).json({ error: 'Unauthorized: Admin sign-in via #admin required to commit M3U channels.' });
+          const authStatus = 'status' in chatAdminAuth ? chatAdminAuth.status : 401;
+          return res.status(authStatus).json({ error: 'Unauthorized: Admin sign-in via #admin required to commit M3U channels.' });
         }
         const latestBatch = Array.from(pendingM3uBatches.values()).pop();
         if (latestBatch) {
@@ -5863,7 +5886,8 @@ Do you grant permission to include these channels in the official M R S IPTV cat
       if (isFlushCmd || isSyncCmd || isMaintCmd || isEmailCmd) {
         const chatAdminAuth = await verifyAdminCredentials(req);
         if (!chatAdminAuth.ok) {
-          return res.status(chatAdminAuth.status).json({ error: 'Unauthorized: Admin sign-in via #admin required to perform administrative site actions.' });
+          const authStatus = 'status' in chatAdminAuth ? chatAdminAuth.status : 401;
+          return res.status(authStatus).json({ error: 'Unauthorized: Admin sign-in via #admin required to perform administrative site actions.' });
         }
         if (isFlushCmd) {
           const count = proxyCache.size;

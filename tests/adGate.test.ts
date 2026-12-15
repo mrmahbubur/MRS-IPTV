@@ -7392,6 +7392,7 @@ test('56. Complete Live Run Mode audit, 4-tier channel URL gating, MRS_ADS.tier/
   assert.ok(serverSrc.includes('resolveRequestTierFromRequest(req)'));
   assert.ok(serverSrc.includes('canTierAccessChannelUrl(resolvedTier.tier, ch, rewardUnlocksVip)'));
   assert.ok(serverSrc.includes('redactLockedChannelFields'));
+  assert.ok(serverSrc.includes('delete copy.backupUrls'));
   assert.equal(
     /cookieHeader\.includes\(['"]mrs_vip_active=1['"]\)|req\.headers\.cookie.*mrs_vip_active=1/.test(serverSrc),
     false,

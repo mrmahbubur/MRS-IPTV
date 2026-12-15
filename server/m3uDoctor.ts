@@ -526,10 +526,12 @@ export function createM3uDoctorRouter(doctor: M3uDoctorService): express.Router 
       (req as any).user = authResult.user;
       return next();
     }
-    return res.status(authResult.status).json({
+    const authStatus = 'status' in authResult ? authResult.status : 401;
+    const authErr = 'error' in authResult ? authResult.error : 'Unauthorized';
+    return res.status(authStatus).json({
       error: {
-        code: authResult.status === 403 ? 'forbidden' : 'unauthorized',
-        message: authResult.error,
+        code: authStatus === 403 ? 'forbidden' : 'unauthorized',
+        message: authErr,
       },
     });
   };
@@ -692,7 +694,7 @@ export function createM3uDoctorRouter(doctor: M3uDoctorService): express.Router 
           }
           const ctrl = new AbortController();
           const timer = setTimeout(() => ctrl.abort(), 9000);
-          let upstream: Response | null = null;
+          let upstream: globalThis.Response | null = null;
           try {
             upstream = await safeFetchWithSsrfGuard(u, {
               signal: ctrl.signal,

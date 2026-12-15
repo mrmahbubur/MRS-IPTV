@@ -777,6 +777,8 @@ export function dueChannels(limit = config.checker.batchSize): ChannelRow[] {
           CASE
             WHEN (last_checked IS NULL OR status='unknown') AND (
               source IN ('curated-wc-events', 'manual-import', 'Playlist (iptv_bd.m3u)', 'Playlist (iptv_sports.m3u)')
+              OR source LIKE 'Uploaded%'
+              OR source LIKE 'imp_%'
               OR source LIKE '%Bangladesh%'
               OR source LIKE '%Bangla%'
               OR source LIKE '%Sports%'
@@ -792,7 +794,7 @@ export function dueChannels(limit = config.checker.batchSize): ChannelRow[] {
           CASE WHEN last_checked IS NULL OR status='unknown' THEN ABS(RANDOM()) ELSE last_checked END ASC
         LIMIT ?`
       )
-      .all(t - 60000, t - config.checker.liveRecheckMs, t - config.checker.deadRecheckMs, limit) as ChannelRow[]
+      .all(t - 60000, t - config.checker.liveRecheckMs, t - config.checker.deadRecheckMs, limit) as unknown as ChannelRow[]
   );
 }
 

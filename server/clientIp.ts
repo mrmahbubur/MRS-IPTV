@@ -53,14 +53,18 @@ export function getTrustedClientIp(req?: Partial<express.Request>): string {
 export function getProxyTelemetrySummary(req?: Partial<express.Request>) {
   const trustConfig = resolveTrustProxyConfig(req);
   const details = req ? resolveTrustedClientIpDetails(req) : null;
+  const cloudflareOriginSecretConfigured = Boolean(process.env.CF_ORIGIN_SECRET);
+  const cloudflareStrictOrigin = /^(1|true|yes)$/i.test(String(process.env.CLOUDFLARE_STRICT_ORIGIN || ''));
   return {
     trustProxyEnabled: trustConfig.enabled,
     trustProxySource: trustConfig.source,
-    cloudflareMode: process.env.CF_ORIGIN_SECRET
+    cloudflareMode: cloudflareOriginSecretConfigured
       ? 'origin_secret'
-      : /^(1|true|yes)$/i.test(String(process.env.CLOUDFLARE_STRICT_ORIGIN || ''))
+      : cloudflareStrictOrigin
       ? 'strict_cidr'
       : 'auto_edge_verified',
+    cloudflareStrictOrigin,
+    cloudflareOriginSecretConfigured,
     trustCdnGeo: /^(1|true|yes)$/i.test(String(process.env.TRUST_CDN_GEO || '')),
     ...(details
       ? {
