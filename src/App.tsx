@@ -1,5 +1,6 @@
 import React, { useState, useEffect, Suspense, useMemo, useCallback, useRef } from 'react';
 import { RefreshCw, Radio, X, Maximize, SkipBack, SkipForward, Tv, Crown } from 'lucide-react';
+import { Analytics } from '@vercel/analytics/react';
 import { Channel } from './types';
 
 declare global {
@@ -2139,6 +2140,9 @@ export default function App() {
           onRewardedGranted={(newState) => setAdFreeState(newState)}
         />
       )}
+
+      {/* Vercel Web Analytics */}
+      <Analytics />
     </div>
   );
 }
