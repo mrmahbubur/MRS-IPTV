@@ -29,6 +29,7 @@
     "@types/cors": "^2.8.19",
     "@types/multer": "^2.3.0",
     "@types/video.js": "^7.3.58",
+    "@vercel/analytics": "^2.0.1",
     "@vitejs/plugin-react": "^5.0.4",
     "compression": "^1.8.1",
     "cors": "^2.8.6",
