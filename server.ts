@@ -219,20 +219,22 @@ if (smtpHost && smtpUser && !isPlaceholderPass) {
 
     mailTransporter = nodemailer.createTransport(transportConfig);
     
-    // Verify connection asynchronously
-    mailTransporter.verify((err: any) => {
-      if (err) {
-        isSmtpAuthenticated = false;
-        if (err.message && (err.message.includes('535') || err.message.includes('BadCredentials') || err.message.includes('Username and Password not accepted'))) {
-          console.warn(`[SMTP Notice] Gmail credentials rejected (535-5.7.8). Note: Gmail requires a 16-character Google App Password (generated at https://myaccount.google.com/apppasswords with 2-Step Verification enabled) instead of your primary Google password.`);
+    // Verify connection asynchronously when running standalone (skip in serverless cold-start)
+    if (process.env.VERCEL_SERVICES_IMPORT !== '1' && process.env.VERCEL !== '1') {
+      mailTransporter.verify((err: any) => {
+        if (err) {
+          isSmtpAuthenticated = false;
+          if (err.message && (err.message.includes('535') || err.message.includes('BadCredentials') || err.message.includes('Username and Password not accepted'))) {
+            console.warn(`[SMTP Notice] Gmail credentials rejected (535-5.7.8). Note: Gmail requires a 16-character Google App Password (generated at https://myaccount.google.com/apppasswords with 2-Step Verification enabled) instead of your primary Google password.`);
+          } else {
+            console.warn("[SMTP Warning] SMTP connection verification failed:", err?.message || err);
+          }
         } else {
-          console.warn("[SMTP Warning] SMTP connection verification failed:", err?.message || err);
+          isSmtpAuthenticated = true;
+          console.log(`[SMTP Ready] Verified mail delivery transport for ${smtpUser}`);
         }
-      } else {
-        isSmtpAuthenticated = true;
-        console.log(`[SMTP Ready] Verified mail delivery transport for ${smtpUser}`);
-      }
-    });
+      });
+    }
 
     console.log(`[SMTP] Initialized Nodemailer transport for ${smtpUser} via ${smtpHost}:${smtpPort}`);
   } catch (e) {
@@ -245,8 +247,10 @@ if (smtpHost && smtpUser && !isPlaceholderPass) {
 // In-memory payment requests store
 const paymentRequestsStore: any[] = [];
 
-async function startServer() {
+function buildServerCore(options: { startIntervals?: boolean } = {}) {
   const app = express();
+  const isServerlessRuntime = process.env.VERCEL_SERVICES_IMPORT === '1' || process.env.VERCEL === '1';
+  const shouldStartIntervals = options.startIntervals ?? !isServerlessRuntime;
 
   // Port & platform resolution: AI Studio dev sandbox strictly requires port 3000 (nginx reverse proxy),
   // while Render / Cloud Run production containers route traffic via process.env.PORT (e.g. 10000 / 8080).
@@ -260,7 +264,7 @@ async function startServer() {
   const trustProxyHops =
     process.env.TRUST_PROXY !== undefined && process.env.TRUST_PROXY !== ''
       ? backendConfig.trustProxy
-      : (isRender || isDevSandbox || process.env.NODE_ENV === 'production' ? 1 : 0);
+      : (isRender || isDevSandbox || process.env.VERCEL === '1' || process.env.NODE_ENV === 'production' ? 1 : 0);
   app.set('trust proxy', trustProxyHops);
 
   const PORT = isDevSandbox ? 3000 : (process.env.PORT ? parseInt(process.env.PORT, 10) : 3000);
@@ -577,14 +581,16 @@ async function startServer() {
   const proxyCache = new Map<string, CacheEntry>();
 
   // Periodically clean up expired cache entries to prevent memory growth
-  setInterval(() => {
-    const now = Date.now();
-    for (const [key, val] of proxyCache.entries()) {
-      if (isTimestampExpired(val.expiresAt, now)) {
-        proxyCache.delete(key);
+  if (shouldStartIntervals) {
+    setInterval(() => {
+      const now = Date.now();
+      for (const [key, val] of proxyCache.entries()) {
+        if (isTimestampExpired(val.expiresAt, now)) {
+          proxyCache.delete(key);
+        }
       }
-    }
-  }, 60000);
+    }, 60000).unref();
+  }
 
   // Multi-Profile Proxy User Agents for Network Spoofing / Anti-blocking
   const PROXY_USER_AGENTS: Record<string, string> = {
@@ -3838,20 +3844,22 @@ async function startServer() {
     }
   }
 
-  // Periodically clean up inactive visitor sessions (inactive > 15 mins)
-  setInterval(() => {
-    const now = Date.now();
-    for (const [id, session] of activeVisitorSessions.entries()) {
-      if (isTimestampExpired(session.lastActive + 15 * 60 * 1000, now)) {
-        activeVisitorSessions.delete(id);
+  if (shouldStartIntervals) {
+    // Periodically clean up inactive visitor sessions (inactive > 15 mins)
+    setInterval(() => {
+      const now = Date.now();
+      for (const [id, session] of activeVisitorSessions.entries()) {
+        if (isTimestampExpired(session.lastActive + 15 * 60 * 1000, now)) {
+          activeVisitorSessions.delete(id);
+        }
       }
-    }
-  }, 30000);
+    }, 30000).unref();
 
-  // Periodically persist state and visitor metrics every 5 minutes
-  setInterval(() => {
-    saveAppState().catch(() => {});
-  }, 5 * 60 * 1000);
+    // Periodically persist state and visitor metrics every 5 minutes
+    setInterval(() => {
+      saveAppState().catch(() => {});
+    }, 5 * 60 * 1000).unref();
+  }
 
   // Heartbeat ping endpoint for live traffic tracking
   app.post('/api/analytics/ping', express.json(), (req, res) => {
@@ -8288,13 +8296,45 @@ M R S IPTV Team
     return res.send(`self.addEventListener('install', () => self.skipWaiting());\nself.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));\n`);
   });
 
-  // Static assets from public folder
-  app.use(express.static(path.join(process.cwd(), 'public')));
-
   // Ensure unmatched /api/* endpoints return JSON 404 instead of falling through to the SPA HTML shell
   app.use('/api', (_req, res) => {
     res.status(404).json({ ok: false, error: 'API endpoint not found' });
   });
+
+  return {
+    app,
+    isDevSandbox,
+    isRender,
+    PORT,
+    launchBackgroundEngines,
+  };
+}
+
+function attachErrorSanitizer(app: express.Express) {
+  // Global Information Protection & Safe-Guard Error Sanitizer (Prevents stack trace / filesystem disclosure)
+  app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    console.error('[Security Safe-Guard] Intercepted unhandled error:', err?.message || err);
+    if (!res.headersSent) {
+      res.status(err.status || 500).json({
+        error: 'Internal Server Error',
+        message: 'A monitored error occurred while processing the request. Details logged safely.',
+        code: 'ERR_SECURITY_HANDLED'
+      });
+    }
+  });
+}
+
+export function createServerApp(): express.Express {
+  const { app } = buildServerCore({ startIntervals: false });
+  attachErrorSanitizer(app);
+  return app;
+}
+
+async function startServer() {
+  const { app, isDevSandbox, isRender, PORT, launchBackgroundEngines } = buildServerCore({ startIntervals: true });
+
+  // Static assets from public folder
+  app.use(express.static(path.join(process.cwd(), 'public')));
 
   // Vite middleware for development vs static asset serving for production
   const isProduction = process.env.NODE_ENV === "production" || !isDevSandbox;
@@ -8328,17 +8368,7 @@ M R S IPTV Team
     });
   }
 
-  // Global Information Protection & Safe-Guard Error Sanitizer (Prevents stack trace / filesystem disclosure)
-  app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
-    console.error('[Security Safe-Guard] Intercepted unhandled error:', err?.message || err);
-    if (!res.headersSent) {
-      res.status(err.status || 500).json({
-        error: 'Internal Server Error',
-        message: 'A monitored error occurred while processing the request. Details logged safely.',
-        code: 'ERR_SECURITY_HANDLED'
-      });
-    }
-  });
+  attachErrorSanitizer(app);
 
   const httpServer = app.listen(PORT, "0.0.0.0", () => {
     const ext = process.env.RENDER_EXTERNAL_URL ? ` external=${process.env.RENDER_EXTERNAL_URL}` : '';
@@ -8389,4 +8419,6 @@ M R S IPTV Team
   process.once('SIGINT', () => gracefulShutdown('SIGINT'));
 }
 
-startServer();
+if (process.env.VERCEL_SERVICES_IMPORT !== '1' && process.env.VERCEL !== '1') {
+  startServer();
+}

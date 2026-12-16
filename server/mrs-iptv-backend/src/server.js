@@ -639,3 +639,9 @@ if (isDirectMain) {
   startJobs();
   app.listen(config.port, config.host, () => console.log(`M R S payment backend listening on :${config.port} (${config.production ? 'production' : 'development'})`));
 }
+
+const vercelApp = !isDirectMain && process.env.VERCEL && process.env.VERCEL_SERVICES_IMPORT !== '1'
+  ? createApp()
+  : undefined;
+
+export default vercelApp;

@@ -1448,7 +1448,7 @@ export function createAdsRouter() {
           maxPerDevicePerDay: rewardsCfg.maxPerDevicePerDay,
           unlocksVipChannels: Boolean(rewardsCfg.unlocksVipChannels),
           countsTowardDailyPass: Boolean((rewardsCfg as any).countsTowardDailyPass ?? true),
-          requirePostback: Boolean(rewardsCfg.requirePostback),
+          requirePostback: Boolean((rewardsCfg as any).requirePostback),
           anyRewardedAvailable: rewardAvailableForUsers,
         },
       },
@@ -1789,7 +1789,7 @@ export function createAdsRouter() {
           nowMs
         );
 
-        const passToken = issueDailyPassToken({
+        const passToken = (issueDailyPassToken as unknown as (opts: Record<string, unknown>) => string)({
           deviceHash: devHash,
           day: session.day,
           adsDone: newAdsDone,
@@ -1962,7 +1962,7 @@ export function createAdsRouter() {
       );
     });
 
-    const passToken = issueDailyPassToken({
+    const passToken = (issueDailyPassToken as unknown as (opts: Record<string, unknown>) => string)({
       deviceHash: devHash,
       day: win.day,
       adsDone: adsRequired,
@@ -2432,7 +2432,7 @@ export function createAdsRouter() {
       // Non-fatal opportunistic cleanup
     }
 
-    const eligibility = evaluateRewardDeviceEligibility({
+    const eligibility = (evaluateRewardDeviceEligibility as (opts: Record<string, unknown>) => any)({
       deviceHash: devHash,
       ipHash,
       rewardsCfg,
@@ -2547,7 +2547,7 @@ export function createAdsRouter() {
       // Non-fatal opportunistic cleanup
     }
 
-    const eligibility = evaluateRewardDeviceEligibility({
+    const eligibility = (evaluateRewardDeviceEligibility as (opts: Record<string, unknown>) => any)({
       deviceHash: devHash,
       ipHash,
       rewardsCfg,
@@ -2887,7 +2887,7 @@ export function createAdsRouter() {
             win.dayEndMs,
             nowMs
           );
-          dailyToken = issueDailyPassToken({
+          dailyToken = (issueDailyPassToken as unknown as (opts: Record<string, unknown>) => string)({
             deviceHash: devHash,
             day: win.day,
             adsDone: adsRequired,
@@ -3232,7 +3232,7 @@ export function createAdsRouter() {
       expiresAt = new Date(parsedMs).toISOString();
     }
 
-    const revoked = blacklistDevice({
+    const revoked = (blacklistDevice as (opts: Record<string, unknown>) => any)({
       deviceHash,
       reason,
       source,

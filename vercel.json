@@ -1,0 +1,73 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "services": {
+    "app": {
+      "root": ".",
+      "framework": "vite",
+      "buildCommand": "npx vite build",
+      "outputDirectory": "dist"
+    },
+    "api": {
+      "root": "services/api",
+      "framework": "express",
+      "entrypoint": "index.ts",
+      "bindings": [
+        {
+          "type": "service",
+          "service": "mrs-iptv-backend",
+          "format": "url",
+          "env": "MRS_IPTV_BACKEND_URL"
+        }
+      ]
+    },
+    "mrs-iptv-backend": {
+      "root": "server/mrs-iptv-backend",
+      "framework": "express",
+      "entrypoint": "src/server.js"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": {
+        "service": "api"
+      }
+    },
+    {
+      "source": "/admin/(.*)",
+      "destination": {
+        "service": "api"
+      }
+    },
+    {
+      "source": "/live.m3u",
+      "destination": {
+        "service": "api"
+      }
+    },
+    {
+      "source": "/sw.js",
+      "destination": {
+        "service": "api"
+      }
+    },
+    {
+      "source": "/service-worker.js",
+      "destination": {
+        "service": "api"
+      }
+    },
+    {
+      "source": "/health",
+      "destination": {
+        "service": "api"
+      }
+    },
+    {
+      "source": "/(.*)",
+      "destination": {
+        "service": "app"
+      }
+    }
+  ]
+}

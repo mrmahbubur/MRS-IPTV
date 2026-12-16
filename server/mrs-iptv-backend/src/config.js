@@ -246,9 +246,17 @@ export const CHANNELS = {
 
 const production = env.NODE_ENV === 'production';
 const isRender = Boolean(env.RENDER || env.RENDER_EXTERNAL_URL || env.RENDER_SERVICE_ID || env.RENDER_INSTANCE_ID);
+const isVercel = Boolean(env.VERCEL);
 const dataDir = String(env.DATA_DIR || '').trim();
 const dbPath = env.DB_PATH || (dataDir ? path.join(dataDir, 'mrs.sqlite') : 'data/mrs.sqlite');
 const renderExternalUrl = String(env.RENDER_EXTERNAL_URL || '').trim().replace(/\/+$/, '');
+const normalizeHttpsHost = (raw) => {
+  const clean = String(raw || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  return clean ? `https://${clean}` : '';
+};
+const vercelUrl = normalizeHttpsHost(env.VERCEL_URL);
+const vercelProdUrl = normalizeHttpsHost(env.VERCEL_PROJECT_PRODUCTION_URL);
+const vercelBranchUrl = normalizeHttpsHost(env.VERCEL_BRANCH_URL);
 const appUrl = String(env.APP_URL || '').trim().replace(/\/+$/, '');
 const siteUrlEnv = String(env.SITE_URL || '').trim().replace(/\/+$/, '');
 const ephemeralSecrets = new Map();
@@ -301,10 +309,13 @@ export const config = {
   siteOrigins: Array.from(new Set([
     ...list(env.SITE_ORIGINS, ['https://shahin-iptv.ai.studio']),
     ...(renderExternalUrl ? [renderExternalUrl] : []),
+    ...(vercelUrl ? [vercelUrl] : []),
+    ...(vercelProdUrl ? [vercelProdUrl] : []),
+    ...(vercelBranchUrl ? [vercelBranchUrl] : []),
     ...(appUrl ? [appUrl] : []),
     ...(siteUrlEnv ? [siteUrlEnv] : []),
   ])),
-  trustProxy: int(env.TRUST_PROXY, (isRender || production) ? 1 : 0),
+  trustProxy: int(env.TRUST_PROXY, (isRender || isVercel || production) ? 1 : 0),
 
   adminToken: env.ADMIN_TOKEN || runtimeSecret('admin'),
   ingestKey: env.INGEST_KEY || runtimeSecret('ingest'),

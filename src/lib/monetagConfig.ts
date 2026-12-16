@@ -78,7 +78,7 @@ export function buildMonetagZoneUrl(zoneId: string): string {
 }
 
 export const APPROVED_MONETAG_HOSTS = ['uplcm.com', 'monetag.com'] as const;
-const APPROVED_PUBLIC_SITE_SUFFIXES = ['run.app', 'ai.studio', 'onrender.com'] as const;
+const APPROVED_PUBLIC_SITE_SUFFIXES = ['run.app', 'ai.studio', 'onrender.com', 'vercel.app'] as const;
 
 export function isApprovedMonetagHostname(rawHost: unknown): boolean {
   if (typeof rawHost !== 'string') return false;
