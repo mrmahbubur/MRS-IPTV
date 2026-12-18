@@ -76,6 +76,8 @@ function getGenAiClient(): GoogleGenAI | null {
 
 let lastGeminiDnsWarmupAt = 0;
 const GEMINI_DNS_WARMUP_TTL_MS = 50_000;
+let geminiQuotaCooldownUntil = 0;
+const GEMINI_QUOTA_COOLDOWN_MS = Number(process.env.GEMINI_QUOTA_COOLDOWN_MS || 5 * 60 * 1000);
 
 export async function warmupGeminiDnsIpv4(force = false) {
   const now = Date.now();
@@ -93,11 +95,6 @@ export async function warmupGeminiDnsIpv4(force = false) {
   }
 }
 
-void warmupGeminiDnsIpv4(true);
-setInterval(() => {
-  void warmupGeminiDnsIpv4(true);
-}, GEMINI_DNS_WARMUP_TTL_MS).unref();
-
 async function generateContentWithRetry(
   ai: GoogleGenAI,
   params: {
@@ -107,6 +104,9 @@ async function generateContentWithRetry(
   },
   maxRetries = 3
 ) {
+  if (geminiQuotaCooldownUntil > 0 && !isTimestampExpired(geminiQuotaCooldownUntil)) {
+    return null;
+  }
   let lastError: any = null;
   beginAiPriorityWindow(35000);
   try {
@@ -114,6 +114,7 @@ async function generateContentWithRetry(
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       try {
         const response = await ai.models.generateContent(params);
+        geminiQuotaCooldownUntil = 0;
         lastGeminiDiagnostic = {
           model: params.model,
           lastCallAt: new Date().toISOString(),
@@ -139,6 +140,8 @@ async function generateContentWithRetry(
         lowerMsg.includes("rate-limits");
 
       if (isQuotaExhausted) {
+        const wasInCooldown = geminiQuotaCooldownUntil > 0 && !isTimestampExpired(geminiQuotaCooldownUntil);
+        geminiQuotaCooldownUntil = Date.now() + GEMINI_QUOTA_COOLDOWN_MS;
         lastGeminiDiagnostic = {
           model: params.model,
           lastCallAt: new Date().toISOString(),
@@ -147,7 +150,9 @@ async function generateContentWithRetry(
           lastError: message.slice(0, 200),
           hasText: false
         };
-        console.warn(`[Smart Recommendation Engine] Gemini API rate limit/quota reached (${status || "429"}).`);
+        if (!wasInCooldown) {
+          console.warn(`[Smart Recommendation Engine] Gemini API rate limit/quota reached (${status || "429"}). Cooling down for ${Math.round(GEMINI_QUOTA_COOLDOWN_MS / 1000)}s.`);
+        }
         return null;
       }
 
@@ -245,8 +250,9 @@ export async function generateDailyDeepThinkingReport(params: {
     singleDeviceVerified: number;
     expiredCodesCleaned: number;
   };
+  skipAi?: boolean;
 }): Promise<{ reportMarkdown: string; deepThinkingInsights: string[]; speedOptimizationsApplied: string[] }> {
-  const { systemStats, visitorStats, securityStats } = params;
+  const { systemStats, visitorStats, securityStats, skipAi } = params;
   const apiKey = getConfiguredGeminiKey();
   const nowStr = new Date().toUTCString();
 
@@ -263,7 +269,7 @@ export async function generateDailyDeepThinkingReport(params: {
     "Single-device VIP code locking successfully prevented credential leakage across sessions."
   ];
 
-  if (!apiKey) {
+  if (!apiKey || skipAi) {
     const reportMarkdown = `## 📊 M R S IPTV Daily Autonomous System & Health Report
 *Generated on ${nowStr} by Backend Autonomous Stream Engine*
 
@@ -414,6 +420,7 @@ export async function generateCamelliaAutoDevAnalysis(params: {
   measuredLatencyMs: number;
   cacheEfficiency: string;
   singleDeviceIntegrity: string;
+  skipAi?: boolean;
 }): Promise<{
   aiVerdict: string;
   speedRating: string;
@@ -444,7 +451,7 @@ export async function generateCamelliaAutoDevAnalysis(params: {
   };
 
   const ai = getGenAiClient();
-  if (!ai || !getConfiguredGeminiKey()) {
+  if (!ai || !getConfiguredGeminiKey() || params.skipAi) {
     return fallbackResult;
   }
 

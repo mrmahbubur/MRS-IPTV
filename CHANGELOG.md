@@ -2,6 +2,12 @@
 
 All notable security, architecture, and ad-policy updates to M R S IPTV are documented in this file.
 
+## [2026-12-17] — App Store Migration, Cloud Deployment & Channel Pipeline Updates
+### App Store & Deployment
+- Updated official MRS App Store link and Android/TV APK download URLs to `https://apps-store-gamma.vercel.app/` across `src/components/Sidebar.tsx` and `/api/apps-store`.
+- Optimized Cloud Run / serverless cold-start footprint with lazy `geoip-lite` loading, deferred boot maintenance, event-loop yields during M3U aggregation, and a 5-minute Gemini 429 quota circuit-breaker.
+- Configured Vercel Services routing (`vercel.json`, `services/api/`) and refreshed `public/sitemap.xml`.
+
 ## [2026-11-29] — Security Hardening, Structure & Monetag-Only Policy
 ### Security Hardening
 - Enabled Helmet HTTP security headers alongside custom CSP, HSTS, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, and `X-Frame-Options: SAMEORIGIN` in `server.ts`.

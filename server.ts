@@ -29,8 +29,8 @@ import { requireAdmin, verifyAdminCredentials } from "./src/middleware/auth";
 import { config as backendConfig } from "./server/mrs-iptv-backend/src/config.js";
 import { stock as getCodeStock } from "./server/mrs-iptv-backend/src/codes.js";
 import { adminDb } from "./src/lib/firebase-admin";
-import geoip from "geoip-lite";
 import {
+  lookupGeoIp,
   trustedGeoLookup,
   resolveDisplayRegionOverride,
   enrichChannelWithRegionMeta,
@@ -255,6 +255,11 @@ function buildServerCore(options: { startIntervals?: boolean } = {}) {
   // Port & platform resolution: AI Studio dev sandbox strictly requires port 3000 (nginx reverse proxy),
   // while Render / Cloud Run production containers route traffic via process.env.PORT (e.g. 10000 / 8080).
   const isDevSandbox = Boolean(process.env.CONTROL_PLANE_PORT);
+  const isCloudRun = Boolean(
+    process.env.K_SERVICE ||
+    process.env.CLOUD_RUN_JOB ||
+    process.env.K_REVISION
+  );
   const isRender = Boolean(
     process.env.RENDER ||
     process.env.RENDER_EXTERNAL_URL ||
@@ -2094,6 +2099,13 @@ function buildServerCore(options: { startIntervals?: boolean } = {}) {
     activeRefreshPromise = (async () => {
     try {
       let idCounter = 2000;
+      const viewerCountsByChannel = new Map<string, number>();
+      for (const s of activeVisitorSessions.values()) {
+        if (s.currentChannel) {
+          const k = s.currentChannel.toLowerCase();
+          viewerCountsByChannel.set(k, (viewerCountsByChannel.get(k) || 0) + 1);
+        }
+      }
 
       const fetchSource = async (src: { url: string; prefix: string; name?: string }) => {
         try {
@@ -2562,10 +2574,7 @@ function buildServerCore(options: { startIntervals?: boolean } = {}) {
               current.iconUrl = rawIcon || '';
               current.status = 'live';
               const normTitle = (current.name || '').toLowerCase();
-              const activeChannelViewers = Array.from(activeVisitorSessions.values()).filter(
-                (s) => s.currentChannel && s.currentChannel.toLowerCase() === normTitle
-              ).length;
-              current.viewersCount = activeChannelViewers;
+              current.viewersCount = viewerCountsByChannel.get(normTitle) || 0;
               current.currentProgram = isWorldCup ? 'Live: World Cup Match Action' : 'Live Broadcast';
               current.nextProgram = isWorldCup ? 'World Cup Analysis & highlights' : 'Upcoming Program';
               current.provider = 'Live Ultra HD';
@@ -2599,13 +2608,32 @@ function buildServerCore(options: { startIntervals?: boolean } = {}) {
         }
       };
 
-      const results = await Promise.allSettled(m3uPlaylistSources.map(s => fetchSource(s)));
+      const parsedChunks: any[][] = new Array(m3uPlaylistSources.length);
+      let nextSourceIdx = 0;
+      const sourceWorkerCount = Math.min(6, m3uPlaylistSources.length);
+      await Promise.all(
+        Array.from({ length: sourceWorkerCount }, async () => {
+          while (true) {
+            const idx = nextSourceIdx++;
+            if (idx >= m3uPlaylistSources.length) break;
+            try {
+              parsedChunks[idx] = await fetchSource(m3uPlaylistSources[idx]);
+            } catch {
+              parsedChunks[idx] = [];
+            }
+          }
+        })
+      );
       let allParsed: any[] = [];
-      results.forEach(r => {
-        if (r.status === 'fulfilled' && Array.isArray(r.value)) {
-          allParsed = allParsed.concat(r.value);
+      for (const chunk of parsedChunks) {
+        if (Array.isArray(chunk) && chunk.length > 0) {
+          for (let i = 0; i < chunk.length; i++) {
+            allParsed.push(chunk[i]);
+          }
         }
-      });
+      }
+      // Yield event loop so health checks stay responsive during catalog build
+      await new Promise<void>((r) => setImmediate(r));
 
       // Ultra-Strict Canonical Broadcaster Normalizer:
       // Strips country prefixes (IN:, BD:, UK -), emoji flags (🇧🇩, 🇮🇳, 🇵🇰, 🇺🇸),
@@ -2736,16 +2764,17 @@ function buildServerCore(options: { startIntervals?: boolean } = {}) {
 
           const mirrorsList = [ch.m3u8Url];
 
-          // Check iptv-org streams database for extra working stream mirrors
+          // Check iptv-org streams database for extra working stream mirrors (capped at 5 to bound RAM)
           if (iptvStreamsMap && enrichedTvgId) {
             const extraStreams = iptvStreamsMap.get(enrichedTvgId.toLowerCase());
             if (Array.isArray(extraStreams)) {
-              extraStreams.forEach((streamUrl: string) => {
+              for (const streamUrl of extraStreams) {
+                if (mirrorsList.length >= 5) break;
                 const proxied = streamUrl.startsWith('/api/proxy') ? streamUrl : '/api/proxy?url=' + encodeURIComponent(streamUrl);
                 if (!mirrorsList.includes(proxied)) {
                   mirrorsList.push(proxied);
                 }
-              });
+              }
             }
           }
 
@@ -2757,17 +2786,15 @@ function buildServerCore(options: { startIntervals?: boolean } = {}) {
             tvgId: enrichedTvgId,
             provider: 'M R S IPTV Official HD',
             mirrors: mirrorsList,
-            backupUrls: [...mirrorsList],
             score: candidateScore
           });
         } else {
           const existing = nameGroupMap.get(normKey);
           const currentUrl = ch.m3u8Url;
 
-          // Add to backup mirrors if distinct
-          if (!existing.mirrors.includes(currentUrl)) {
+          // Add to backup mirrors if distinct (capped at 5)
+          if (existing.mirrors.length < 5 && !existing.mirrors.includes(currentUrl)) {
             existing.mirrors.push(currentUrl);
-            existing.backupUrls.push(currentUrl);
           }
 
           // If current candidate has a higher playability score, promote it to primary line!
@@ -2792,6 +2819,11 @@ function buildServerCore(options: { startIntervals?: boolean } = {}) {
           }
         }
       });
+
+      // Free large temporary enrichment maps immediately before building final store
+      iptvChannelsMap = null;
+      iptvStreamsMap = null;
+      await new Promise<void>((r) => setImmediate(r));
 
       // Strictly cross-reference every aggregated broadcaster against the SQLite livecheck database.
       // Only mirrors verified `status = 'live'` are kept and promoted by lowest latencyMs.
@@ -2819,7 +2851,6 @@ function buildServerCore(options: { startIntervals?: boolean } = {}) {
             m3u8Url: primaryProxied,
             streamUrl: primaryRaw,
             mirrors: liveMirrors,
-            backupUrls: liveMirrors,
             status: 'live',
             liveVerified: true,
             latencyMs: meta?.latencyMs ?? null,
@@ -2849,9 +2880,6 @@ function buildServerCore(options: { startIntervals?: boolean } = {}) {
         seenLiveRawUrls.add(row.url);
         const proxied = '/api/proxy?url=' + encodeURIComponent(row.url);
         const dbChannelNorm = String(row.name || '').toLowerCase();
-        const dbActiveViewers = Array.from(activeVisitorSessions.values()).filter(
-          (s) => s.currentChannel && s.currentChannel.toLowerCase() === dbChannelNorm
-        ).length;
         aggregated.push({
           id: `live_${row.id}`,
           name: row.name,
@@ -2861,7 +2889,7 @@ function buildServerCore(options: { startIntervals?: boolean } = {}) {
           embedUrl: '',
           status: 'live',
           liveVerified: true,
-          viewersCount: dbActiveViewers,
+          viewersCount: viewerCountsByChannel.get(dbChannelNorm) || 0,
           currentProgram: 'Live Broadcast',
           nextProgram: 'Upcoming Program',
           provider: 'M R S IPTV Verified Live',
@@ -2869,7 +2897,6 @@ function buildServerCore(options: { startIntervals?: boolean } = {}) {
           logo: row.logo || '',
           tvgId: row.tvgId || '',
           mirrors: [proxied],
-          backupUrls: [proxied],
           latencyMs: row.latency_ms,
           kind: row.kind || 'hls',
           bestProfile: row.bestProfile || 'vlc',
@@ -3092,52 +3119,6 @@ function buildServerCore(options: { startIntervals?: boolean } = {}) {
 
   async function loadAppState() {
     try {
-      if (adminDb) {
-        const paySnap = await adminDb.collection('system_state').doc('payment_requests').get().catch(() => null);
-        if (paySnap?.exists && Array.isArray(paySnap.data()?.requests)) {
-          paymentRequestsStore.length = 0;
-          paymentRequestsStore.push(...paySnap.data()!.requests);
-        }
-        const actSnap = await adminDb.collection('system_state').doc('activated_codes').get().catch(() => null);
-        if (actSnap?.exists && actSnap.data()?.codes) {
-          activatedCodesStore.clear();
-          Object.entries(actSnap.data()!.codes).forEach(([k, v]: [string, any]) => activatedCodesStore.set(k, v));
-        }
-        const blkSnap = await adminDb.collection('system_state').doc('blacklisted_codes').get().catch(() => null);
-        if (blkSnap?.exists && blkSnap.data()?.codes) {
-          blacklistedCodesStore.clear();
-          Object.entries(blkSnap.data()!.codes).forEach(([k, v]: [string, any]) => blacklistedCodesStore.set(k, v));
-        }
-        const refSnap = await adminDb.collection('system_state').doc('referrals').get().catch(() => null);
-        if (refSnap?.exists && refSnap.data()) {
-          const refData = refSnap.data()!;
-          if (refData.visits) {
-            Object.entries(refData.visits).forEach(([k, v]: [string, any]) => referralVisitsStore.set(k, v));
-          }
-          if (refData.rewards) {
-            Object.entries(refData.rewards).forEach(([k, v]: [string, any]) => referralRewardsStore.set(k, v));
-          }
-          if (refData.deviceMap) {
-            Object.entries(refData.deviceMap).forEach(([k, v]: [string, any]) => referredDeviceToReferrerMap.set(k, v));
-          }
-          if (refData.codeToDeviceMap) {
-            Object.entries(refData.codeToDeviceMap).forEach(([k, v]: [string, any]) => referrerCodeToDeviceIdMap.set(k, v));
-          }
-        }
-        const visSnap = await adminDb.collection('system_state').doc('visitor_analytics').get().catch(() => null);
-        if (visSnap?.exists && visSnap.data()) {
-          const visData = visSnap.data()!;
-          if (Array.isArray(visData.cumulativeVisitors)) {
-            visData.cumulativeVisitors.forEach((id: string) => cumulativeUniqueVisitors.add(id));
-          }
-          if (typeof visData.totalPageViews === 'number' && visData.totalPageViews > totalPageViewCounter) {
-            totalPageViewCounter = visData.totalPageViews;
-          }
-          if (typeof visData.totalStreamSessions === 'number' && visData.totalStreamSessions > totalStreamSessionsCounter) {
-            totalStreamSessionsCounter = visData.totalStreamSessions;
-          }
-        }
-      }
       const stateFile = path.join(process.cwd(), 'data', 'app_state.json');
       if (fs.existsSync(stateFile)) {
         const raw = fs.readFileSync(stateFile, 'utf8');
@@ -3189,6 +3170,59 @@ function buildServerCore(options: { startIntervals?: boolean } = {}) {
           }
           if (state.monthlyReportDispatch.lastDispatchedAt) {
             monthlyReportDispatchLedger.lastDispatchedAt = state.monthlyReportDispatch.lastDispatchedAt;
+          }
+        }
+      }
+
+      if (adminDb && !isServerlessRuntime) {
+        const withTimeout = <T,>(p: Promise<T>, ms = 4000): Promise<T | null> =>
+          Promise.race([p.catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), ms))]);
+
+        const [paySnap, actSnap, blkSnap, refSnap, visSnap] = await Promise.all([
+          withTimeout(adminDb.collection('system_state').doc('payment_requests').get()),
+          withTimeout(adminDb.collection('system_state').doc('activated_codes').get()),
+          withTimeout(adminDb.collection('system_state').doc('blacklisted_codes').get()),
+          withTimeout(adminDb.collection('system_state').doc('referrals').get()),
+          withTimeout(adminDb.collection('system_state').doc('visitor_analytics').get()),
+        ]);
+
+        if (paySnap?.exists && Array.isArray(paySnap.data()?.requests)) {
+          paymentRequestsStore.length = 0;
+          paymentRequestsStore.push(...paySnap.data()!.requests);
+        }
+        if (actSnap?.exists && actSnap.data()?.codes) {
+          activatedCodesStore.clear();
+          Object.entries(actSnap.data()!.codes).forEach(([k, v]: [string, any]) => activatedCodesStore.set(k, v));
+        }
+        if (blkSnap?.exists && blkSnap.data()?.codes) {
+          blacklistedCodesStore.clear();
+          Object.entries(blkSnap.data()!.codes).forEach(([k, v]: [string, any]) => blacklistedCodesStore.set(k, v));
+        }
+        if (refSnap?.exists && refSnap.data()) {
+          const refData = refSnap.data()!;
+          if (refData.visits) {
+            Object.entries(refData.visits).forEach(([k, v]: [string, any]) => referralVisitsStore.set(k, v));
+          }
+          if (refData.rewards) {
+            Object.entries(refData.rewards).forEach(([k, v]: [string, any]) => referralRewardsStore.set(k, v));
+          }
+          if (refData.deviceMap) {
+            Object.entries(refData.deviceMap).forEach(([k, v]: [string, any]) => referredDeviceToReferrerMap.set(k, v));
+          }
+          if (refData.codeToDeviceMap) {
+            Object.entries(refData.codeToDeviceMap).forEach(([k, v]: [string, any]) => referrerCodeToDeviceIdMap.set(k, v));
+          }
+        }
+        if (visSnap?.exists && visSnap.data()) {
+          const visData = visSnap.data()!;
+          if (Array.isArray(visData.cumulativeVisitors)) {
+            visData.cumulativeVisitors.forEach((id: string) => cumulativeUniqueVisitors.add(id));
+          }
+          if (typeof visData.totalPageViews === 'number' && visData.totalPageViews > totalPageViewCounter) {
+            totalPageViewCounter = visData.totalPageViews;
+          }
+          if (typeof visData.totalStreamSessions === 'number' && visData.totalStreamSessions > totalStreamSessionsCounter) {
+            totalStreamSessionsCounter = visData.totalStreamSessions;
           }
         }
       }
@@ -3557,7 +3591,7 @@ function buildServerCore(options: { startIntervals?: boolean } = {}) {
     securityStats: any;
   } | null = null;
 
-  async function runDailySystemMaintenance() {
+  async function runDailySystemMaintenance(options: { skipAi?: boolean } = {}) {
     console.log('[Daily Maintenance AI] Running daily autonomous system checkup, auto-healing streams, deep-thinking speed upgrades, and visitor audit.');
     dailyMaintenanceState.lastRunStatus = 'running';
     dailyMaintenanceState.lastRunAt = Date.now();
@@ -3567,43 +3601,53 @@ function buildServerCore(options: { startIntervals?: boolean } = {}) {
     let fixedErrorsCount = 0;
 
     try {
-      // Step 1: Health check & validate M3U sources
-      let activeSources = [];
-      for (const source of m3uPlaylistSources) {
-        if (!source.url || !source.url.startsWith('http')) {
-          activeSources.push(source);
-          continue;
-        }
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 6000);
-        try {
-          const res = await safeFetchWithSsrfGuard(source.url, {
-            method: 'HEAD',
-            signal: controller.signal,
-            headers: { 'User-Agent': PROXY_USER_AGENTS.vlc }
-          });
-          await res.body?.cancel().catch(() => {});
+      // Step 1: Bounded-parallel health check & validate M3U sources (~3.5s max instead of sequential 75s)
+      const activeSources: typeof m3uPlaylistSources = new Array(m3uPlaylistSources.length);
+      let checkIdx = 0;
+      const checkWorkers = Math.min(6, m3uPlaylistSources.length);
+      await Promise.all(
+        Array.from({ length: checkWorkers }, async () => {
+          while (true) {
+            const idx = checkIdx++;
+            if (idx >= m3uPlaylistSources.length) break;
+            const source = m3uPlaylistSources[idx];
+            if (!source.url || !source.url.startsWith('http')) {
+              activeSources[idx] = source;
+              continue;
+            }
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 3500);
+            try {
+              const res = await safeFetchWithSsrfGuard(source.url, {
+                method: 'HEAD',
+                signal: controller.signal,
+                headers: { 'User-Agent': PROXY_USER_AGENTS.vlc }
+              });
+              await res.body?.cancel().catch(() => {});
 
-          if (res.ok || res.status === 405 || res.status === 403) {
-            activeSources.push(source);
-          } else {
-            console.warn(`[Daily Maintenance] M3U source unreachable (HTTP ${res.status}): ${source.name}`);
-            fixedErrorsCount++;
-            activeSources.push(source);
+              if (res.ok || res.status === 405 || res.status === 403) {
+                activeSources[idx] = source;
+              } else {
+                console.warn(`[Daily Maintenance] M3U source unreachable (HTTP ${res.status}): ${source.name}`);
+                fixedErrorsCount++;
+                activeSources[idx] = source;
+              }
+            } catch {
+              activeSources[idx] = source;
+            } finally {
+              clearTimeout(timer);
+            }
           }
-        } catch {
-          console.warn(`[Daily Maintenance] Transient check timeout for source: ${source.name}`);
-          activeSources.push(source);
-        } finally {
-          clearTimeout(timer);
-        }
+        })
+      );
+
+      dailyMaintenanceState.sourcesChecked = activeSources.filter(Boolean).length;
+
+      // Step 2: Refresh channel buffers if stale (>5 min) or empty
+      if (cachedAllChannelsStore.length === 0 || lastChannelsFetchedAt === 0 || isTimestampExpired(lastChannelsFetchedAt + 5 * 60 * 1000)) {
+        lastChannelsFetchedAt = 0;
+        await refreshAllChannelsServer();
       }
-
-      dailyMaintenanceState.sourcesChecked = activeSources.length;
-
-      // Step 2: Clear memory caches & flush stale channel buffers for ultra-fast response
-      lastChannelsFetchedAt = 0;
-      await refreshAllChannelsServer();
 
       // Step 3: Sanity check & auto-repair channel items in store
       if (Array.isArray(cachedAllChannelsStore)) {
@@ -3676,7 +3720,8 @@ function buildServerCore(options: { startIntervals?: boolean } = {}) {
       const aiReportResult = await generateDailyDeepThinkingReport({
         systemStats,
         visitorStats,
-        securityStats
+        securityStats,
+        skipAi: options.skipAi
       });
 
       latestDailyAiReport = {
@@ -3798,33 +3843,36 @@ function buildServerCore(options: { startIntervals?: boolean } = {}) {
   function launchBackgroundEngines() {
     if (backgroundEnginesStarted) return;
     backgroundEnginesStarted = true;
-    void warmupGeminiDnsIpv4(true);
+
+    const initialMaintDelayMs = isCloudRun ? 180_000 : 30_000;
+    const initialAutodevDelayMs = isCloudRun ? 240_000 : 60_000;
+    const initialLivecheckDelayMs = isCloudRun ? 15_000 : 8_000;
 
     // Schedule Daily Maintenance every 24 hours
     setInterval(() => {
       enqueueBackgroundAiTask('DailyMaintenance', () => runDailySystemMaintenance());
-    }, DAILY_INTERVAL_MS);
+    }, DAILY_INTERVAL_MS).unref();
 
-    // Staggered boot run (20s after listen)
+    // Staggered boot run safely outside container deploy/readiness window (no Gemini quota burn at boot)
     setTimeout(() => {
-      enqueueBackgroundAiTask('InitialDailyMaintenance', () => runDailySystemMaintenance());
-    }, 20000);
+      enqueueBackgroundAiTask('InitialDailyMaintenance', () => runDailySystemMaintenance({ skipAi: true }));
+    }, initialMaintDelayMs).unref();
 
     // Camellia 24/7 Autonomous Self-Development Cycle: runs every 6 hours
     setInterval(() => {
       enqueueBackgroundAiTask('CamelliaAutoDev', () =>
         runCamelliaAutoDevelopment("Scheduled 6-Hour Autonomous Background Run")
       );
-    }, AUTODEV_INTERVAL_MS);
+    }, AUTODEV_INTERVAL_MS).unref();
 
-    // Staggered boot run (50s after listen, queued behind initial maintenance)
+    // Staggered boot run (queued behind initial maintenance, no Gemini quota burn at boot)
     setTimeout(() => {
       enqueueBackgroundAiTask('InitialCamelliaAutoDev', () =>
-        runCamelliaAutoDevelopment("Initial Server Boot Autonomous Optimization")
+        runCamelliaAutoDevelopment("Initial Server Boot Autonomous Optimization", { skipAi: true })
       );
-    }, 50000);
+    }, initialAutodevDelayMs).unref();
 
-    // Initialize continuous SQLite livecheck pipeline shortly after server binds port
+    // Initialize continuous SQLite livecheck pipeline shortly after initial channel refresh settles
     if (process.env.LIVECHECK_SCHEDULER !== '0') {
       setTimeout(() => {
         refreshAllChannelsServer().catch(() => {});
@@ -3834,13 +3882,14 @@ function buildServerCore(options: { startIntervals?: boolean } = {}) {
           () => {
             lastChannelsFetchedAt = 0;
             refreshAllChannelsServer().catch(() => {});
-          }
+          },
+          initialLivecheckDelayMs
         );
-      }, 1500);
+      }, 1500).unref();
     } else {
       setTimeout(() => {
         refreshAllChannelsServer().catch(() => {});
-      }, 500);
+      }, 500).unref();
     }
   }
 
@@ -4221,11 +4270,11 @@ function buildServerCore(options: { startIntervals?: boolean } = {}) {
       };
     }
 
-    // 3. Real High-Speed IP Geolocation via GeoLite2 (Sub-millisecond local DB lookup)
+    // 3. Real High-Speed IP Geolocation via GeoLite2 (lazy-loaded on first public IP miss)
     const clientIp = getTrustedClientIp(req);
     if (clientIp && !isPrivateIpAddress(clientIp)) {
       try {
-        const geo = geoip.lookup(clientIp);
+        const geo = lookupGeoIp(clientIp);
         if (geo && geo.country && geo.country.length === 2) {
           const cCode = geo.country.toUpperCase();
           return {
@@ -5986,7 +6035,10 @@ Do you grant permission to include these channels in the official M R S IPTV cat
     ]
   };
 
-  async function runCamelliaAutoDevelopment(triggerSource = "Autonomous 24/7 Background Cycle"): Promise<CamelliaAutoDevEntry> {
+  async function runCamelliaAutoDevelopment(
+    triggerSource = "Autonomous 24/7 Background Cycle",
+    options: { skipAi?: boolean } = {}
+  ): Promise<CamelliaAutoDevEntry> {
     const startTime = Date.now();
     const runId = `autodev_${Date.now()}_${randomBytes(3).toString('hex')}`;
     console.log(`[Camellia Auto-Development] Starting autonomous cycle ${runId} (Trigger: ${triggerSource})...`);
@@ -5998,13 +6050,19 @@ Do you grant permission to include these channels in the official M R S IPTV cat
 
     const optimizationsApplied: string[] = [];
 
-    // Phase 1: Real parallel multi-profile proxy benchmarking across sample live channels
+    // Phase 1: Real parallel multi-profile proxy benchmarking across verified sample live channels
     let selectedMode = camelliaAutoDevStatus.optimalProxyMode || "vlc";
     let measuredLatencyMs = initialLatency;
     try {
       const candidatePool = cachedAllChannelsStore
-        .filter((c) => c.m3u8Url && (c.category === 'Sports' || c.category === 'News' || c.liveVerified))
-        .slice(0, 3);
+        .filter((c) => c.liveVerified && (c.m3u8Url || c.streamUrl))
+        .slice(0, 2);
+      if (candidatePool.length === 0) {
+        const fallbackCandidates = cachedAllChannelsStore
+          .filter((c) => (c.m3u8Url || c.streamUrl) && (c.category === 'Sports' || c.category === 'News'))
+          .slice(0, 2);
+        candidatePool.push(...fallbackCandidates);
+      }
       if (candidatePool.length === 0 && cachedAllChannelsStore[0]) {
         candidatePool.push(cachedAllChannelsStore[0]);
       }
@@ -6012,34 +6070,40 @@ Do you grant permission to include these channels in the official M R S IPTV cat
       const benchmarkProfiles: Array<'vlc' | 'chrome' | 'smarters' | 'smarttv'> = ['vlc', 'chrome', 'smarters', 'smarttv'];
       const profileLatencies: Record<string, number[]> = { vlc: [], chrome: [], smarters: [], smarttv: [] };
 
-      for (const sampleChannel of candidatePool) {
-        const testUrl = unwrapStreamUrl(sampleChannel.m3u8Url || sampleChannel.streamUrl || '');
-        if (!testUrl || !testUrl.startsWith('http')) continue;
-        if ((await validateSsrfTargetAsync(testUrl)).blocked) continue;
+      await Promise.allSettled(
+        candidatePool.map(async (sampleChannel) => {
+          const testUrl = unwrapStreamUrl(sampleChannel.m3u8Url || sampleChannel.streamUrl || '');
+          if (!testUrl || !testUrl.startsWith('http')) return;
+          if ((await validateSsrfTargetAsync(testUrl)).blocked) return;
 
-        await Promise.allSettled(
-          benchmarkProfiles.map(async (profile) => {
-            const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), 2500);
-            const t0 = Date.now();
-            try {
-              const res = await safeFetchWithSsrfGuard(testUrl, {
-                method: 'HEAD',
-                headers: { 'User-Agent': PROXY_USER_AGENTS[profile], 'Accept': '*/*' },
-                signal: controller.signal
-              });
-              await res.body?.cancel().catch(() => {});
-              if (res.ok || res.status === 206) {
-                profileLatencies[profile].push(Date.now() - t0);
+          await Promise.allSettled(
+            benchmarkProfiles.map(async (profile) => {
+              const controller = new AbortController();
+              const timer = setTimeout(() => controller.abort(), 1800);
+              const t0 = Date.now();
+              let res: Response | null = null;
+              try {
+                res = await safeFetchWithSsrfGuard(testUrl, {
+                  method: 'HEAD',
+                  headers: { 'User-Agent': PROXY_USER_AGENTS[profile], 'Accept': '*/*' },
+                  signal: controller.signal
+                });
+                await res.body?.cancel().catch(() => {});
+                if (res.ok || res.status === 206) {
+                  profileLatencies[profile].push(Date.now() - t0);
+                }
+              } catch {
+                try { controller.abort(); } catch {}
+                if (res?.body && !res.bodyUsed && !res.body.locked) {
+                  await res.body.cancel().catch(() => {});
+                }
+              } finally {
+                clearTimeout(timer);
               }
-            } catch {
-              // ignore benchmark probe error
-            } finally {
-              clearTimeout(timer);
-            }
-          })
-        );
-      }
+            })
+          );
+        })
+      );
 
       let bestProfile = selectedMode;
       let bestAvgLatency = Number.POSITIVE_INFINITY;
@@ -6073,57 +6137,66 @@ Do you grant permission to include these channels in the official M R S IPTV cat
       optimizationsApplied.push("Multi-profile proxy fallback configured with auto-recovery.");
     }
 
-    // Phase 2: Real HLS manifest cache pre-warming into proxyCache under /api/proxy key
+    // Phase 2: Real parallel HLS manifest cache pre-warming into proxyCache under /api/proxy key
     try {
-      const popularChannels = cachedAllChannelsStore.slice(0, 10);
+      const popularChannels = cachedAllChannelsStore
+        .filter((c) => {
+          const u = unwrapStreamUrl(c.m3u8Url || c.streamUrl || '');
+          return (c.liveVerified || false) && u.startsWith('http') && u.toLowerCase().includes('.m3u8');
+        })
+        .slice(0, 4);
       let warmedCount = 0;
-      for (const ch of popularChannels) {
-        if (warmedCount >= 5) break;
-        const rawUrl = unwrapStreamUrl(ch.m3u8Url || ch.streamUrl || '');
-        if (!rawUrl || !rawUrl.startsWith('http') || !rawUrl.toLowerCase().includes('.m3u8')) continue;
-        const cacheKey = `${selectedMode}__${rawUrl}`;
-        const existing = proxyCache.get(cacheKey);
-        if (existing && !isTimestampExpired(existing.expiresAt)) continue;
-        if ((await validateSsrfTargetAsync(rawUrl)).blocked) continue;
+      await Promise.allSettled(
+        popularChannels.map(async (ch) => {
+          const rawUrl = unwrapStreamUrl(ch.m3u8Url || ch.streamUrl || '');
+          const cacheKey = `${selectedMode}__${rawUrl}`;
+          const existing = proxyCache.get(cacheKey);
+          if (existing && !isTimestampExpired(existing.expiresAt)) return;
+          if ((await validateSsrfTargetAsync(rawUrl)).blocked) return;
 
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 3000);
-        try {
-          const res = await safeFetchWithSsrfGuard(rawUrl, {
-            method: 'GET',
-            headers: {
-              'User-Agent': PROXY_USER_AGENTS[selectedMode] || PROXY_USER_AGENTS.vlc,
-              'Accept': '*/*'
-            },
-            signal: ctrl.signal
-          });
-          if (res.ok) {
-            const manifestText = await res.text();
-            if (Buffer.byteLength(manifestText, 'utf8') <= 1024 * 1024 && manifestText.includes('#EXTM3U')) {
-              const rewritten = rewriteM3uPlaylist(
-                manifestText,
-                rawUrl,
-                res.url || rawUrl,
-                selectedMode,
-                '',
-                ''
-              );
-              proxyCache.set(cacheKey, {
-                data: rewritten,
-                contentType: 'application/vnd.apple.mpegurl',
-                expiresAt: Date.now() + 30 * 1000
-              });
-              warmedCount++;
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 2000);
+          let res: Response | null = null;
+          try {
+            res = await safeFetchWithSsrfGuard(rawUrl, {
+              method: 'GET',
+              headers: {
+                'User-Agent': PROXY_USER_AGENTS[selectedMode] || PROXY_USER_AGENTS.vlc,
+                'Accept': '*/*'
+              },
+              signal: ctrl.signal
+            });
+            if (res.ok) {
+              const manifestText = await res.text();
+              if (Buffer.byteLength(manifestText, 'utf8') <= 1024 * 1024 && manifestText.includes('#EXTM3U')) {
+                const rewritten = rewriteM3uPlaylist(
+                  manifestText,
+                  rawUrl,
+                  res.url || rawUrl,
+                  selectedMode,
+                  '',
+                  ''
+                );
+                proxyCache.set(cacheKey, {
+                  data: rewritten,
+                  contentType: 'application/vnd.apple.mpegurl',
+                  expiresAt: Date.now() + 30 * 1000
+                });
+                warmedCount++;
+              }
+            } else {
+              await res.body?.cancel().catch(() => {});
             }
-          } else {
-            await res.body?.cancel().catch(() => {});
+          } catch {
+            try { ctrl.abort(); } catch {}
+            if (res?.body && !res.bodyUsed && !res.body.locked) {
+              await res.body.cancel().catch(() => {});
+            }
+          } finally {
+            clearTimeout(timer);
           }
-        } catch {
-          // ignore pre-warm error
-        } finally {
-          clearTimeout(timer);
-        }
-      }
+        })
+      );
       optimizationsApplied.push(`Pre-warmed ${warmedCount} live HLS playlists into proxyCache (${selectedMode.toUpperCase()} profile).`);
     } catch {}
 
@@ -6180,7 +6253,8 @@ Do you grant permission to include these channels in the official M R S IPTV cat
         optimalProxyMode: selectedMode,
         measuredLatencyMs,
         cacheEfficiency: realCacheEfficiency,
-        singleDeviceIntegrity: "100% Strict Single-Device Verified"
+        singleDeviceIntegrity: "100% Strict Single-Device Verified",
+        skipAi: options.skipAi
       });
     } catch {}
 
@@ -8165,6 +8239,7 @@ M R S IPTV Team
 
   // Live Official Android/TV Apps Catalog Synced from MRS App Store
   let appsStoreCache: { fetchedAt: number; apps: any[] } = { fetchedAt: 0, apps: [] };
+  const APPS_STORE_BASE_URL = 'https://apps-store-gamma.vercel.app';
   const DEFAULT_APPS_STORE_LIST = [
     {
       id: 'm-r-s-iptv-pro',
@@ -8173,10 +8248,10 @@ M R S IPTV Team
       version: '1.0',
       size: '31.93 MB',
       fileName: 'M_R_S_IPTV_Pro.apk',
-      downloadUrl: 'https://mrmahbubur.github.io/APPS-STORE/apks/M_R_S_IPTV_Pro.apk',
-      storeUrl: 'https://mrmahbubur.github.io/APPS-STORE/?app=m-r-s-iptv-pro',
+      downloadUrl: `${APPS_STORE_BASE_URL}/apks/M_R_S_IPTV_Pro.apk`,
+      storeUrl: `${APPS_STORE_BASE_URL}/?app=m-r-s-iptv-pro`,
       platform: 'Smart TV & Android Mobile',
-      updatedAt: '2026-11-15',
+      updatedAt: '2026-12-08',
     },
     {
       id: 'm-r-s-iptv',
@@ -8185,10 +8260,10 @@ M R S IPTV Team
       version: '1.0.0',
       size: '9.33 MB',
       fileName: 'M_R_S_IPTV.apk',
-      downloadUrl: 'https://mrmahbubur.github.io/APPS-STORE/apks/M_R_S_IPTV.apk',
-      storeUrl: 'https://mrmahbubur.github.io/APPS-STORE/?app=m-r-s-iptv',
+      downloadUrl: `${APPS_STORE_BASE_URL}/apks/M_R_S_IPTV.apk`,
+      storeUrl: `${APPS_STORE_BASE_URL}/?app=m-r-s-iptv`,
       platform: 'Android Mobile & Smart TV',
-      updatedAt: '2026-11-15',
+      updatedAt: '2026-12-08',
     }
   ];
 
@@ -8199,7 +8274,7 @@ M R S IPTV Team
       if (appsStoreCache.apps.length > 0 && Date.now() - appsStoreCache.fetchedAt < 5 * 60 * 1000) {
         const filteredCached = appsStoreCache.apps.filter((app: any) => ALLOWED_IPTV_APP_IDS.has(String(app.id || '').toLowerCase()));
         if (filteredCached.length > 0) {
-          return res.json({ ok: true, storeUrl: 'https://mrmahbubur.github.io/APPS-STORE/', apps: filteredCached });
+          return res.json({ ok: true, storeUrl: `${APPS_STORE_BASE_URL}/`, apps: filteredCached });
         }
       }
       const controller = new AbortController();
@@ -8232,10 +8307,10 @@ M R S IPTV Team
             .map((item: any) => {
               const relPath = String(item.localApkPath || '').replace(/^\.?\//, '');
               const directUrl = relPath
-                ? `https://mrmahbubur.github.io/APPS-STORE/${relPath}`
+                ? `${APPS_STORE_BASE_URL}/${relPath}`
                 : (typeof item.directDownloadUrl === 'string' && item.directDownloadUrl.startsWith('http')
                   ? item.directDownloadUrl
-                  : 'https://mrmahbubur.github.io/APPS-STORE/');
+                  : `${APPS_STORE_BASE_URL}/`);
               const shareSlug = String(item.shareUrl || `/?app=${item.id}`).replace(/^\.?\//, '');
               return {
                 id: String(item.id || ''),
@@ -8245,7 +8320,7 @@ M R S IPTV Team
                 size: String(item.size || ''),
                 fileName: (relPath.split('/').pop() || String(item.fileName || 'M_R_S_IPTV.apk')).replace(/\s+/g, '_'),
                 downloadUrl: directUrl,
-                storeUrl: `https://mrmahbubur.github.io/APPS-STORE/${shareSlug}`,
+                storeUrl: `${APPS_STORE_BASE_URL}/${shareSlug}`,
                 platform: String(item.platform || 'Android'),
                 updatedAt: String(item.updatedAt || ''),
               };
@@ -8253,7 +8328,7 @@ M R S IPTV Team
             .sort((a: any, b: any) => (a.id === 'm-r-s-iptv-pro' ? -1 : b.id === 'm-r-s-iptv-pro' ? 1 : 0));
           if (mapped.length > 0) {
             appsStoreCache = { fetchedAt: Date.now(), apps: mapped };
-            return res.json({ ok: true, storeUrl: 'https://mrmahbubur.github.io/APPS-STORE/', apps: mapped });
+            return res.json({ ok: true, storeUrl: `${APPS_STORE_BASE_URL}/`, apps: mapped });
           }
         }
       }
@@ -8262,7 +8337,7 @@ M R S IPTV Team
     }
     return res.json({
       ok: true,
-      storeUrl: 'https://mrmahbubur.github.io/APPS-STORE/',
+      storeUrl: `${APPS_STORE_BASE_URL}/`,
       apps: DEFAULT_APPS_STORE_LIST
     });
   });
@@ -8304,6 +8379,7 @@ M R S IPTV Team
   return {
     app,
     isDevSandbox,
+    isCloudRun,
     isRender,
     PORT,
     launchBackgroundEngines,
@@ -8331,7 +8407,7 @@ export function createServerApp(): express.Express {
 }
 
 async function startServer() {
-  const { app, isDevSandbox, isRender, PORT, launchBackgroundEngines } = buildServerCore({ startIntervals: true });
+  const { app, isDevSandbox, isCloudRun, isRender, PORT, launchBackgroundEngines } = buildServerCore({ startIntervals: true });
 
   // Static assets from public folder
   app.use(express.static(path.join(process.cwd(), 'public')));
@@ -8376,10 +8452,9 @@ async function startServer() {
     launchBackgroundEngines();
   });
 
-  // In non-Render production, if listening on a non-3000 port (e.g. 8080),
-  // optionally bind port 3000 as secondary listener if free
+  // Return isCloudRun from buildServerCore usage below and skip secondary port 3000 listener in cloud containers
   let fallbackServer: ReturnType<typeof app.listen> | null = null;
-  if (!isDevSandbox && !isRender && PORT !== 3000) {
+  if (!isDevSandbox && !isRender && !isCloudRun && !process.env.PORT && PORT !== 3000) {
     try {
       fallbackServer = app.listen(3000, "0.0.0.0", () => {
         console.log(`Secondary listener active on http://0.0.0.0:3000`);

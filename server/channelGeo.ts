@@ -1,8 +1,42 @@
 import type express from 'express';
-import geoip from 'geoip-lite';
+import { createRequire } from 'node:module';
+import path from 'node:path';
 import { getTrustedClientIp, isPrivateIpAddress } from './clientIp';
 
 export { isPrivateIpAddress };
+
+type GeoipModule = typeof import('geoip-lite');
+let cachedGeoip: GeoipModule | null | undefined;
+let warnedGeoipUnavailable = false;
+
+export function lookupGeoIp(ip: string): ReturnType<GeoipModule['lookup']> | null {
+  if (!ip || process.env.DISABLE_GEOIP === '1') return null;
+  if (cachedGeoip === undefined) {
+    try {
+      const reqFn =
+        typeof require === 'function'
+          ? require
+          : createRequire(
+              typeof import.meta?.url === 'string' && import.meta.url
+                ? import.meta.url
+                : path.join(process.cwd(), 'package.json')
+            );
+      cachedGeoip = reqFn('geoip-lite') as GeoipModule;
+    } catch (err: any) {
+      cachedGeoip = null;
+      if (!warnedGeoipUnavailable) {
+        warnedGeoipUnavailable = true;
+        console.warn('[GeoIP] geoip-lite unavailable, using CDN headers & Accept-Language fallback:', err?.message || err);
+      }
+    }
+  }
+  if (!cachedGeoip) return null;
+  try {
+    return cachedGeoip.lookup(ip);
+  } catch {
+    return null;
+  }
+}
 
 export interface CoarseLocation {
   country: string;
@@ -79,7 +113,7 @@ export function trustedGeoLookup(req: express.Request): CoarseLocation | null {
   if (!ip || isPrivateIpAddress(ip)) return null;
 
   try {
-    const geo = geoip.lookup(ip);
+    const geo = lookupGeoIp(ip);
     if (!geo || !geo.country || geo.country.length !== 2) {
       return null;
     }

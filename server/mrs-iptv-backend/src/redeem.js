@@ -190,6 +190,9 @@ export function getDhakaDayWindow(dayStartHour = config.daily?.dayStartHour ?? 4
   };
 }
 
+/**
+ * @param {{ deviceId?: string, deviceHash?: string, day: string, adsDone: number, adsRequired: number, expiresAtMs: number }} opts
+ */
 export function issueDailyPassToken({ deviceId, deviceHash: explicitHash, day, adsDone, adsRequired, expiresAtMs }) {
   const devHash = explicitHash || hashDevice(deviceId);
   const expMs = Number(expiresAtMs);
@@ -1064,6 +1067,9 @@ export function getDeviceRevocationStatus(deviceHash) {
   };
 }
 
+/**
+ * @param {{ deviceHash: string, reason?: string, source?: string, revokedBy?: string | null, expiresAt?: string | null, metadata?: any }} [opts]
+ */
 export function blacklistDevice({
   deviceHash,
   reason = 'policy_violation',
@@ -1246,6 +1252,9 @@ export function expireStaleDailySessionIfNeeded(
   });
 }
 
+/**
+ * @param {{ deviceHash: string, ipHash?: string | null, rewardsCfg?: Record<string, any>, rewardEnabled?: boolean, activeVip?: boolean, nowMs?: number }} [opts]
+ */
 export function evaluateRewardDeviceEligibility({
   deviceHash,
   ipHash = null,

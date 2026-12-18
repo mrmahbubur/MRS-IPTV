@@ -78,9 +78,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
       version: '1.0',
       size: '31.93 MB',
       fileName: 'M_R_S_IPTV_Pro.apk',
-      downloadUrl: 'https://mrmahbubur.github.io/APPS-STORE/apks/M_R_S_IPTV_Pro.apk',
-      storeUrl: 'https://mrmahbubur.github.io/APPS-STORE/?app=m-r-s-iptv-pro',
-      updatedAt: '2026-11-15',
+      downloadUrl: 'https://apps-store-gamma.vercel.app/apks/M_R_S_IPTV_Pro.apk',
+      storeUrl: 'https://apps-store-gamma.vercel.app/?app=m-r-s-iptv-pro',
+      updatedAt: '2026-12-08',
     },
     {
       id: 'm-r-s-iptv',
@@ -89,9 +89,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
       version: '1.0.0',
       size: '9.33 MB',
       fileName: 'M_R_S_IPTV.apk',
-      downloadUrl: 'https://mrmahbubur.github.io/APPS-STORE/apks/M_R_S_IPTV.apk',
-      storeUrl: 'https://mrmahbubur.github.io/APPS-STORE/?app=m-r-s-iptv',
-      updatedAt: '2026-11-15',
+      downloadUrl: 'https://apps-store-gamma.vercel.app/apks/M_R_S_IPTV.apk',
+      storeUrl: 'https://apps-store-gamma.vercel.app/?app=m-r-s-iptv',
+      updatedAt: '2026-12-08',
     }
   ]);
 
@@ -503,7 +503,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <span>Official Android Apps</span>
               </span>
               <a
-                href="https://mrmahbubur.github.io/APPS-STORE/"
+                href="https://apps-store-gamma.vercel.app/"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-[var(--theme-accent,#38BDF8)] hover:text-white hover:underline font-mono text-[10px] font-bold"

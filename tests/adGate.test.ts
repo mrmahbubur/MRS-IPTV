@@ -32,7 +32,7 @@ const {
   isSafeMonetagZoneUrl,
 } = await import('../src/lib/monetagConfig.js');
 const paymentRouterModule = await import('../server/paymentRouter.js');
-const createPaymentRouter = paymentRouterModule.default || paymentRouterModule.createPaymentRouter;
+const createPaymentRouter = (paymentRouterModule as any).default || paymentRouterModule.createPaymentRouter;
 
 const adGateSource = fs.readFileSync(path.join(process.cwd(), 'public', 'ad-gate.js'), 'utf8');
 const adManagerSource = fs.readFileSync(path.join(process.cwd(), 'public', 'ad-manager.js'), 'utf8');
@@ -7980,7 +7980,6 @@ test('59. Detailed activation error mapping (device limits, expired codes, rate 
 test('60. Context-aware activation error metadata (SQLite + paymentRouter), hash/path deep-linking & VIP state transitions', async () => {
   const { parseVipDeepLink } = await import('../src/lib/codes.ts');
   const {
-    activateAdFreeCode,
     stripVipDeepLinkFromUrl,
     finalizeVipActivationReload,
     refreshEntitlement,

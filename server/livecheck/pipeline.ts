@@ -1085,7 +1085,8 @@ export function isSchedulerActive() {
 export function startScheduler(
   runtimeSourcesProvider?: () => PipelineSource[],
   extraEntriesProvider?: () => Array<{ name: string; url: string; logo?: string; group?: string; tvgId?: string; source?: string }>,
-  onBatchComplete?: () => void
+  onBatchComplete?: () => void,
+  initialDelayMs = 8000
 ) {
   if (schedulerTimer) return;
   schedulerStopped = false;
@@ -1141,7 +1142,7 @@ export function startScheduler(
 
   setTimeout(() => {
     tick().catch(() => {});
-  }, 1500).unref();
+  }, Math.max(1500, initialDelayMs)).unref();
 }
 
 export function stopScheduler() {

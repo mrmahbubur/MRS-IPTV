@@ -446,7 +446,7 @@ test('13. Sports switch tracking triggers seasonal 6M/12M bundle UI and Admin sa
       currentProgram: 'Cricket League Live',
       url: 'https://example.com/tsports.m3u8',
     },
-  ];
+  ] as any;
   assert.equal(shouldRecommendSeasonalBundle(normalSports, 1), false);
   assert.equal(getRecommendedSeasonalBundleMonths(normalSports, 1), null);
   assert.equal(shouldRecommendSeasonalBundle(normalSports, 3), true);
@@ -461,7 +461,7 @@ test('13. Sports switch tracking triggers seasonal 6M/12M bundle UI and Admin sa
       currentProgram: 'Evening Bulletin',
       url: 'https://example.com/news.m3u8',
     },
-  ];
+  ] as any;
   assert.equal(shouldRecommendSeasonalBundle(nonSports, 5), false);
   assert.equal(getRecommendedSeasonalBundleMonths(nonSports, 5), null);
 
@@ -473,7 +473,7 @@ test('13. Sports switch tracking triggers seasonal 6M/12M bundle UI and Admin sa
       currentProgram: 'IPL Semi-Final Live',
       url: 'https://example.com/star1.m3u8',
     },
-  ];
+  ] as any;
   assert.equal(shouldRecommendSeasonalBundle(finalsSports, 0), true);
   assert.equal(getRecommendedSeasonalBundleMonths(finalsSports, 0), 12);
 
@@ -765,7 +765,7 @@ test('18. Tournament-week early-bird email reminders target expired VIPs, skip a
     assert.equal(outboxRows.length, 1);
     assert.equal(outboxRows[0].to_email, expiredEmail);
     assert.equal(outboxRows[0].mail_kind, 'tournament_early_bird');
-    assert.ok(outboxRows[0].text_body.includes('#vip-6m'));
+    assert.ok(String(outboxRows[0].text_body || '').includes('#vip-6m'));
 
     // Second pass within 14 days must skip the recently emailed user
     const secondPass = queueTournamentEarlyBirdEmails({
